@@ -2,7 +2,8 @@
 
 ## 1. Baixar e conferir
 
-Baixe a ISO e o arquivo `.sha256` (os links estão no [README](../README.md#download)) e confira:
+Baixe a ISO e o arquivo `.sha256` (links no [README](../README.md#download); o Drive avisa que não verifica vírus em
+arquivos grandes, é normal) e confira:
 
 ```bash
 sha256sum -c gurim-os-0.3.1-alfa-amd64.iso.sha256

@@ -7,8 +7,10 @@
       "arquivo": "gurim-os-0.3.1-alfa-amd64.iso",
       "tamanho": 4261214208,
       "sha256": "92626e8e3c74948a3ce7ed6eb1f20f3bee3d23b22457cc219df3e480ffe55975",
-      "url": null,
-      "notas": "CHANGELOG.md"
+      "url": "https://drive.google.com/file/d/1fII6Zk9kmlF5y_mzAWXYGyGSsB2siQW3/view?usp=sharing",
+      "notas": "CHANGELOG.md",
+      "sha256_url": "https://drive.google.com/file/d/1E-KjBMr3m7K_6fwhx-ydKlwwOqiesS4i/view?usp=sharing",
+      "hospedagem": "Google Drive"
     },
     {
       "versao": "0.3-alfa",
