@@ -1,0 +1,48 @@
+# Histórico de versões
+
+## 0.3.1-alfa — dezembro de 2026
+
+Feita sobre a 0.3-alfa.
+
+- **Gurim Update reescrito**: passa a ser o único lugar de atualizações (sistema, Flatpak e apps do Gurim).
+  Separa as atualizações em grupos com risco: Kernel, NVIDIA e Plasma vêm desmarcados. Tem os botões
+  "Simular" e "Simular este grupo", avisa se uma dependência puxar um item desmarcado e nunca remove pacotes.
+  A verificação diária só notifica. O Gerenciador de atualizações do Mint saiu do menu e do login.
+- **Tema de ícones Gurim Ícones** (escuro e claro), opcional: ícones de apps em vidro com símbolos vetoriais e
+  PNG de 16 a 256 px. As pastas acompanham a cor de destaque do Plasma.
+- **Gurim Store 0.6.4**: sugestões na busca, atualizações com conferência no fim e log em tempo real. No Gurim, a
+  aba Atualizações abre o Gurim Update.
+- **Apps do Gurim** opacos em azul-marinho por padrão, com o menu "Aparência da janela" (cores do Gurim ou do
+  Plasma, barra do app ou do KWin).
+- **Painel**: botão Multitarefas e widgets em modo suspenso. O botão do menu no Dock tem o tamanho dos ícones.
+- **Layouts**: ao trocar de layout, os ajustes do anterior ficam guardados e podem ser restaurados ao voltar.
+- **Instalador**: correção do Secure Boot (MOK) e entrada "Gurim OS" no firmware UEFI.
+- **Áudio**: PipeWire fixo em 48 kHz, sem estalos em jogos pelo Proton.
+- **Visual**: o Dolphin ganhou ícone próprio; os ícones simbólicos acompanham o tema; saiu o brilho branco atrás
+  dos números do monitor do painel; a borda do vidro ficou sem artefatos.
+
+## 0.3-alfa — dezembro de 2026
+
+- Apps novos: Gurim Player, Gurim Segurança, Gurim Teclado, Gurim Jogos e `gurim-gpu`.
+- Haruna como player de vídeo, com todos os codecs de multimídia e imagem.
+- O driver NVIDIA aberto (módulos assinados) vem no pool da ISO e é instalado pelo Calamares sem internet.
+- Instalador Calamares com Btrfs e compressão.
+- Cursor Gurim, papéis de parede claros para o tema claro e Dock com folga da borda.
+- Acabamentos vidro, fosco e opaco (`gurim-tema`). O OBS não pisca mais na NVIDIA.
+- Build mais seguro: nunca remove o desktop, não trava no apt e parte da ISO anterior.
+
+## 0.2-alfa — dezembro de 2026
+
+- A interface passou do Cinnamon para o **KDE Plasma 6.6**, com sessão Wayland por padrão e SDDM.
+- Temas globais Gurim Escuro e Claro (derivados do MacTahoe-kde) com troca automática dia/noite e Kvantum Gurim.
+- Desfoque Better Blur DX no KWin e menu Andromeda Launcher.
+- Layouts Gurim Mac, Gurim Mac com Plank e Gurim 11 (`gurim-layout`).
+- Spectacle com OCR (português e inglês) e Dolphin com menus de edição de imagem, vídeo e áudio.
+
+## 0.1-alfa — dezembro de 2026
+
+- Primeira versão, com Cinnamon. Identidade própria: GRUB, Plymouth, tela de login e "Sobre", sem a marca do Mint.
+- Barra no topo e Dock (Plank), fontes Inter e JetBrains Mono.
+- Dolphin, Konsole, Okular, Gwenview e Kate no lugar dos apps do Mint.
+- Apps: GPU-PRO, ProGamer, Nexus Boot, Gurim Store e GurimDeb. As boas-vindas instalam navegador, escritório,
+  jogos e mídia de uma vez.

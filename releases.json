@@ -1,0 +1,41 @@
+{
+  "atual": "0.3.1-alfa",
+  "versoes": [
+    {
+      "versao": "0.3.1-alfa",
+      "data": "2026-12-04",
+      "arquivo": "gurim-os-0.3.1-alfa-amd64.iso",
+      "tamanho": 4261214208,
+      "sha256": "92626e8e3c74948a3ce7ed6eb1f20f3bee3d23b22457cc219df3e480ffe55975",
+      "url": null,
+      "notas": "CHANGELOG.md"
+    },
+    {
+      "versao": "0.3-alfa",
+      "data": "2026-12-03",
+      "arquivo": "gurim-os-0.3-alfa-amd64.iso",
+      "tamanho": 4245536768,
+      "sha256": "4521f52311bad4797fa4671390329ec9c6e2f171931791dba81ddb1878884e8c",
+      "url": null,
+      "notas": "CHANGELOG.md"
+    },
+    {
+      "versao": "0.2-alfa",
+      "data": "2026-12-02",
+      "arquivo": "gurim-os-0.2-alfa-amd64.iso",
+      "tamanho": 3046287360,
+      "sha256": "4dc3bf889b86169b2ea9d23b9bd6ba417da14bc2358a9647eb7faf4688ef7c90",
+      "url": null,
+      "notas": "CHANGELOG.md"
+    },
+    {
+      "versao": "0.1-alfa",
+      "data": "2026-12-02",
+      "arquivo": "gurim-os-0.1-alfa-amd64.iso",
+      "tamanho": 3137003520,
+      "sha256": "2c9e191e4f35d44d61f23f160ed8af3eab5e3ef55524a3941ebb7cb6d60bd42b",
+      "url": null,
+      "notas": "CHANGELOG.md"
+    }
+  ]
+}
