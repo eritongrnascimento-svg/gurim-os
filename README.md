@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>Versão atual: 0.3.1-alfa</b> (dezembro de 2026) ·
+  <b>Versão atual: 0.5.3-beta2</b> (dezembro de 2026) ·
   <a href="#download">Download</a> ·
   <a href="docs/GALERIA.md">Galeria</a> ·
   <a href="docs/INSTALAR.md">Instalar</a> ·
@@ -20,7 +20,7 @@
 
 ![Área de trabalho do Gurim OS](galeria/01-area-de-trabalho.webp)
 
-> **Alfa:** use em máquina de teste ou com backup dos seus arquivos.
+> **Beta:** use com backup dos seus arquivos.
 
 ## Destaques
 
@@ -50,16 +50,13 @@ Também vêm o **Gurim Teclado** (luz do teclado e atalhos de jogo), o configura
 
 ## Download
 
-| Versão | Arquivo | Tamanho | SHA-256 |
-|---|---|---|---|
-| 0.3.1-alfa | [**gurim-os-0.3.1-alfa-amd64.iso**](https://drive.google.com/file/d/1fII6Zk9kmlF5y_mzAWXYGyGSsB2siQW3/view?usp=sharing) · [.sha256](https://drive.google.com/file/d/1E-KjBMr3m7K_6fwhx-ydKlwwOqiesS4i/view?usp=sharing) | 4,0 GB | `92626e8e3c74948a3ce7ed6eb1f20f3bee3d23b22457cc219df3e480ffe55975` |
+A ISO e as somas ficam na página oficial: **<https://gurimos.cloud/downloads/>** (a ISO tem mais de 2 GB, o
+limite do GitHub, por isso não fica aqui). As versões antigas estão em [`releases.json`](releases.json).
 
-A ISO fica no Google Drive, porque tem 4 GB e o GitHub aceita no máximo 2 GB por arquivo. Por ser grande, o Drive
-avisa que não consegue verificar vírus antes de baixar: é normal; clique em "Fazer o download assim mesmo" e confira o
-SHA-256 depois. Os links de cada versão também estão em [`releases.json`](releases.json). Para conferir a ISO baixada:
+Confira a ISO antes de gravar: o SHA-256 de cada versão aparece na página de downloads.
 
 ```bash
-sha256sum -c gurim-os-0.3.1-alfa-amd64.iso.sha256
+sha256sum gurim-os-*-amd64.iso    # compare com o SHA-256 da página de downloads
 ```
 
 Como gravar no pendrive, instalar e o que fazer depois: [docs/INSTALAR.md](docs/INSTALAR.md).
