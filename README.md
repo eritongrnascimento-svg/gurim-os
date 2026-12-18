@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>Versão atual: 0.5.3-beta2</b> (dezembro de 2026) ·
+  <b>Versão atual: Release BR 0.5.4</b> (dezembro de 2026) ·
   <a href="#download">Download</a> ·
   <a href="docs/GALERIA.md">Galeria</a> ·
   <a href="docs/INSTALAR.md">Instalar</a> ·
@@ -20,7 +20,8 @@
 
 ![Área de trabalho do Gurim OS](galeria/01-area-de-trabalho.webp)
 
-> **Beta:** use com backup dos seus arquivos.
+> **Release BR 0.5.4:** a primeira versão estável do Gurim OS. Antes de instalar ou atualizar, faça backup dos seus
+> arquivos.
 
 ## Destaques
 
@@ -53,11 +54,19 @@ Também vêm o **Gurim Teclado** (luz do teclado e atalhos de jogo), o configura
 A ISO e as somas ficam na página oficial: **<https://gurimos.cloud/downloads/>** (a ISO tem mais de 2 GB, o
 limite do GitHub, por isso não fica aqui). As versões antigas estão em [`releases.json`](releases.json).
 
-Confira a ISO antes de gravar: o SHA-256 de cada versão aparece na página de downloads.
+Confira a ISO antes de gravar. A soma SHA-256 da 0.5.4 é assinada com a chave das versões do Gurim OS:
 
 ```bash
-sha256sum gurim-os-*-amd64.iso    # compare com o SHA-256 da página de downloads
+base=https://dl.gurimos.cloud/gurim/versoes/0.5.4
+curl -fsSLO "$base/gurim-os-0.5.4-amd64.iso.sha256" -O "$base/gurim-os-0.5.4-amd64.iso.sha256.asc"
+curl -fsSLO https://raw.githubusercontent.com/eritongrnascimento-svg/gurim-os/main/chave-versoes.asc
+gpg --import chave-versoes.asc
+gpg --verify gurim-os-0.5.4-amd64.iso.sha256.asc gurim-os-0.5.4-amd64.iso.sha256
+sha256sum -c gurim-os-0.5.4-amd64.iso.sha256
 ```
+
+A impressão digital da chave tem que ser `BEDC89D70A28B88968CE73AA39DDA0BDBBB64621`, a assinatura tem que ser válida e a
+última linha tem que terminar em `OK`. O aviso de que a chave não é certificada é normal.
 
 Como gravar no pendrive, instalar e o que fazer depois: [docs/INSTALAR.md](docs/INSTALAR.md).
 
@@ -76,6 +85,10 @@ curl -fsSL https://eritongrnascimento-svg.github.io/gurim-apt/instalar.sh | sudo
 - Pendrive de 8 GB ou mais para gravar a ISO.
 - Placa NVIDIA, AMD ou Intel. O vidro com desfoque precisa de aceleração 3D; sem ela, o sistema usa o
   acabamento sem desfoque sozinho.
+
+## Segurança
+
+Achou uma falha? Avise em particular: veja [SECURITY.md](SECURITY.md).
 
 ## Licença e créditos
 

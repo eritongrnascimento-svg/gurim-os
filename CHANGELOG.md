@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## Release BR 0.5.4 — 18 de dezembro de 2026
+
+- Primeira versão classificada como estável.
+- Oferecida também pelo Gurim Update, a partir de um índice assinado, sem baixar a ISO à mão.
+- A soma SHA-256 da ISO passa a ser assinada.
+- O Gurim Update e a Gurim Store recebem atualizações pelo repositório APT assinado.
+
+As versões entre a 0.3.1-alfa e a 0.5.4 não foram registradas aqui.
+
 ## 0.3.1-alfa — dezembro de 2026
 
 Feita sobre a 0.3-alfa.

@@ -2,14 +2,8 @@
 
 ## 1. Baixar e conferir
 
-Baixe a ISO e o arquivo `.sha256` (links no [README](../README.md#download); o Drive avisa que não verifica vírus em
-arquivos grandes, é normal) e confira:
-
-```bash
-sha256sum -c gurim-os-0.3.1-alfa-amd64.iso.sha256
-```
-
-Tem que aparecer `OK`. Se não aparecer, baixe de novo.
+Baixe a ISO na [página oficial](https://gurimos.cloud/downloads/) e confira a assinatura e a soma com os comandos do
+[README](../README.md#download). No fim tem que aparecer `OK`. Se não aparecer, baixe de novo.
 
 ## 2. Gravar no pendrive
 
@@ -53,7 +47,7 @@ de reiniciar e testar. O botão **Simular** mostra o que mudaria sem instalar na
 - **Layout da área de trabalho**: Gurim Mac, Gurim Mac com Plank (sessão X11) ou Gurim 11.
 - **Configurações > Ícones**: "Gurim Ícones" para os ícones em vidro.
 
-## Problemas conhecidos (alfa)
+## Problemas conhecidos
 
 - Com o OBS aberto, o desfoque das janelas é desligado de propósito, para a captura não piscar na NVIDIA.
 - Live pelo Ventoy: veja o aviso no passo 2.
