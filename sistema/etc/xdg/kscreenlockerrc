@@ -1,0 +1,7 @@
+# Gurim OS: tela de bloqueio com o mesmo fundo do boot, da apresentação e do login (Gurim — Release)
+[Greeter]
+WallpaperPlugin=org.kde.image
+
+[Greeter][Wallpaper][org.kde.image][General]
+Image=file:///usr/share/wallpapers/Gurim-Release/
+FillMode=2

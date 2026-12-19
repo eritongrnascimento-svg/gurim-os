@@ -1,0 +1,15 @@
+[Unit]
+Description=Gurim OS — driver e ajustes da placa de vídeo (primeiro boot)
+After=network-online.target
+Wants=network-online.target
+# só no sistema instalado (na sessão live, não)
+ConditionKernelCommandLine=!boot=casper
+ConditionPathExists=!/var/lib/gurim/gpu-configurada
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/gurim-gpu --primeiro-boot
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=multi-user.target

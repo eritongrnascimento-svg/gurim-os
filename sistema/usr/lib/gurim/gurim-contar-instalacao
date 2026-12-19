@@ -1,0 +1,43 @@
+#!/bin/bash
+# Gurim OS — avisa o site (uma vez só) que mais um sistema foi instalado. Roda na primeira inicialização
+# do sistema instalado, nunca no modo live. Manda SÓ isto:
+#   {"id": "<32 caracteres aleatórios gerados nesta máquina>", "versao": "<versão do Gurim OS>"}
+# Nada de nome, usuário, hardware, IP guardado ou machine-id. Explicado em https://gurimos.cloud/privacidade/
+#
+# Para não participar:  sudo touch /etc/gurim/sem-contagem   (ou desative o serviço gurim-contar-instalacao)
+set -u
+ESTADO=/var/lib/gurim
+FEITO=$ESTADO/instalacao-contada
+ARQ_ID=$ESTADO/instalacao-id
+URL=https://gurimos.cloud/api/v1/instalacoes
+[ -r /etc/gurim/contagem.conf ] && . /etc/gurim/contagem.conf      # pode trocar URL= (testes)
+
+ao_vivo() { grep -qw 'boot=casper' /proc/cmdline || [ -d /rofs ]; }
+ao_vivo && exit 0
+[ -e /etc/gurim/sem-contagem ] && exit 0
+[ -e "$FEITO" ] && exit 0
+
+mkdir -p "$ESTADO"
+if ! grep -qxE '[0-9a-f]{32}' "$ARQ_ID" 2>/dev/null; then
+    tr -d '-' < /proc/sys/kernel/random/uuid > "$ARQ_ID.novo" && mv "$ARQ_ID.novo" "$ARQ_ID"
+    chmod 600 "$ARQ_ID"
+fi
+ID=$(tr -d '\n' < "$ARQ_ID")
+VERSAO=$(. /usr/lib/os-release 2>/dev/null; v=${VERSION%% *}; echo "${v:-desconhecida}")
+[[ "$VERSAO" =~ ^[0-9A-Za-z][0-9A-Za-z.+~-]{0,31}$ ]] || VERSAO=desconhecida
+CORPO=$(printf '{"id":"%s","versao":"%s"}' "$ID" "$VERSAO")
+
+# a rede pode demorar a subir: tenta por uns 15 minutos; se não der, tenta de novo no próximo boot
+for espera in 0 30 60 120 300 400; do
+    sleep "$espera"
+    codigo=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -A "gurim-contar-instalacao/1" \
+                  -H 'Content-Type: application/json' --data "$CORPO" "$URL" 2>/dev/null) || codigo=000
+    case "$codigo" in
+        200) touch "$FEITO"; echo "Instalação contada ($VERSAO)."; exit 0 ;;
+        422) touch "$FEITO"; echo "O site recusou o formato; não vou insistir."; exit 0 ;;
+        429) echo "Site ocupado (429); tento no próximo boot."; exit 0 ;;
+        *)   echo "Sem resposta do site (HTTP $codigo); tentando de novo." ;;
+    esac
+done
+echo "Sem conexão; tento no próximo boot."
+exit 0

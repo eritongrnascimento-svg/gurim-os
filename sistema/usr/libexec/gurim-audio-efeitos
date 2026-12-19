@@ -1,0 +1,14 @@
+#!/bin/bash
+# Gurim OS: inicia os efeitos de áudio na sessão. Easy Effects só no microfone (o JamesDSP
+# cuida da saída; os dois na mesma saída brigam pelo fluxo). Sai calado se não estiverem instalados.
+lista=$(flatpak list --app --columns=application 2>/dev/null)
+CFG=${XDG_CONFIG_HOME:-$HOME/.config}/gurim
+[[ -e $CFG/sem-efeitos-audio ]] && exit 0
+if grep -qx com.github.wwmm.easyeffects <<<"$lista"; then
+    flatpak run com.github.wwmm.easyeffects --hide-window >/dev/null 2>&1 &
+fi
+if grep -qx me.timschneeberger.jdsp4linux <<<"$lista"; then
+    sleep 3   # depois do PipeWire/Easy Effects, para o JamesDSP achar a saída padrão
+    flatpak run me.timschneeberger.jdsp4linux --tray >/dev/null 2>&1 &
+fi
+exit 0

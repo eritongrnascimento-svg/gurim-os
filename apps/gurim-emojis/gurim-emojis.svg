@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Gurim Emojis: base dos ícones do Gurim (cobalto → marinho), carinha de vidro amarela e um
+       balão de digitação com o cursor (o emoji vai direto para onde você escreve) -->
+  <defs>
+    <linearGradient id="f" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1F3F8F"/><stop offset="1" stop-color="#0A1430"/>
+    </linearGradient>
+    <radialGradient id="p" cx="0.38" cy="0.3" r="0.85">
+      <stop offset="0" stop-color="#FFD54A"/><stop offset="1" stop-color="#F6B800"/>
+    </radialGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#f)"/>
+  <rect x="12.5" y="12.5" width="231" height="231" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.14"/>
+  <!-- campo de texto -->
+  <rect x="40" y="168" width="176" height="44" rx="10" fill="#ffffff" fill-opacity="0.10"
+        stroke="#ffffff" stroke-opacity="0.24" stroke-width="2"/>
+  <g fill="#ffffff" fill-opacity="0.55">
+    <rect x="56" y="186" width="34" height="8" rx="4"/><rect x="98" y="186" width="22" height="8" rx="4"/>
+  </g>
+  <rect x="130" y="178" width="5" height="24" rx="2.5" fill="#F6B800"/>
+  <!-- carinha -->
+  <circle cx="128" cy="96" r="62" fill="url(#p)"/>
+  <ellipse cx="110" cy="62" rx="26" ry="14" fill="#ffffff" fill-opacity="0.30"/>
+  <ellipse cx="106" cy="88" rx="8" ry="11" fill="#0A1430"/>
+  <ellipse cx="150" cy="88" rx="8" ry="11" fill="#0A1430"/>
+  <path d="M96 112 C106 134 150 134 160 112" fill="none" stroke="#0A1430" stroke-width="9" stroke-linecap="round"/>
+</svg>

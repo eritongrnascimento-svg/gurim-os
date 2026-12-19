@@ -1,0 +1,10 @@
+#!/bin/sh
+# Gurim OS: o GRUB para de registrar no TPM cada comando e cada arquivo que lê (fonte, tema, fundo).
+# Em várias placas o registro de medições do TPM (event log) é pequeno e enchia antes de o kernel
+# começar; aí o kernel mostrava por cima do fundo do boot:
+#   "EFI stub: WARNING: Failed to measure data for event 1: 0x800000000000000b" (0xb = registro cheio)
+# O Gurim não usa medições do GRUB (nada de criptografia presa às PCRs 8/9). Roda antes do 00_header.
+cat <<'GRUB'
+# Gurim: sem medições do GRUB no TPM (o registro da placa enchia e o kernel avisava na tela)
+if [ "${grub_platform}" = "efi" ]; then rmmod tpm; fi
+GRUB

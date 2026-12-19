@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Leitor
+GenericName=Leitor de livros e Bíblia
+Comment=Leia livros EPUB, FB2, TXT e quadrinhos CBZ, e a Bíblia com o versículo do dia
+Exec=gurim-leitor %U
+Icon=gurim-leitor
+Terminal=false
+Categories=Office;Viewer;Literature;GTK;
+Keywords=livro;livros;ebook;epub;fb2;cbz;quadrinhos;biblia;bíblia;versiculo;leitor;xepub;
+MimeType=application/epub+zip;application/x-fictionbook+xml;application/x-zip-compressed-fb2;application/vnd.comicbook+zip;application/x-cbz;
+StartupWMClass=gurim-leitor
+StartupNotify=true
+Actions=Biblia;
+
+[Desktop Action Biblia]
+Name=Abrir a Bíblia
+Exec=gurim-leitor --biblia

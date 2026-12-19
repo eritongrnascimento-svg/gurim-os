@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Smart — preferências de dispositivos
+Exec=/usr/bin/gurim-smart --restaurar
+NoDisplay=true
+X-KDE-autostart-phase=2
+X-KDE-AutostartDelay=5

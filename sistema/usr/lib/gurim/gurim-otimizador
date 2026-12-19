@@ -1,0 +1,396 @@
+#!/usr/bin/python3
+"""Gurim OS: otimizador de memória (serviço do usuário, systemd --user).
+
+  gurim-otimizador                        serviço (gurim-otimizador.service)
+  gurim-otimizador --simular [--perfil rigoroso|recomendado|completo|--todos] [--json]
+                                          mostra o que faria agora, sem fazer nada
+  gurim-otimizador --limpar-agora [--json]   faz uma limpeza agora (pelo serviço, se estiver rodando)
+  gurim-otimizador --estado               estado do serviço (JSON)
+
+O serviço é guiado por eventos: o script do KWin avisa quando uma janela abre ou fecha; quando a
+última janela de um app some, ele espera alguns segundos e limpa o que sobrou (se o app não for
+exceção). Além disso faz uma varredura espaçada (2, 5 ou 10 min, conforme o perfil) e fica parado
+enquanto houver jogo em tela cheia. Configuração: ~/.config/gurim/otimizador.json (vale na hora).
+Registro: ~/.local/state/gurim/otimizador.jsonl.
+"""
+import json
+import os
+import sys
+import threading
+import time
+
+sys.path.insert(1, "/usr/lib/gurim")
+import gurim_otimizador as O  # noqa: E402
+
+PLUGIN = "gurim-otimizador-janelas"
+NOME_DBUS = "org.gurim.Otimizador"
+
+
+# ------------------------------------------------------------------ simular / limpar pela linha de comando
+def quadro_completo(amostra=3.0):
+    import gurim_otimizador_sinais as S
+    q = O.ler_quadro()
+    S.preencher(q)
+    if amostra:
+        candidatas = [u for u in q.unidades if not u.janelas]
+        O.amostrar(candidatas, amostra)
+    return q
+
+
+def imprimir(perfil, decisoes, cfg):
+    enc = [d for d in decisoes if d.acao == "encerrar"]
+    per = [d for d in decisoes if d.acao == "permitido"]
+    man = [d for d in decisoes if d.acao == "manter"]
+    total = sum(d.unidade.memoria for d in enc)
+    print(f"\n=== Perfil {O.NOMES_PERFIS[perfil]} — encerraria {len(enc)} app(s), cerca de {O.tamanho(total)}")
+    for titulo, lista in (("ENCERRARIA", enc), ("FICARIA EM SEGUNDO PLANO (permitido)", per), ("MANTERIA", man)):
+        if not lista:
+            continue
+        print(f"  {titulo}:")
+        for d in sorted(lista, key=lambda d: -d.unidade.memoria):
+            u = d.unidade
+            print(f"    {u.nome_app[:28]:<28} {O.tamanho(u.memoria):>9}  {len(u.processos):>3} proc  "
+                  f"{d.motivo}  [{u.nome}]")
+
+
+def simular(args):
+    cfg = O.ler_config()
+    q = quadro_completo(0 if "--sem-amostra" in args else 3.0)
+    if "--todos" in args:
+        perfis = list(O.PERFIS)
+    elif "--perfil" in args:
+        perfis = [args[args.index("--perfil") + 1]]
+    else:
+        perfis = [cfg["perfil"]]
+    saida = {"janelas_conhecidas": q.janelas is not None, "janelas": len(q.janelas or []), "perfis": {}}
+    for p in perfis:
+        decisoes = O.classificar(q, cfg, perfil=p)
+        saida["perfis"][p] = [d.para_json() for d in decisoes]
+        if "--json" not in args:
+            imprimir(p, decisoes, cfg)
+    if "--json" in args:
+        print(json.dumps(saida, ensure_ascii=False))
+    elif q.janelas is None:
+        print("\nAviso: o KWin não respondeu; sem saber as janelas o otimizador não encerra nada.")
+    return 0
+
+
+def limpar_localmente(cfg, motivo="manual"):
+    q = quadro_completo()
+    decisoes = O.classificar(q, cfg)
+    feitos = []
+    for d in decisoes:
+        if d.acao != "encerrar":
+            continue
+        r = O.encerrar_unidade(d.unidade, cfg["espera_term_s"])
+        entrada = {"quando": int(time.time()), "motivo": motivo, "perfil": cfg["perfil"], "app": d.unidade.app_id,
+                   "nome": d.unidade.nome_app, "unidade": d.unidade.nome, "processos": len(d.unidade.processos),
+                   "liberado": r.get("liberado", 0) if r.get("ok") else 0, "sinal": r.get("sinal", ""),
+                   "ok": r.get("ok", False), "por_que": d.motivo}
+        O.registrar(entrada)
+        feitos.append(entrada)
+    return feitos
+
+
+def limpar_agora(args):
+    try:
+        import gurim_otimizador_sinais as S
+        from gi.repository import GLib
+        bus = S.sessao()
+        r = bus.call_sync(NOME_DBUS, S.CAMINHO, S.INTERFACE, "LimparAgora", None, GLib.VariantType("(s)"),
+                          0, 120000, None).unpack()[0]
+        feitos = json.loads(r).get("feitos", [])
+    except Exception:
+        feitos = limpar_localmente(O.ler_config())
+    if "--json" in args:
+        print(json.dumps({"feitos": feitos}, ensure_ascii=False))
+    else:
+        for f in feitos:
+            print(f"{f['nome']}: {'ok' if f['ok'] else 'falhou'} ({f['sinal']}), {O.tamanho(f['liberado'])}")
+        print(f"{len(feitos)} app(s), {O.tamanho(sum(f['liberado'] for f in feitos))} liberados")
+    return 0
+
+
+# ------------------------------------------------------------------ serviço
+class Servico:
+    def __init__(self):
+        import gurim_otimizador_sinais as S
+        from gi.repository import Gio, GLib
+        self.S, self.Gio, self.GLib = S, Gio, GLib
+        self.cfg = O.ler_config()
+        self.bus = S.sessao()
+        self.janelas = {}            # id da janela → info (pid, app, classe, tela_cheia, unidade)
+        self.janelas_ok = False      # já chegou uma lista completa do KWin
+        self.sem_janela_desde = {}   # unidade → epoch
+        self.pendentes = {}          # unidade → id do timeout da limpeza ao fechar
+        self.trava = threading.Lock()
+        self.ultima = 0
+        self.liberado = 0
+        self.ultimo_reclaim = {}
+        self.timer = None
+        self.lista_espera = []       # funções a chamar quando a próxima lista do KWin chegar
+        self.laco = GLib.MainLoop()
+
+    # --- D-Bus
+    def iniciar(self):
+        Gio, GLib = self.Gio, self.GLib
+        no = Gio.DBusNodeInfo.new_for_xml(self.S.XML)
+        self.bus.register_object(self.S.CAMINHO, no.interfaces[0], self._metodo, None, None)
+        Gio.bus_own_name_on_connection(self.bus, NOME_DBUS, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+                                       None, lambda *_: self._sair("nome D-Bus já em uso"))
+        # o KWin pode reiniciar (troca de sessão, travamento): recarregar o script quando ele voltar
+        self.bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+                                  "/org/freedesktop/DBus", "org.kde.KWin", Gio.DBusSignalFlags.NONE,
+                                  self._kwin_mudou)
+        arq = Gio.File.new_for_path(O.arquivo_config())
+        self.monitor = arq.monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.monitor.connect("changed", lambda *_: GLib.timeout_add(300, self._recarregar_cfg))
+        GLib.timeout_add_seconds(3, self._carregar_script)
+        self._agendar()
+        self.laco.run()
+
+    def _sair(self, motivo):
+        print("gurim-otimizador:", motivo, file=sys.stderr)
+        self.laco.quit()
+
+    def _kwin_mudou(self, _c, _s, _p, _i, _sig, params):
+        _nome, _antigo, novo = params.unpack()
+        self.janelas_ok = False
+        if novo:
+            self.GLib.timeout_add_seconds(3, self._carregar_script)
+
+    def _carregar_script(self):
+        if not self.S.carregar_script_kwin(self.bus, NOME_DBUS, PLUGIN, vigiar=True):
+            self.janelas_ok = False
+        return False
+
+    def _metodo(self, _c, _r, _caminho, _i, nome, params, inv):
+        GLib = self.GLib
+        if nome == "Janelas":
+            try:
+                self._janelas(json.loads(params.unpack()[0]))
+            except (ValueError, TypeError):
+                pass
+            inv.return_value(None)
+        elif nome == "Estado":
+            inv.return_value(GLib.Variant("(s)", (json.dumps(self.estado(), ensure_ascii=False),)))
+        elif nome == "Recarregar":
+            self._recarregar_cfg()
+            inv.return_value(None)
+        elif nome == "LimparAgora":
+            def pronto(feitos):
+                GLib.idle_add(lambda: inv.return_value(GLib.Variant("(s)", (json.dumps({"feitos": feitos}),)))
+                              and False)
+            self._depois_da_lista(lambda: self._trabalhar("manual", pronto=pronto, forcar=True))
+        else:
+            inv.return_value(None)
+
+    def estado(self):
+        return {"versao": O.VERSAO, "ativo": self.cfg["ativo"], "perfil": self.cfg["perfil"],
+                "janelas": len(self.janelas), "janelas_ok": self.janelas_ok,
+                "ultima_varredura": int(self.ultima), "liberado_sessao": self.liberado,
+                "pausado": self._tela_cheia(), "pendentes": sorted(self.pendentes),
+                "unidades_com_janela": sorted(self._unidades_com_janela())}
+
+    def _recarregar_cfg(self):
+        self.cfg = O.ler_config()
+        self._agendar()
+        return False
+
+    def _agendar(self):
+        if self.timer:
+            self.GLib.source_remove(self.timer)
+        self.timer = self.GLib.timeout_add_seconds(O.INTERVALO_S[self.cfg["perfil"]], self._varredura)
+
+    # --- janelas
+    @staticmethod
+    def _unidade_do_pid(pid):
+        try:
+            with open(f"/proc/{pid}/cgroup") as f:
+                linha = f.read().strip().splitlines()[-1]
+            return O.unidade_do_cgroup(linha)
+        except (OSError, IndexError):
+            return ""
+
+    def _unidades_com_janela(self):
+        return {j.get("unidade") for j in self.janelas.values() if j.get("unidade")}
+
+    def _janelas(self, msg):
+        tipo, lista = msg.get("tipo"), msg.get("janelas") or []
+        antes = self._unidades_com_janela()
+        agora = time.time()
+        if tipo == "lista":
+            novas = {}
+            for j in lista:
+                j["unidade"] = self._unidade_do_pid(j.get("pid") or 0)
+                novas[j.get("id") or str(len(novas))] = j
+            self.janelas = novas
+            self.janelas_ok = True
+            espera, self.lista_espera = self.lista_espera, []
+            for f in espera:
+                f()
+        elif tipo in ("abriu", "tela_cheia"):
+            for j in lista:
+                j["unidade"] = self._unidade_do_pid(j.get("pid") or 0) or \
+                    self.janelas.get(j.get("id"), {}).get("unidade", "")
+                self.janelas[j.get("id")] = j
+        elif tipo == "fechou":
+            for j in lista:
+                velho = self.janelas.pop(j.get("id"), None)
+                unidade = (velho or {}).get("unidade") or self._unidade_do_pid(j.get("pid") or 0)
+                if unidade and unidade not in self._unidades_com_janela():
+                    self.sem_janela_desde[unidade] = agora
+                    self._agendar_fechado(unidade)
+        depois = self._unidades_com_janela()
+        for u in depois:
+            self.sem_janela_desde.pop(u, None)
+            t = self.pendentes.pop(u, None)
+            if t:
+                self.GLib.source_remove(t)
+        for u in antes - depois:
+            self.sem_janela_desde.setdefault(u, agora)
+
+    def _tela_cheia(self):
+        return any(j.get("tela_cheia") for j in self.janelas.values())
+
+    def _agendar_fechado(self, unidade):
+        if not (self.cfg["ativo"] and self.cfg["limpar_ao_fechar"]) or not unidade.startswith("app-"):
+            return
+        t = self.pendentes.pop(unidade, None)
+        if t:
+            self.GLib.source_remove(t)
+
+        def hora():
+            self.pendentes.pop(unidade, None)
+            if unidade in self._unidades_com_janela():
+                return False
+            if self.cfg["pausar_em_tela_cheia"] and self._tela_cheia():
+                self._agendar_fechado(unidade)   # jogo em tela cheia: espera ele sair
+                return False
+            self._trabalhar("fechado", fechados={unidade})
+            return False
+        self.pendentes[unidade] = self.GLib.timeout_add_seconds(self.cfg["espera_fechar_s"], hora)
+
+    def _depois_da_lista(self, f):
+        """Antes de agir numa varredura, pede ao KWin a lista inteira de novo (nada de estado velho)."""
+        self.lista_espera.append(f)
+        if not self.S.carregar_script_kwin(self.bus, NOME_DBUS, PLUGIN, vigiar=True):
+            self.lista_espera.remove(f)
+            self.janelas_ok = False
+            f()   # sem KWin: classificar() mantém tudo ("sem informação de janelas")
+
+        def desistir():
+            if f in self.lista_espera:
+                self.lista_espera.remove(f)
+                self.janelas_ok = False
+                f()
+            return False
+        self.GLib.timeout_add_seconds(4, desistir)
+
+    def _varredura(self):
+        if self.cfg["ativo"] and not (self.cfg["pausar_em_tela_cheia"] and self._tela_cheia()):
+            self._depois_da_lista(lambda: self._trabalhar("varredura"))
+        return True
+
+    # --- trabalho (numa thread: amostra de CPU e SIGTERM esperam segundos)
+    def _trabalhar(self, motivo, fechados=(), pronto=None, forcar=False):
+        if not (self.cfg["ativo"] or forcar):
+            if pronto:
+                pronto([])
+            return
+        janelas = list(self.janelas.values()) if self.janelas_ok else None
+        cfg = dict(self.cfg)
+        sem_janela = dict(self.sem_janela_desde)
+
+        def rodar():
+            feitos = []
+            if not self.trava.acquire(timeout=60):
+                if pronto:
+                    pronto(feitos)
+                return
+            try:
+                q = O.ler_quadro()
+                if fechados:   # só o app que fechou (todas as unidades dele: o Flatpak abre escopos extras)
+                    ids = {O.normalizar(O.app_id_da_unidade(n)) for n in fechados}
+                    q.unidades = [u for u in q.unidades if u.slice == "app.slice" and O.normalizar(u.app_id) in ids]
+                self.S.preencher(q, janelas=janelas, consultar_janelas=False)
+                if janelas is None:
+                    q.janelas = None
+                for u in q.unidades:           # primeira vez que o serviço vê a unidade sem janela
+                    if not u.janelas and u.nome not in sem_janela and motivo == "varredura":
+                        self.sem_janela_desde.setdefault(u.nome, q.agora)
+                        sem_janela[u.nome] = q.agora
+                pre = O.classificar(q, cfg, fechados=fechados, sem_janela_desde=sem_janela)
+                if not any(d.acao == "encerrar" for d in pre) and not cfg["recuperar_memoria"]:
+                    return
+                O.amostrar([d.unidade for d in pre if d.acao in ("encerrar",)], 3.0)
+                decisoes = O.classificar(q, cfg, fechados=fechados, sem_janela_desde=sem_janela)
+                for d in decisoes:
+                    u = d.unidade
+                    if d.acao == "encerrar":
+                        # a janela pode ter voltado durante a amostra (em qualquer unidade do app)
+                        com_janela = {O.normalizar(O.app_id_da_unidade(n)) for n in self._unidades_com_janela()}
+                        if O.normalizar(u.app_id) in com_janela:
+                            continue
+                        r = O.encerrar_unidade(u, cfg["espera_term_s"])
+                        ent = {"quando": int(time.time()), "motivo": motivo, "perfil": cfg["perfil"],
+                               "app": u.app_id, "nome": u.nome_app, "unidade": u.nome,
+                               "processos": len(u.processos), "liberado": r.get("liberado", 0) if r.get("ok") else 0,
+                               "sinal": r.get("sinal", ""), "ok": r.get("ok", False), "por_que": d.motivo}
+                        O.registrar(ent)
+                        feitos.append(ent)
+                        self.liberado += ent["liberado"]
+                        self.sem_janela_desde.pop(u.nome, None)
+                    elif d.acao == "permitido" and cfg["recuperar_memoria"] and motivo != "fechado":
+                        if time.time() - self.ultimo_reclaim.get(u.nome, 0) < 600:
+                            continue
+                        self.ultimo_reclaim[u.nome] = time.time()
+                        b = O.recuperar_memoria(u)
+                        if b:
+                            O.registrar({"quando": int(time.time()), "motivo": "recuperar", "perfil": cfg["perfil"],
+                                         "app": u.app_id, "nome": u.nome_app, "unidade": u.nome,
+                                         "processos": len(u.processos), "liberado": b, "sinal": "memory.reclaim",
+                                         "ok": True, "por_que": "app permitido em segundo plano"})
+            except Exception as e:   # o serviço não pode cair por um app estranho
+                print("gurim-otimizador: erro:", e, file=sys.stderr)
+            finally:
+                self.ultima = time.time()
+                self.trava.release()
+                if pronto:
+                    pronto(feitos)
+        threading.Thread(target=rodar, daemon=True).start()
+
+
+def main():
+    args = sys.argv[1:]
+    if "--simular" in args:
+        return simular(args)
+    if "--limpar-agora" in args:
+        return limpar_agora(args)
+    if "--estado" in args:
+        import gurim_otimizador_sinais as S
+        from gi.repository import GLib
+        try:
+            r = S.sessao().call_sync(NOME_DBUS, S.CAMINHO, S.INTERFACE, "Estado", None, GLib.VariantType("(s)"),
+                                     0, 2000, None).unpack()[0]
+            print(r)
+            return 0
+        except GLib.Error:
+            print(json.dumps({"rodando": False}))
+            return 1
+    if args and args[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    if args and args[0] in ("--versao", "--version"):
+        print(O.VERSAO)
+        return 0
+    try:
+        os.nice(5)
+    except OSError:
+        pass
+    Servico().iniciar()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

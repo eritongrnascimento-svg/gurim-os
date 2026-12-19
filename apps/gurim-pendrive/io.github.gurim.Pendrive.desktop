@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Pendrive
+GenericName=Gravar e formatar pendrive
+Comment=Grava imagens ISO e IMG e formata pendrives e cartões de memória
+Exec=gurim-pendrive %f
+Icon=gurim-pendrive
+Terminal=false
+Categories=Utility;GTK;
+Keywords=pendrive;usb;iso;img;gravar;formatar;cartão;sd;bootável;boot;mintstick;
+MimeType=application/x-cd-image;application/x-iso9660-image;application/x-raw-disk-image;application/x-raw-disk-image-xz-compressed;
+StartupWMClass=gurim-pendrive
+StartupNotify=true

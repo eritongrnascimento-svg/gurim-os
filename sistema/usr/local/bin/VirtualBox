@@ -1,0 +1,11 @@
+#!/bin/sh
+# Gurim OS: VirtualBox pelo XWayland. No Wayland a janela do VirtualBox trava e prende o
+# teclado e o mouse; com QT_QPA_PLATFORM=xcb (mesma correção do FIXBOX) ela roda normal.
+# Vale para o menu, o terminal e as janelas das máquinas virtuais (herdam a variável).
+# Para testar sem a correção: GURIM_VBOX_WAYLAND=1 VirtualBox
+nome=$(basename "$0")
+real=/usr/bin/$nome
+[ -x "$real" ] || real=/usr/lib/virtualbox/$nome
+[ -x "$real" ] || { echo "$nome: VirtualBox não está instalado" >&2; exit 127; }
+[ -n "$GURIM_VBOX_WAYLAND" ] || export QT_QPA_PLATFORM=xcb
+exec "$real" "$@"

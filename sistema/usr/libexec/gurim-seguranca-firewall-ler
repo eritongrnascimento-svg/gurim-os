@@ -1,0 +1,82 @@
+#!/usr/bin/python3 -I
+"""Gurim Segurança — lê o firewall (ufw) e devolve em JSON. Só lê; roda pelo pkexec sem pedir
+senha para quem está na sessão ativa (polkit: io.github.gurim.seguranca.firewall.ler), como o
+firewall do Plasma. Quem muda alguma coisa é o gurim-seguranca-firewall (com senha).
+
+  gurim-seguranca-firewall-ler [--registro N]
+
+Saída: {"instalado", "ativo", "entrada", "saida", "roteado", "log", "ipv6", "regras": [texto...],
+        "numeradas": [[n, texto]], "apps": [...], "registro": [linhas do log UFW]}
+Autocontido: não importa nada de fora.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+POLITICA = {"DROP": "deny", "ACCEPT": "allow", "REJECT": "reject"}
+
+
+def rodar(args, timeout=30):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, env=ENV, timeout=timeout,
+                              stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def chaves(caminho):
+    res = {}
+    try:
+        with open(caminho, encoding="utf-8") as f:
+            for linha in f:
+                m = re.match(r'^\s*([A-Z_0-9]+)\s*=\s*"?([^"#\n]*)"?', linha)
+                if m:
+                    res[m.group(1)] = m.group(2).strip()
+    except OSError:
+        pass
+    return res
+
+
+def main(args):
+    if os.geteuid() != 0:
+        print("erro: precisa rodar como root (pkexec)", file=sys.stderr)
+        return 2
+    n = 200
+    if args[:1] == ["--registro"] and len(args) == 2 and args[1].isdigit():
+        n = min(int(args[1]), 2000)
+    elif args:
+        print("erro: uso: gurim-seguranca-firewall-ler [--registro N]", file=sys.stderr)
+        return 2
+    if not shutil.which("ufw"):
+        print(json.dumps({"instalado": False}))
+        return 0
+    padrao, conf = chaves("/etc/default/ufw"), chaves("/etc/ufw/ufw.conf")
+    estado = rodar(["ufw", "status", "verbose"])
+    regras = [l[4:] for l in rodar(["ufw", "show", "added"]).splitlines() if l.startswith("ufw ")]
+    numeradas = []
+    for l in rodar(["ufw", "status", "numbered"]).splitlines():
+        m = re.match(r"^\[\s*(\d+)\]\s+(.*\S)", l)
+        if m:
+            numeradas.append([int(m.group(1)), re.sub(r"\s{2,}", "  ", m.group(2))])
+    apps = [l.strip() for l in rodar(["ufw", "app", "list"]).splitlines()[1:] if l.startswith("  ")]
+    registro = rodar(["journalctl", "-k", "-q", "--no-pager", "-o", "short-iso", "-n", str(n),
+                      "--grep", r"\[UFW "], 30).splitlines()
+    print(json.dumps({
+        "instalado": True,
+        "ativo": "Status: active" in estado,
+        "entrada": POLITICA.get(padrao.get("DEFAULT_INPUT_POLICY", ""), "deny"),
+        "saida": POLITICA.get(padrao.get("DEFAULT_OUTPUT_POLICY", ""), "allow"),
+        "roteado": POLITICA.get(padrao.get("DEFAULT_FORWARD_POLICY", ""), "deny"),
+        "log": conf.get("LOGLEVEL", "low") if conf.get("LOGLEVEL", "low") != "off" else "off",
+        "ipv6": padrao.get("IPV6", "yes") == "yes",
+        "regras": regras, "numeradas": numeradas, "apps": apps, "registro": registro[-n:],
+    }, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

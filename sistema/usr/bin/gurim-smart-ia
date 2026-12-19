@@ -1,0 +1,377 @@
+#!/usr/bin/python3
+"""gurim-smart-ia: leva para o celular (Gurim Smart) o que as IAs perguntam ou pedem no PC.
+
+  gurim-smart-ia claude                 gancho do Claude Code (lê o JSON do gancho na entrada padrão):
+                                        PermissionRequest, PreToolUse(AskUserQuestion), Notification, Stop
+  gurim-smart-ia codex '<json>'         "notify" do Codex: avisa no celular que ele terminou a vez
+  gurim-smart-ia perguntar "texto" [--opcoes "A,B"] [--esperar N]
+                                        pergunta pelo celular e escreve a resposta (sai com 1 sem resposta)
+  gurim-smart-ia permissao "o que vai fazer" [--esperar N]
+                                        sai com 0 se o celular permitir, 1 se negar, 2 sem resposta
+  gurim-smart-ia avisar "título" ["texto"]
+  gurim-smart-ia executar -- COMANDO [ARGS...]
+                                        roda uma IA (local ou não: ollama, llama-cli, lms, gemini, opencode...)
+                                        no terminal e avisa no celular quando ela sai
+  gurim-smart-ia ligar-claude | desligar-claude | ligar-codex | desligar-codex
+               | ligar-aider | desligar-aider | estado
+
+  --ia NOME     o nome da IA no celular (padrão: $GURIM_IA_NOME ou "Script"), em perguntar, permissao,
+                avisar e executar. Assim qualquer IA, até uma local, fala com o celular pelos mesmos pedidos.
+
+Sem celular com a permissão ligada (ou sem resposta no prazo) os ganchos saem sem decidir: a pergunta aparece
+normal no PC. Nada é aprovado por omissão.
+"""
+import json
+import os
+import shutil
+import socket
+import sys
+
+sys.path.insert(0, "/usr/lib/gurim")
+if os.environ.get("GURIM_SMART_LIB"):                     # testes: usar a cópia do projeto
+    sys.path.insert(0, os.environ["GURIM_SMART_LIB"])
+EU = "/usr/bin/gurim-smart-ia"
+MARCA = "gurim-smart-ia"
+
+
+def soquete():
+    try:
+        from gurim_smart_ia import caminho_soquete
+        return str(caminho_soquete())
+    except ImportError:
+        return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "gurim-smart", "ia.sock")
+
+
+def pedir(d, folga=15):
+    """Manda o pedido ao serviço do Gurim Smart e espera a resposta. Sem serviço: {"sem_resposta": True}."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(int(d.get("esperar") or 120) + folga if d.get("tipo") != "aviso" else 10)
+    try:
+        s.connect(soquete())
+        s.sendall((json.dumps(d, ensure_ascii=False) + "\n").encode())
+        dados = b""
+        while not dados.endswith(b"\n"):
+            b = s.recv(65536)
+            if not b:
+                break
+            dados += b
+        return json.loads(dados or b"{}") or {"sem_resposta": True}
+    except (OSError, ValueError):
+        return {"sem_resposta": True, "motivo": "o Gurim Smart não está rodando"}
+    finally:
+        s.close()
+
+
+def projeto(cwd):
+    cwd = cwd or os.getcwd()
+    casa = os.path.expanduser("~")
+    return "~" + cwd[len(casa):] if cwd.startswith(casa) else cwd
+
+
+# ── Claude Code ───────────────────────────────────────────────────────────
+NOMES_FERRAMENTA = {"Bash": "rodar um comando no terminal", "Edit": "editar um arquivo", "Write": "criar ou trocar um arquivo",
+                    "MultiEdit": "editar um arquivo", "NotebookEdit": "editar um notebook", "WebFetch": "abrir uma página",
+                    "WebSearch": "pesquisar na internet", "Read": "ler um arquivo"}
+
+
+def _descrever(ferramenta, entrada):
+    e = entrada if isinstance(entrada, dict) else {}
+    if ferramenta == "Bash":
+        return e.get("command", ""), e.get("description", "")
+    for k in ("file_path", "notebook_path", "url", "query", "path", "pattern"):
+        if e.get(k):
+            return str(e[k]), ""
+    return json.dumps(e, ensure_ascii=False, indent=1)[:4000], ""
+
+
+def claude(esperar, esperar_fim):
+    try:
+        h = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    evento = h.get("hook_event_name", "")
+    base = {"ia": "Claude Code", "projeto": projeto(h.get("cwd"))}
+
+    if evento == "PermissionRequest":
+        f = h.get("tool_name", "")
+        comando, descricao = _descrever(f, h.get("tool_input"))
+        r = pedir({**base, "tipo": "permissao", "esperar": esperar,
+                   "titulo": f"Claude Code quer {NOMES_FERRAMENTA.get(f, 'usar ' + f)}",
+                   "texto": descricao, "comando": comando})
+        dec = (r.get("resposta") or {}).get("decisao")
+        if dec == "permitir":
+            saida = {"behavior": "allow"}
+        elif dec == "negar":
+            saida = {"behavior": "deny", "message": (r["resposta"].get("motivo") or "Negado pelo celular (Gurim Smart).")}
+        else:
+            return 0                     # sem resposta: o Claude Code pergunta no PC como sempre
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": saida}}))
+        return 0
+
+    if evento == "PreToolUse" and h.get("tool_name") == "AskUserQuestion":
+        entrada = h.get("tool_input") or {}
+        qs = entrada.get("questions") or []
+        r = pedir({**base, "tipo": "pergunta", "esperar": esperar, "titulo": "Claude Code tem uma pergunta",
+                   "perguntas": [{"pergunta": q.get("question", ""), "varias": bool(q.get("multiSelect")),
+                                  "opcoes": [{"rotulo": o.get("label", ""), "descricao": o.get("description", "")}
+                                             for o in q.get("options") or []]} for q in qs]})
+        resp = r.get("resposta") or {}
+        if resp.get("respostas"):
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                                     "updatedInput": {**entrada, "answers": resp["respostas"]}}},
+                             ensure_ascii=False))
+        elif resp.get("decisao") == "negar":
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": "O usuário preferiu não responder pelo celular."}}))
+        return 0
+
+    if evento == "Notification":
+        if h.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
+            return 0                     # esses já chegam pelo PermissionRequest/AskUserQuestion
+        pedir({**base, "tipo": "aviso", "titulo": h.get("title") or "Claude Code", "texto": h.get("message", "")})
+        return 0
+
+    if evento == "Stop":
+        r = pedir({**base, "tipo": "fim", "esperar": esperar_fim, "titulo": "Claude Code terminou",
+                   "texto": h.get("last_assistant_message", "")})
+        texto = (r.get("resposta") or {}).get("texto")
+        if texto:
+            print(json.dumps({"decision": "block", "reason": "Instrução nova do usuário, enviada pelo celular "
+                              "(Gurim Smart). Trate como uma mensagem dele:\n\n" + texto}, ensure_ascii=False))
+        return 0
+    return 0
+
+
+def _settings_claude():
+    return os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")
+
+
+def _ganchos_claude(esperar, esperar_fim):
+    cmd = lambda: [{"type": "command", "command": f"{EU} claude --esperar {esperar} --esperar-fim {esperar_fim}",
+                    "timeout": esperar + 30}]
+    return {"PermissionRequest": [{"matcher": "*", "hooks": cmd()}],
+            "PreToolUse": [{"matcher": "AskUserQuestion", "hooks": cmd()}],
+            "Notification": [{"matcher": "idle_prompt|agent_needs_input", "hooks": cmd()}],
+            "Stop": [{"hooks": [{**cmd()[0], "timeout": esperar_fim + 30}]}]}
+
+
+def _tirar_nossos(hooks):
+    for ev in list(hooks):
+        hooks[ev] = [g for g in hooks[ev] if not any(MARCA in (x.get("command") or "") for x in g.get("hooks", []))]
+        if not hooks[ev]:
+            del hooks[ev]
+
+
+def ligar_claude(ligar, esperar, esperar_fim):
+    alvo = _settings_claude()
+    try:
+        with open(alvo, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except FileNotFoundError:
+        cfg = {}
+    except ValueError:
+        print(f"{alvo} não é um JSON válido: não mexi nele.", file=sys.stderr)
+        return 1
+    if os.path.exists(alvo):
+        shutil.copy2(alvo, alvo + ".antes-gurim-smart")
+    hooks = cfg.setdefault("hooks", {})
+    _tirar_nossos(hooks)
+    if ligar:
+        for ev, grupos in _ganchos_claude(esperar, esperar_fim).items():
+            hooks.setdefault(ev, []).extend(grupos)
+    if not hooks:
+        cfg.pop("hooks")
+    os.makedirs(os.path.dirname(alvo), exist_ok=True)
+    tmp = alvo + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, alvo)
+    print(("Ligado" if ligar else "Desligado") + f" no Claude Code ({alvo}). Vale para as sessões novas.")
+    return 0
+
+
+def claude_ligado():
+    try:
+        with open(_settings_claude(), encoding="utf-8") as f:
+            return MARCA in json.dumps(json.load(f).get("hooks", {}))
+    except (OSError, ValueError):
+        return False
+
+
+# ── Codex ─────────────────────────────────────────────────────────────────
+def _config_codex():
+    return os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "config.toml")
+
+
+def codex(arg):
+    try:
+        d = json.loads(arg)
+    except (TypeError, ValueError):
+        return 0
+    if d.get("type") == "agent-turn-complete":
+        pedir({"tipo": "aviso", "ia": "Codex", "projeto": projeto(d.get("cwd")), "titulo": "Codex terminou",
+               "texto": d.get("last-assistant-message") or ""})
+    return 0
+
+
+def _config_aider():
+    return os.path.expanduser("~/.aider.conf.yml")
+
+
+def ligar_aider(ligar):
+    """Aider: o notifications-command avisa no celular quando ele espera a próxima instrução."""
+    alvo = _config_aider()
+    try:
+        linhas = open(alvo, encoding="utf-8").read().splitlines()
+    except FileNotFoundError:
+        linhas = []
+    chaves = ("notifications:", "notifications-command:")
+    alheias = [l for l in linhas if l.strip().startswith(chaves) and MARCA not in l]
+    if ligar and alheias:
+        print(f"O Aider já tem notificações próprias em {alvo}: não mexi. Use no notifications-command: "
+              f"{EU} --ia Aider avisar \"Aider terminou\"", file=sys.stderr)
+        return 1
+    if os.path.exists(alvo):
+        shutil.copy2(alvo, alvo + ".antes-gurim-smart")
+    linhas = [l for l in linhas if not (l.strip().startswith(chaves) and MARCA in l)]
+    if ligar:
+        linhas += ["notifications: true  # " + MARCA,
+                   f'notifications-command: {EU} --ia Aider avisar "Aider terminou" "Esperando a próxima instrução"  # {MARCA}']
+    with open(alvo, "w", encoding="utf-8") as f:
+        f.write("\n".join(linhas) + ("\n" if linhas else ""))
+    print(f"Ligado no Aider ({alvo}): avisa no celular quando ele espera você." if ligar
+          else f"Desligado no Aider ({alvo}).")
+    return 0
+
+
+def aider_ligado():
+    try:
+        return any(l.strip().startswith("notifications-command:") and MARCA in l
+                   for l in open(_config_aider(), encoding="utf-8"))
+    except OSError:
+        return False
+
+
+def executar(nome, comando):
+    """Roda a IA no terminal, com a entrada e a saída do próprio terminal, e avisa no celular quando ela sai."""
+    import subprocess
+    import time
+    if not comando:
+        print("Diga o comando depois de --, por exemplo: gurim-smart-ia --ia Ollama executar -- ollama run llama3.2",
+              file=sys.stderr)
+        return 64
+    inicio = time.monotonic()
+    try:
+        codigo = subprocess.call(comando)
+    except FileNotFoundError:
+        print(f"Não achei o programa: {comando[0]}", file=sys.stderr)
+        return 127
+    except KeyboardInterrupt:
+        codigo = 130
+    minutos, segundos = divmod(int(time.monotonic() - inicio), 60)
+    duracao = f"{minutos} min {segundos} s" if minutos else f"{segundos} s"
+    pedir({"tipo": "aviso", "ia": nome, "projeto": projeto(None), "titulo": f"{nome} terminou",
+           "texto": f"Saiu {'sem erro' if codigo == 0 else f'com o código {codigo}'} depois de {duracao}."})
+    return codigo
+
+
+def ligar_codex(ligar):
+    alvo = _config_codex()
+    try:
+        linhas = open(alvo, encoding="utf-8").read().splitlines()
+    except FileNotFoundError:
+        linhas = []
+    nosso = f'notify = ["{EU}", "codex"]'
+    topo = []
+    for l in linhas:                       # só o topo do arquivo (antes da primeira [tabela]) vale para "notify"
+        if l.strip().startswith("["):
+            break
+        topo.append(l)
+    tem_outro = any(l.strip().startswith("notify") and MARCA not in l for l in topo)
+    if ligar and tem_outro:
+        print(f"O Codex já tem um 'notify' próprio em {alvo}: não mexi. Troque à mão por: {nosso}", file=sys.stderr)
+        return 1
+    if os.path.exists(alvo):
+        shutil.copy2(alvo, alvo + ".antes-gurim-smart")
+    linhas = [l for l in linhas if not (l.strip().startswith("notify") and MARCA in l)]
+    if ligar:
+        linhas.insert(0, nosso)
+    os.makedirs(os.path.dirname(alvo), exist_ok=True)
+    with open(alvo, "w", encoding="utf-8") as f:
+        f.write("\n".join(linhas) + "\n")
+    print(("Ligado" if ligar else "Desligado") + f" no Codex ({alvo}): avisa no celular quando ele termina a vez.")
+    return 0
+
+
+def codex_ligado():
+    try:
+        return any(l.strip().startswith("notify") and MARCA in l for l in open(_config_codex(), encoding="utf-8"))
+    except OSError:
+        return False
+
+
+# ── linha de comando ──────────────────────────────────────────────────────
+def _opcao(args, nome, padrao=None):
+    if nome in args:
+        i = args.index(nome)
+        if i + 1 < len(args):
+            v = args[i + 1]
+            del args[i:i + 2]
+            return v
+    return padrao
+
+
+def main(argv):
+    args = list(argv[1:])
+    # O que vem depois de "--" é o comando de "executar", sem as opções daqui.
+    comando = []
+    if "--" in args:
+        i = args.index("--")
+        args, comando = args[:i], args[i + 1:]
+    nome = _opcao(args, "--ia") or os.environ.get("GURIM_IA_NOME", "Script")
+    esperar = int(_opcao(args, "--esperar", 120))
+    esperar_fim = int(_opcao(args, "--esperar-fim", 600))
+    opcoes = _opcao(args, "--opcoes")
+    modo = args[0] if args else ""
+    if modo == "claude":
+        return claude(esperar, esperar_fim)
+    if modo == "codex":
+        return codex(args[1] if len(args) > 1 else "")
+    if modo == "perguntar" and len(args) > 1:
+        q = {"pergunta": args[1], "varias": False,
+             "opcoes": [{"rotulo": o.strip(), "descricao": ""} for o in (opcoes or "").split(",") if o.strip()]}
+        r = pedir({"tipo": "pergunta", "ia": nome, "projeto": projeto(None),
+                   "titulo": "Pergunta no computador", "esperar": esperar, "perguntas": [q]})
+        resp = (r.get("resposta") or {}).get("respostas") or {}
+        if args[1] in resp:
+            print(resp[args[1]])
+            return 0
+        return 1
+    if modo == "permissao" and len(args) > 1:
+        r = pedir({"tipo": "permissao", "ia": nome, "projeto": projeto(None),
+                   "titulo": "Pedido de permissão no computador", "comando": args[1], "esperar": esperar})
+        dec = (r.get("resposta") or {}).get("decisao")
+        return 0 if dec == "permitir" else 1 if dec == "negar" else 2
+    if modo == "avisar" and len(args) > 1:
+        r = pedir({"tipo": "aviso", "ia": nome, "projeto": projeto(None),
+                   "titulo": args[1], "texto": args[2] if len(args) > 2 else ""})
+        return 0 if r.get("ok") else 1
+    if modo in ("ligar-claude", "desligar-claude"):
+        return ligar_claude(modo == "ligar-claude", esperar, esperar_fim)
+    if modo in ("ligar-codex", "desligar-codex"):
+        return ligar_codex(modo == "ligar-codex")
+    if modo in ("ligar-aider", "desligar-aider"):
+        return ligar_aider(modo == "ligar-aider")
+    if modo == "executar":
+        return executar(nome, comando)
+    if modo == "estado":
+        print(json.dumps({"claude": claude_ligado(), "codex": codex_ligado(), "aider": aider_ligado(),
+                          "soquete": os.path.exists(soquete())}))
+        return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

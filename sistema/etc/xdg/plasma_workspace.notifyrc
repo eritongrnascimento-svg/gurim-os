@@ -1,0 +1,3 @@
+# Gurim OS: o sabiá canta ao entrar na sessão
+[Event/startkde]
+Action=Sound

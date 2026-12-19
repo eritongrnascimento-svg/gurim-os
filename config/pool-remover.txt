@@ -1,0 +1,4 @@
+# Pacotes .deb removidos do pool do instalador (pasta /pool da ISO).
+# Formato: nome do pacote, aceita * . O instalador usaria esses pacotes para
+# instalar traduções de apps que não existem mais no Gurim OS.
+thunderbird-locale-*

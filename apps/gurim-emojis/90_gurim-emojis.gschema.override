@@ -1,0 +1,3 @@
+# Gurim Emojis: Meta+. abre o painel do Gurim; o seletor do IBus não disputa o mesmo atalho
+[org.freedesktop.ibus.panel.emoji]
+hotkey=[]

@@ -1,0 +1,103 @@
+#!/usr/bin/python3
+"""Gurim OS — botão do Plasma Drawer (menu do Dock) do mesmo tamanho dos ícones dos apps.
+
+Como os ícones do gerenciador de tarefas (e a lixeira), o ícone é arredondado para o tamanho padrão
+de baixo (roundToIconSize: 32 px num Dock de 50, 48 px num maior): sem isso ele fica maior que os outros.
+Por que ficava menor:
+  1. o arredondamento partia de uma área menor que a das tarefas (itens 2 e 3);
+  2. sem largura mínima o Dock dava ao botão uma faixa estreita;
+  3. o gerenciador de tarefas declara CanFillArea e ocupa a altura inteira do Dock, mas o botão do menu
+     recebia as margens do painel (alguns px em cima e embaixo) e saía menor.
+Agora o botão também ocupa a altura inteira e usa a mesma folga que o tema dá a cada tarefa
+(widgets/tasks, prefixo normal), como os ícones do gerenciador de tarefas.
+
+Uso (root): gurim-drawer-botao [pasta do plasmoide]   (padrão: /usr/share/plasma/plasmoids/p-connor.plasma-drawer)
+Idempotente; avisa (sem falhar) se o código do Plasma Drawer mudou.
+"""
+import os
+import sys
+
+PD = sys.argv[1] if len(sys.argv) > 1 else "/usr/share/plasma/plasmoids/p-connor.plasma-drawer"
+UI = os.path.join(PD, "contents/ui")
+avisos = []
+
+
+def trocar(arquivo, velhos, novo, marca):
+    caminho = os.path.join(UI, arquivo)
+    try:
+        s = open(caminho, encoding="utf-8").read()
+    except OSError:
+        avisos.append(f"{arquivo} não encontrado")
+        return
+    if marca in s:
+        return
+    for velho in ([velhos] if isinstance(velhos, str) else velhos):
+        if velho in s:
+            open(caminho, "w", encoding="utf-8").write(s.replace(velho, novo, 1))
+            return
+    avisos.append(f"{arquivo}: código mudou ({marca})")
+
+
+# 1. arredonda o tamanho como os ícones das tarefas (o "false" veio de uma versão anterior deste script)
+trocar("CompactRepresentation.qml",
+       ["roundToIconSize: !useCustomButtonImage || aspectRatio === 1", "roundToIconSize: false"],
+       "roundToIconSize: true // Gurim OS: como as tarefas",
+       "Gurim OS: como as tarefas")
+
+# 2. botão quadrado
+trocar("CompactRepresentation.qml",
+       """        } else {
+            root.Layout.minimumWidth = -1;
+            root.Layout.minimumHeight = -1;
+        }""",
+       """        } else {
+            // Gurim OS: botão quadrado, do tamanho dos ícones do Dock
+            root.Layout.minimumWidth = vertical ? -1 : root.height;
+            root.Layout.minimumHeight = vertical ? root.width : -1;
+        }""",
+       "Gurim OS: botão quadrado")
+
+# 3. altura inteira do Dock (como o gerenciador de tarefas) e a folga das tarefas do tema
+trocar("main.qml",
+       """PlasmoidItem {
+    id: kicker
+""",
+       """PlasmoidItem {
+    id: kicker
+
+    // Gurim OS: ocupa a altura inteira do Dock, como o gerenciador de tarefas (sem as margens do painel)
+    Plasmoid.constraintHints: Plasmoid.CanFillArea
+""",
+       "Gurim OS: ocupa a altura inteira")
+trocar("CompactRepresentation.qml",
+       """    Kirigami.Icon {
+        id: buttonIcon
+
+        anchors.fill: parent
+""",
+       """    // Gurim OS: a mesma folga que o tema dá a cada ícone do gerenciador de tarefas
+    KSvg.FrameSvgItem {
+        id: folgaTarefa
+        visible: false
+        imagePath: "widgets/tasks"
+        prefix: "normal"
+    }
+
+    Kirigami.Icon {
+        id: buttonIcon
+
+        anchors.fill: parent
+        anchors.topMargin: vertical ? 0 : folgaTarefa.margins.top
+        anchors.bottomMargin: vertical ? 0 : folgaTarefa.margins.bottom
+        anchors.leftMargin: vertical ? folgaTarefa.margins.left : 0
+        anchors.rightMargin: vertical ? folgaTarefa.margins.right : 0
+""",
+       "folgaTarefa")
+trocar("CompactRepresentation.qml",
+       "import org.kde.kirigami as Kirigami\n",
+       "import org.kde.kirigami as Kirigami\nimport org.kde.ksvg as KSvg\n",
+       "import org.kde.ksvg as KSvg")
+
+for a in avisos:
+    print("aviso: botão do Plasma Drawer:", a)
+sys.exit(0)

@@ -1,0 +1,23 @@
+[Unit]
+Description=Gurim OS — balanceamento de núcleos e modo jogo automático
+# sem After=power-profiles-daemon: no Ubuntu 26.04 ele sobe depois do multi-user.target e o
+# ciclo fazia o systemd descartar este serviço no boot. O perfil só é pedido quando um jogo abre.
+After=systemd-logind.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/gurim/gurim-nucleos
+ExecStopPost=/usr/bin/python3 -I /usr/lib/gurim/gurim_gaming.py --restaurar
+Restart=on-failure
+RestartSec=3
+Nice=-2
+# precisa de root para renice/afinidade em processos de outros usuários e para o EPP da CPU
+ProtectHome=read-only
+ProtectSystem=full
+ReadWritePaths=/run/gurim-nucleos /sys/devices/system/cpu /proc /sys/fs/cgroup
+RuntimeDirectory=gurim-nucleos
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

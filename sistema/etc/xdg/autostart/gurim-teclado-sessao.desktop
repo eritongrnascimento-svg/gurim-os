@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Teclado (sessão)
+Comment=Trava a tecla Windows enquanto um jogo estiver aberto
+Exec=gurim-teclado --sessao
+Icon=input-keyboard
+NoDisplay=true
+X-KDE-autostart-phase=2
+OnlyShowIn=KDE;

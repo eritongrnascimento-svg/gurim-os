@@ -1,0 +1,57 @@
+#!/bin/bash
+# Gurim Certificados — ajudante root (pkexec). Só três pedidos, nada além:
+#   suporte           instala as ferramentas do A1/A3 (NSS, OpenSC, pcscd, libccid) e liga o pcscd
+#   cadeia <PASTA>    confia nas ACs da ICP-Brasil no sistema todo (ca-certificates). Cada arquivo da
+#                     pasta precisa ser um certificado de AC (basicConstraints CA:TRUE); é copiado
+#                     já convertido para PEM, com nome limpo, para /usr/local/share/ca-certificates/icp-brasil
+#   remover-cadeia    tira essas ACs do sistema
+set -euo pipefail
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+DESTINO=/usr/local/share/ca-certificates/icp-brasil
+PACOTES=(libnss3-tools opensc opensc-pkcs11 pcscd libccid)
+
+erro() { echo "gurim-certificados: $*" >&2; exit 2; }
+
+case ${1:-} in
+    suporte)
+        [[ $# -eq 1 ]] || erro "uso: suporte"
+        apt-get update -q < /dev/null || true
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${PACOTES[@]}" < /dev/null
+        systemctl enable --now pcscd.socket
+        echo "Suporte instalado."
+        ;;
+    cadeia)
+        [[ $# -eq 2 ]] || erro "uso: cadeia <pasta>"
+        origem=$(realpath -e -- "$2") || erro "pasta não existe"
+        [[ -d $origem ]] || erro "não é pasta"
+        # a pasta tem de ser do usuário que pediu (PKEXEC_UID), sem link simbólico no meio
+        dono=$(stat -c %u -- "$origem")
+        [[ -n ${PKEXEC_UID:-} && $dono == "$PKEXEC_UID" ]] || erro "a pasta não é sua"
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        n=0
+        shopt -s nullglob
+        for f in "$origem"/*.crt; do
+            [[ -f $f && ! -L $f ]] || continue
+            (( $(stat -c %s -- "$f") < 1048576 )) || continue
+            openssl x509 -in "$f" -noout 2>/dev/null || continue
+            openssl x509 -in "$f" -noout -ext basicConstraints 2>/dev/null | grep -q "CA:TRUE" || continue
+            nome=$(basename -- "$f" | tr -c 'A-Za-z0-9._-' '_')
+            openssl x509 -in "$f" -out "$tmp/$nome" -outform PEM
+            n=$((n + 1))
+        done
+        (( n > 0 )) || erro "nenhum certificado de AC na pasta"
+        rm -rf "$DESTINO"
+        install -d -m 0755 "$DESTINO"
+        install -m 0644 "$tmp"/*.crt "$DESTINO"/
+        update-ca-certificates
+        echo "$n AC(s) da ICP-Brasil confiáveis no sistema."
+        ;;
+    remover-cadeia)
+        [[ $# -eq 1 ]] || erro "uso: remover-cadeia"
+        rm -rf "$DESTINO"
+        update-ca-certificates --fresh
+        echo "Cadeia ICP-Brasil retirada do sistema."
+        ;;
+    *) erro "pedido desconhecido" ;;
+esac

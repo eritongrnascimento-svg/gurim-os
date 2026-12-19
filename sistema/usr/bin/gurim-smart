@@ -1,0 +1,501 @@
+#!/usr/bin/python3
+"""Gurim Smart no PC: troca de arquivos com o app Gurim Smart do celular (Android).
+
+    gurim-smart                       janela: parear celular, celulares pareados, arquivos recebidos
+    gurim-smart --servico             o serviço em si (roda como serviço de usuário: gurim-smart.service)
+    gurim-smart --enviar ARQUIVOS...  separa arquivos para o celular buscar (menu do Dolphin)
+    gurim-smart --restaurar           reaplica preferências de dispositivos no login e encerra
+    gurim-smart --parear              mostra um código de pareamento no terminal
+
+Pedidos das IAs (Claude Code, Codex, Aider e qualquer IA de terminal, até local) no celular: gurim-smart-ia
+(ligado aqui na janela, card "IAs no computador").
+
+O protocolo está descrito em /usr/lib/gurim/gurim_smart_servico.py.
+"""
+import os
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "../lib/gurim"))
+if os.environ.get("GURIM_SMART_LIB"):                     # testes: usar a cópia do projeto
+    sys.path.insert(0, os.environ["GURIM_SMART_LIB"])
+import gurim_smart_servico as S  # noqa: E402
+
+
+def avisar(titulo, texto):
+    subprocess.Popen(["notify-send", "-a", "Gurim Smart", "-i", "gurim-smart", titulo, texto],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def linha_de_comando(args):
+    if args == ["--restaurar"]:
+        import gurim_smart_dispositivos
+        return gurim_smart_dispositivos.restaurar()
+    if args[:1] == ["--servico"]:
+        S.servir()
+        return 0
+    if args[:1] == ["--parear"]:
+        print(f"Código de pareamento: {S.novo_codigo()} (vale 5 minutos)")
+        return 0
+    if args[:1] == ["--enviar"]:
+        resto, para = args[1:], ""
+        if resto[:1] == ["--para"] and len(resto) > 1:
+            para, resto = resto[1], resto[2:]
+        if not S.aparelhos():
+            avisar("Nenhum celular pareado", "Abra o Gurim Smart e pareie o celular primeiro.")
+            subprocess.Popen(["gurim-smart"], start_new_session=True)
+            return 1
+        n = S.enviar(resto, para)
+        qtd = len([c for c in resto if os.path.isfile(c)])
+        avisar("Pronto para o celular" if n else "Nada enviado",
+               f"{qtd} arquivo(s) esperando. Abra o Gurim Smart no celular para receber." if n
+               else "Escolha arquivos (pastas ainda não são enviadas).")
+        return 0 if n else 1
+    if args[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    return None
+
+
+codigo = linha_de_comando(sys.argv[1:])
+if codigo is not None:
+    sys.exit(codigo)
+
+# ── janela ────────────────────────────────────────────────────────────────
+import gi  # noqa: E402
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk  # noqa: E402
+
+import gurim_motor as M  # noqa: E402
+
+MONO = '"JetBrains Mono", monospace'
+CSS = f"""
+.gsm {{ background-color: @m_opaco; color: @m_texto; }}
+.gsm headerbar {{ background: @m_opaco; border: none; box-shadow: none; min-height: 40px; }}
+.gsm notebook, .gsm notebook > header, .gsm notebook > stack, .gsm viewport {{ background: @m_opaco; border: none; }}
+.gsm notebook > header > tabs > tab {{ background: @m_opaco; padding: 12px 10px; border: none; box-shadow: none; }}
+.gsm notebook > header > tabs > tab:checked {{ background: @m_card; box-shadow: inset 0 -3px @m_destaque; }}
+.gsm notebook tab:checked label {{ color: @m_destaque; font-weight: bold; }}
+.gsm button.seletor:hover, .gsm button.seletor:focus {{ border-color: @m_destaque; background: @m_card; }}
+.gsm button.seletor {{ min-height: 30px; border-radius: 5px; box-shadow: none; background: @m_opaco; border: 1px solid @m_linha2; padding: 6px 10px; }}
+.gsm button.contorno {{ min-height: 26px; }}
+.gsm headerbar label, .gsm label {{ color: @m_texto; }}
+.gsm label.rotulo {{ font-family: {MONO}; font-size: 8pt; letter-spacing: 2px; color: @m_fraco; }}
+.gsm label.sub {{ color: @m_suave; }}
+.gsm label.fraco {{ color: @m_fraco; font-size: 9pt; }}
+.gsm label.titulo {{ font-size: 15pt; font-weight: 800; }}
+.gsm label.medio {{ font-size: 11pt; font-weight: 700; }}
+.gsm label.ok {{ color: @m_ok; }}
+.gsm label.aviso {{ color: @m_aviso; }}
+.gsm label.codigo {{ font-family: {MONO}; font-size: 34pt; font-weight: 700; letter-spacing: 10px; color: @m_texto; }}
+.gsm .card {{ background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 14px 16px; }}
+.gsm .card.destaque {{ border-top: 2px solid @m_destaque; }}
+.gsm .linha {{ border-top: 1px solid @m_linha; padding-top: 10px; }}
+.gsm button.contorno {{ background-image: none; background-color: transparent; border: 1px solid @m_linha2;
+    border-radius: 4px; box-shadow: none; padding: 4px 10px; text-shadow: none; }}
+.gsm button.contorno label {{ font-family: {MONO}; font-size: 8pt; letter-spacing: 1px; color: @m_texto; }}
+.gsm button.contorno:hover {{ border-color: @m_destaque; }}
+.gsm button.contorno.perigo:hover {{ border-color: @m_perigo; }}
+.gsm button.contorno.perigo label {{ color: @m_perigo; }}
+.gsm button.primario {{ background-image: none; background-color: @m_destaque; border: 1px solid @m_destaque;
+    border-radius: 4px; box-shadow: none; padding: 5px 14px; text-shadow: none; }}
+.gsm button.primario label {{ color: @m_sobre_destaque; font-family: {MONO}; font-size: 8pt; letter-spacing: 1px; font-weight: 700; }}
+.gsm button.primario:hover {{ background-color: shade(@m_destaque, 1.08); }}
+"""
+
+
+def rotulo(texto, *classes, wrap=False, xalign=0.0, selecionavel=False):
+    r = Gtk.Label(label=texto, xalign=xalign)
+    r.set_line_wrap(wrap)
+    r.set_selectable(selecionavel)
+    for c in classes:
+        r.get_style_context().add_class(c)
+    return r
+
+
+def botao(texto, *classes, ao_clicar=None):
+    b = Gtk.Button(label=texto, valign=Gtk.Align.CENTER)
+    for c in classes:
+        b.get_style_context().add_class(c)
+    if ao_clicar:
+        b.connect("clicked", lambda *_: ao_clicar())
+    return b
+
+
+def card(titulo, *filhos, destaque=False):
+    caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    caixa.get_style_context().add_class("card")
+    if destaque:
+        caixa.get_style_context().add_class("destaque")
+    caixa.pack_start(rotulo(titulo.upper(), "rotulo"), False, False, 0)
+    for f in filhos:
+        caixa.pack_start(f, False, False, 0)
+    return caixa
+
+
+def quando(t):
+    if not t:
+        return "nunca"
+    s = time.time() - t
+    if s < 120:
+        return "agora há pouco"
+    if s < 3600:
+        return f"há {int(s // 60)} min"
+    if s < 86400:
+        return f"há {int(s // 3600)} h"
+    return time.strftime("em %d/%m", time.localtime(t))
+
+
+def servico_ativo():
+    r = subprocess.run(["systemctl", "--user", "is-active", "gurim-smart.service"], capture_output=True, text=True)
+    return r.stdout.strip() == "active"
+
+
+def enderecos():
+    try:
+        saida = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return "  ".join(x for x in saida if ":" not in x)[:80]
+
+
+class Janela(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Gurim Smart")
+        self.set_default_size(780, 600)
+        self.set_icon_name("gurim-smart")
+        self.get_style_context().add_class("gsm")
+        M.aplicar(self, CSS)
+        topo = Gtk.HeaderBar(show_close_button=True, title="Gurim Smart")
+        self.set_titlebar(topo)
+
+        rolagem = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        import gurim_smart_abas
+        gurim_smart_abas.montar(self, rolagem, rotulo, botao, card)
+        self.corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=20)
+        rolagem.add(self.corpo)
+
+        cab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        cab.pack_start(rotulo("CELULAR E COMPUTADOR", "rotulo"), False, False, 0)
+        cab.pack_start(rotulo("Arquivos entre o celular e o Gurim", "titulo", wrap=True), False, False, 0)
+        cab.pack_start(rotulo("Instale o app Gurim Smart no Android, pareie uma vez e mande fotos, vídeos e "
+                              "documentos pela rede da sua casa, sem cabo e sem internet.", "sub", wrap=True),
+                       False, False, 0)
+        self.corpo.pack_start(cab, False, False, 4)
+
+        # este computador
+        self.estado = rotulo("", wrap=True)
+        self.ips = rotulo("", "fraco", selecionavel=True)
+        self.ligar = botao("LIGAR O SERVIÇO", "primario", ao_clicar=self.ligar_servico)
+        linha = Gtk.Box(spacing=8)
+        linha.pack_start(self.estado, True, True, 0)
+        linha.pack_end(self.ligar, False, False, 0)
+        self.corpo.pack_start(card("Este computador", rotulo(S.nome_do_pc(), "medio"), linha, self.ips), False, False, 0)
+
+        # parear
+        self.codigo = rotulo("", "codigo", xalign=0.5)
+        self.validade = rotulo("", "fraco", xalign=0.5)
+        self.passos = rotulo("No celular: abra o Gurim Smart, toque em Computador, escolha este PC e digite o "
+                             "código.", "sub", wrap=True)
+        self.gerar = botao("GERAR CÓDIGO", "primario", ao_clicar=self.gerar_codigo)
+        self.cancelar = botao("CANCELAR", "contorno", ao_clicar=self.cancelar_codigo)
+        acoes = Gtk.Box(spacing=8)
+        acoes.pack_start(self.gerar, False, False, 0)
+        acoes.pack_start(self.cancelar, False, False, 0)
+        self.corpo.pack_start(card("Parear um celular", self.passos, self.codigo, self.validade, acoes, destaque=True),
+                              False, False, 0)
+
+        # pareados
+        self.lista = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.corpo.pack_start(card("Celulares pareados", self.lista), False, False, 0)
+
+        # IAs (gurim-smart-ia): as que se ligam sozinhas, as próprias (qualquer IA de terminal, até local) e scripts
+        self.ia_estado = rotulo("", "sub", wrap=True)
+        self.ia_linhas = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.ia_proprias = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        adicionar = botao("ADICIONAR IA", "primario", ao_clicar=self.adicionar_ia)
+        acoes_ia = Gtk.Box(spacing=8)
+        acoes_ia.pack_start(adicionar, False, False, 0)
+        self.ia_hist = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        explica = rotulo("Quando uma IA pedir permissão, fizer uma pergunta ou terminar, o aviso vai para o celular. "
+                         "Lá você permite, nega, responde ou manda a próxima instrução. Sem resposta em 2 min (10 min "
+                         "para instruções), a pergunta segue aqui no PC. Ligue por celular, na lista acima: APROVAR IA "
+                         "e INSTRUÇÕES.", "fraco", wrap=True)
+        scripts = Gtk.Expander(label="Para scripts e outras IAs")
+        scripts.add(rotulo(
+            'gurim-smart-ia --ia "Minha IA" permissao "o que vai fazer"     (0 permitiu, 1 negou, 2 sem resposta)\n'
+            'gurim-smart-ia --ia "Minha IA" perguntar "Qual?" --opcoes "A,B"\n'
+            'gurim-smart-ia --ia "Minha IA" avisar "Terminei" "detalhes"\n'
+            'gurim-smart-ia --ia "Minha IA" executar -- comando da IA', "fraco", selecionavel=True))
+        self.corpo.pack_start(card("IAs no computador", explica, self.ia_estado, self.ia_linhas, self.ia_proprias,
+                                   acoes_ia, scripts, self.ia_hist), False, False, 0)
+
+        # recebidos
+        pasta = str(S.pasta_recebidos())
+        abrir = botao("ABRIR PASTA", "contorno",
+                      ao_clicar=lambda: subprocess.Popen(["xdg-open", pasta]))
+        linha = Gtk.Box(spacing=8)
+        linha.pack_start(rotulo(pasta.replace(os.path.expanduser("~"), "~"), "sub", wrap=True), True, True, 0)
+        linha.pack_end(abrir, False, False, 0)
+        dica = rotulo("Para mandar algo ao celular, clique com o botão direito no arquivo no Dolphin → "
+                      "Enviar para o celular, ou use o botão do celular aqui em cima.", "fraco", wrap=True)
+        self.corpo.pack_start(card("Arquivos recebidos", linha, dica), False, False, 0)
+
+        self._assinatura = None
+        self._ia, self._ia_assinatura = {}, None
+        self._passo = 0
+        self.atualizar()
+        GLib.timeout_add_seconds(1, self.atualizar)
+
+    # ações
+    def ligar_servico(self):
+        subprocess.run(["systemctl", "--user", "enable", "--now", "gurim-smart.service"], capture_output=True)
+        self.atualizar(forcar=True)
+
+    def gerar_codigo(self):
+        S.novo_codigo()
+        self.atualizar(forcar=True)
+
+    def cancelar_codigo(self):
+        S.cancelar_codigo()
+        self.atualizar(forcar=True)
+
+    def enviar_para(self, aparelho, nome):
+        d = Gtk.FileChooserNative.new(f"Enviar para {nome}", self, Gtk.FileChooserAction.OPEN, "Enviar", "Cancelar")
+        d.set_select_multiple(True)
+        if d.run() == Gtk.ResponseType.ACCEPT:
+            n = S.enviar(d.get_filenames(), aparelho)
+            avisar("Pronto para o celular", f"{n} arquivo(s) esperando. Abra o Gurim Smart no celular para receber.")
+        d.destroy()
+        self.atualizar(forcar=True)
+
+    IAS_DIRETAS = (("claude", "Claude Code", "Permissões, perguntas e o fim de cada vez"),
+                   ("codex", "Codex", "Aviso quando ele termina a vez"),
+                   ("aider", "Aider", "Aviso quando ele espera a próxima instrução"))
+
+    def ligar_ia(self, qual):
+        ligado = self._ia.get(qual)
+        r = subprocess.run(["gurim-smart-ia", ("desligar-" if ligado else "ligar-") + qual], capture_output=True, text=True)
+        if r.returncode:
+            self.alerta("Não deu para mudar", (r.stderr or r.stdout).strip()[:600])
+        self._ia_assinatura = None
+        self.atualizar(forcar=True)
+
+    def alerta(self, titulo, texto):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                              buttons=Gtk.ButtonsType.OK, text=titulo)
+        d.format_secondary_text(texto)
+        d.run()
+        d.destroy()
+
+    def linha_ia(self, nome, descricao, *botoes):
+        linha = Gtk.Box(spacing=10)
+        linha.get_style_context().add_class("linha")
+        textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        textos.pack_start(rotulo(nome, "medio"), False, False, 0)
+        textos.pack_start(rotulo(descricao, "fraco", wrap=True), False, False, 0)
+        linha.pack_start(textos, True, True, 0)
+        for b in reversed(botoes):
+            linha.pack_end(b, False, False, 0)
+        return linha
+
+    def abrir_ia(self, ia):
+        import gurim_smart_ia as IA
+        if not ia["comando"]:
+            self.alerta(f"{ia['nome']} não tem comando",
+                        "Use pelos scripts (veja abaixo), ou tire e adicione de novo com o comando que abre a IA.")
+            return
+        try:
+            subprocess.Popen(IA.comando_no_terminal(ia["nome"], ia["comando"]), start_new_session=True)
+        except (OSError, ValueError) as e:
+            self.alerta("Não deu para abrir", str(e))
+
+    def tirar_ia(self, indice):
+        import gurim_smart_ia as IA
+        lista = IA.ias_proprias()
+        if 0 <= indice < len(lista):
+            del lista[indice]
+            IA.gravar_ias_proprias(lista)
+        self._ia_assinatura = None
+        self.atualizar(forcar=True)
+
+    def adicionar_ia(self):
+        import gurim_smart_ia as IA
+        d = Gtk.Dialog(transient_for=self, modal=True, title="Adicionar IA", use_header_bar=True)
+        d.get_style_context().add_class("gsm")
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        ok = d.add_button("Adicionar", Gtk.ResponseType.OK)
+        ok.get_style_context().add_class("primario")
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=18)
+        tipo = Gtk.ComboBoxText()
+        for nome, _cmd, _d in IA.MODELOS_DE_IA:
+            tipo.append(nome, nome)
+        nome = Gtk.Entry(placeholder_text="Nome que aparece no celular")
+        comando = Gtk.Entry(placeholder_text="Comando que abre a IA no terminal (opcional)")
+        dica = rotulo("", "fraco", wrap=True)
+
+        def escolheu(*_):
+            for n, cmd, explicacao in IA.MODELOS_DE_IA:
+                if n == tipo.get_active_id():
+                    nome.set_text("" if n == "Outra" else n)
+                    comando.set_text(cmd)
+                    dica.set_text(explicacao)
+        tipo.connect("changed", escolheu)
+        tipo.set_active(0)
+        for r, w in (("TIPO", tipo), ("NOME", nome), ("COMANDO", comando)):
+            caixa.pack_start(rotulo(r, "rotulo"), False, False, 0)
+            caixa.pack_start(w, False, False, 0)
+        caixa.pack_start(dica, False, False, 0)
+        caixa.pack_start(rotulo("A IA abre num terminal; quando ela sair, o celular recebe um aviso. Para pedir "
+                                "permissão ou perguntar pelo celular de dentro de um script, use os comandos de "
+                                "\u201cPara scripts e outras IAs\u201d.", "fraco", wrap=True), False, False, 0)
+        d.get_content_area().add(caixa)
+        d.show_all()
+        while d.run() == Gtk.ResponseType.OK:
+            n, c = nome.get_text().strip(), comando.get_text().strip()
+            if not n:
+                dica.set_text("Dê um nome para a IA.")
+                continue
+            lista = [i for i in IA.ias_proprias() if i["nome"].casefold() != n.casefold()]
+            lista.append({"nome": n[:60], "comando": c[:500]})
+            IA.gravar_ias_proprias(lista)
+            break
+        d.destroy()
+        self._ia_assinatura = None
+        self.atualizar(forcar=True)
+
+    def montar_ia(self):
+        try:
+            self._ia = __import__("json").loads(subprocess.run(["gurim-smart-ia", "estado"], capture_output=True,
+                                                                text=True, timeout=5).stdout or "{}")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self._ia = {}
+        import gurim_smart_ia as IA
+        hist = IA.historico()[-5:]
+        proprias = IA.ias_proprias()
+        assinatura = (tuple(self._ia.get(q) for q, _n, _d in self.IAS_DIRETAS), tuple((i["nome"], i["comando"]) for i in proprias),
+                      len(hist), hist[-1]["quando"] if hist else 0)
+        if assinatura == self._ia_assinatura:
+            return
+        self._ia_assinatura = assinatura
+        for f in self.ia_linhas.get_children() + self.ia_proprias.get_children():
+            f.destroy()
+        for qual, nome_ia, descricao in self.IAS_DIRETAS:
+            ligado = bool(self._ia.get(qual))
+            self.ia_linhas.pack_start(self.linha_ia(
+                nome_ia, descricao,
+                botao("DESLIGAR" if ligado else "LIGAR", "contorno", ao_clicar=lambda q=qual: self.ligar_ia(q))),
+                False, False, 0)
+        for i, ia in enumerate(proprias):
+            botoes = [botao("ABRIR", "contorno", ao_clicar=lambda ia=ia: self.abrir_ia(ia))] if ia["comando"] else []
+            botoes.append(botao("TIRAR", "contorno", "perigo", ao_clicar=lambda i=i: self.tirar_ia(i)))
+            self.ia_proprias.pack_start(self.linha_ia(ia["nome"], ia["comando"] or "Pelos scripts (--ia)", *botoes),
+                                        False, False, 0)
+        self.ia_linhas.show_all()
+        self.ia_proprias.show_all()
+        com = [n for q, n, _d in self.IAS_DIRETAS if self._ia.get(q)] + [i["nome"] for i in proprias]
+        self.ia_estado.set_text("Com o celular: " + ", ".join(com) + ". Vale para as sessões abertas depois disso." if com
+                                else "Ainda não ligado em nenhuma IA.")
+        for f in self.ia_hist.get_children():
+            f.destroy()
+        for h in reversed(hist):
+            quem = f" por {h['aparelho']}" if h.get("aparelho") else ""
+            self.ia_hist.pack_start(rotulo(f"{quando(h['quando'])} · {h['titulo']} → {h['resultado']}{quem}",
+                                           "fraco", wrap=True), False, False, 0)
+        self.ia_hist.show_all()
+
+    def esquecer(self, aparelho, nome):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.OK_CANCEL, text=f"Esquecer {nome}?")
+        d.format_secondary_text("O celular para de trocar arquivos com este computador até ser pareado de novo.")
+        if d.run() == Gtk.ResponseType.OK:
+            S.esquecer(aparelho)
+        d.destroy()
+        self.atualizar(forcar=True)
+
+    # tela
+    def atualizar(self, forcar=False):
+        ativo = servico_ativo()
+        self.estado.set_text("Pronto para receber do celular." if ativo else "O serviço está desligado.")
+        self.estado.get_style_context().remove_class("ok" if not ativo else "aviso")
+        self.estado.get_style_context().add_class("ok" if ativo else "aviso")
+        self.ligar.set_visible(not ativo)
+        ips = enderecos()
+        self.ips.set_text(f"Endereço na rede: {ips}" if ips else "Sem rede conectada.")
+
+        cod = S.codigo_atual()
+        self.codigo.set_visible(bool(cod))
+        self.validade.set_visible(bool(cod))
+        self.cancelar.set_visible(bool(cod))
+        self.gerar.set_label("GERAR OUTRO CÓDIGO" if cod else "GERAR CÓDIGO")
+        if cod:
+            self.codigo.set_text(f"{cod['codigo'][:3]} {cod['codigo'][3:]}")
+            falta = int(cod["expira"] - time.time())
+            self.validade.set_text(f"Vale por {falta // 60}:{falta % 60:02d}")
+
+        self._passo += 1
+        if forcar or self._passo % 5 == 1:
+            self.montar_ia()
+        ap = S.aparelhos()
+        caixa = S._ler_json("caixa.json", [])
+        assinatura = (tuple(sorted((k, v.get("visto_em", 0) // 60) for k, v in ap.items())), len(caixa))
+        if forcar or assinatura != self._assinatura:
+            self._assinatura = assinatura
+            self.montar_lista(ap, caixa)
+        return True
+
+    def montar_lista(self, ap, caixa):
+        for f in self.lista.get_children():
+            f.destroy()
+        if not ap:
+            self.lista.pack_start(rotulo("Nenhum celular ainda. Gere um código acima para parear.", "sub", wrap=True),
+                                  False, False, 0)
+        for i, (k, a) in enumerate(sorted(ap.items(), key=lambda x: -x[1].get("visto_em", 0))):
+            espera = sum(1 for x in caixa if x.get("para") == k)
+            textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            textos.pack_start(rotulo(a.get("nome", "Celular"), "medio", wrap=True), False, False, 0)
+            info = ("Conectado agora" if time.time() - a.get("visto_em", 0) < 130 else f"Visto {quando(a.get('visto_em'))}")
+            if espera:
+                info += f" · {espera} arquivo(s) esperando"
+            textos.pack_start(rotulo(info, "fraco"), False, False, 0)
+            chaves = Gtk.Box(spacing=14)
+            for chave_id, titulo, dica, padrao in (
+                    ("ia", "APROVAR IA", "Permitir, negar e responder pelo celular o que o Claude Code ou o Codex pedirem", False),
+                    ("ia_instrucoes", "INSTRUÇÕES", "Mandar pelo celular a próxima instrução quando a IA terminar", False)):
+                caixa_ch = Gtk.Box(spacing=6)
+                sw = Gtk.Switch(active=a.get(chave_id, padrao), valign=Gtk.Align.CENTER, tooltip_text=dica)
+                sw.connect("notify::active", lambda w, _p, k=k, c=chave_id: S.ligar_chave(k, c, w.get_active()))
+                caixa_ch.pack_start(rotulo(titulo, "fraco"), False, False, 0)
+                caixa_ch.pack_start(sw, False, False, 0)
+                chaves.pack_start(caixa_ch, False, False, 0)
+            linha = Gtk.Box(spacing=8)
+            if i:
+                linha.get_style_context().add_class("linha")
+            linha.pack_start(textos, True, True, 0)
+            nome = a.get("nome", "Celular")
+            controle = Gtk.Box(spacing=6)
+            chave = Gtk.Switch(active=a.get("comandos", True), valign=Gtk.Align.CENTER,
+                               tooltip_text="Mídia, volume, tela, programas abertos, atualizações e energia pelo celular")
+            chave.connect("notify::active", lambda w, _p, k=k: S.ligar_comandos(k, w.get_active()))
+            controle.pack_start(rotulo("CONTROLE", "fraco"), False, False, 0)
+            controle.pack_start(chave, False, False, 0)
+            linha.pack_end(botao("ESQUECER", "contorno", "perigo", ao_clicar=lambda k=k, n=nome: self.esquecer(k, n)),
+                           False, False, 0)
+            linha.pack_end(botao("ENVIAR ARQUIVOS", "contorno", ao_clicar=lambda k=k, n=nome: self.enviar_para(k, n)),
+                           False, False, 0)
+            chaves.pack_start(controle, False, False, 0)
+            bloco = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            bloco.pack_start(linha, False, False, 0)
+            bloco.pack_start(chaves, False, False, 0)
+            self.lista.pack_start(bloco, False, False, 0)
+        self.lista.show_all()
+
+
+j = Janela()
+j.connect("destroy", Gtk.main_quit)
+j.show_all()
+j.atualizar(forcar=True)
+Gtk.main()

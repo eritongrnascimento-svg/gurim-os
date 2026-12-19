@@ -1,0 +1,32 @@
+[Desktop Entry]
+Type=Application
+Name=Agenda
+Name[en]=Calendar
+GenericName=Calendário e alarmes
+GenericName[en]=Calendar and alarms
+Comment=Calendário, alarmes, relógio mundial, cronômetro, temporizador, lembretes e datas especiais
+Comment[en]=Calendar, alarms, world clock, stopwatch, timer, reminders and special dates
+Icon=gurim-agenda
+Exec=gurim-agenda
+Terminal=false
+StartupWMClass=gurim-agenda
+StartupNotify=true
+Categories=Office;Calendar;Utility;Clock;
+Keywords=agenda;calendário;calendario;evento;compromisso;alarme;despertador;relógio;relogio;cronômetro;cronometro;temporizador;timer;lembrete;tarefa;aniversário;feriado;fuso;horário;calendar;alarm;clock;stopwatch;reminder;
+Actions=novo-alarme;cronometro;temporizador;lembretes;
+
+[Desktop Action novo-alarme]
+Name=Alarmes
+Exec=gurim-agenda --pagina alarmes
+
+[Desktop Action cronometro]
+Name=Cronômetro
+Exec=gurim-agenda --pagina cronometro
+
+[Desktop Action temporizador]
+Name=Temporizador
+Exec=gurim-agenda --pagina temporizador
+
+[Desktop Action lembretes]
+Name=Lembretes
+Exec=gurim-agenda --pagina lembretes

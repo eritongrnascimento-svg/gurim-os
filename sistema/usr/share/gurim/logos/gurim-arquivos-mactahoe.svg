@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Gurim Arquivos (Dolphin) no tema MacTahoe: quadrado com contorno ciano e pasta azul-clara
+       com sombra em volta -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d3c86"/>
+      <stop offset="1" stop-color="#0c1a42"/>
+    </linearGradient>
+    <linearGradient id="borda" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5ff2ff"/>
+      <stop offset="1" stop-color="#00b8e6"/>
+    </linearGradient>
+    <linearGradient id="brilho" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="fundo" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7fb6ff"/>
+      <stop offset="1" stop-color="#5b97f0"/>
+    </linearGradient>
+    <linearGradient id="frente" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d4ecff"/>
+      <stop offset="1" stop-color="#9fd0ff"/>
+    </linearGradient>
+    <linearGradient id="papel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e6f2ff"/>
+    </linearGradient>
+    <filter id="sombra" x="-25%" y="-25%" width="150%" height="160%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+      <feOffset dy="8"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.6"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="240" rx="112" fill="url(#brilho)"/>
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="none" stroke="url(#borda)" stroke-width="16"/>
+  <g filter="url(#sombra)">
+    <path d="M112 156 Q112 132 136 132 H210 Q224 132 233 143 L251 164 H376 Q400 164 400 188 V352 Q400 376 376 376 H136 Q112 376 112 352 Z"
+          fill="url(#fundo)"/>
+    <rect x="140" y="184" width="232" height="132" rx="14" fill="url(#papel)"/>
+    <path d="M100 236 Q100 214 122 214 H390 Q412 214 412 236 V360 Q412 384 388 384 H124 Q100 384 100 360 Z"
+          fill="url(#frente)"/>
+    <rect x="216" y="276" width="80" height="18" rx="9" fill="#1d3c86" fill-opacity="0.75"/>
+  </g>
+</svg>

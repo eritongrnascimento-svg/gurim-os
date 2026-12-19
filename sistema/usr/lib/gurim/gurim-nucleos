@@ -1,0 +1,393 @@
+#!/usr/bin/python3
+"""Gurim OS — balanceamento inteligente de núcleos e modo jogo automático (serviço root).
+
+A cada ciclo (2 s) classifica os processos e ajusta prioridade de CPU, de disco e afinidade:
+
+  jogo        processos com SteamAppId no ambiente, Proton/Wine, Lutris, Heroic, gamescope
+              ou com PROGAMER_GAME=1: prioridade alta (nice -6), disco best-effort 0
+  transmissão OBS e o encoder: prioridade alta (nice -5) — a live não pode perder quadros
+  áudio       PipeWire, WirePlumber, Easy Effects, JamesDSP: não mexe (já são tempo real)
+  fundo       indexação, atualizações, compiladores, abas do navegador: nice +8, disco
+              ocioso e, com jogo aberto e 4+ CPUs, presos no último núcleo
+
+O nice vale por "autogroup" no kernel (cada sessão/terminal é um grupo): mudar só o nice do
+processo não muda nada entre grupos. Por isso o nice também é aplicado em /proc/PID/autogroup.
+
+Com jogo aberto: EPP da CPU em "performance", perfil de energia "Desempenho" (HoldProfile) e,
+na NVIDIA, limite de energia no máximo (o clock continua livre: sobe quando o jogo exige).
+Tudo volta como estava quando o último jogo fecha. Preferências do usuário em
+~/.config/gurim/jogos.json (lidas do usuário da sessão gráfica ativa). Estado para o painel em
+/run/gurim-nucleos/estado.json.
+"""
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+from gurim_gaming import PADRAO as GAMING_PADRAO, Perfil, lease
+
+ESTADO_DIR = "/run/gurim-nucleos"
+CICLO = 2.0
+NCPU = os.cpu_count() or 1
+
+PADRAO = {
+    "ativo": True,               # liga o balanceamento
+    "modo_jogo_auto": True,      # perfil Desempenho + EPP performance com jogo aberto
+    "gpu_maximo_jogo": True,     # NVIDIA: limite de energia no máximo com jogo aberto (clock livre)
+    "isolar_fundo": True,        # prende processos de fundo no último núcleo durante o jogo
+    "prioridade_obs": True,      # OBS com prioridade alta durante o jogo
+    "nice_jogo": -6,
+    "nice_obs": -5,
+    "nice_fundo": 8,
+    "jogos_extras": [],          # nomes de processo ou caminhos de executável tratados como jogo
+    "fundo_extras": [],          # nomes de processo extras tratados como fundo
+}
+
+PADRAO.update(GAMING_PADRAO)
+
+JOGO_NOMES = re.compile(r"^(gamescope|gamescope-wl|wine64?-preloader|wineserver|.*\.exe)$", re.I)
+OBS_NOMES = {"obs", "obs-ffmpeg-mux", "obs-browser-page", "obs-nvenc-test"}
+AUDIO_NOMES = {"pipewire", "pipewire-pulse", "wireplumber", "easyeffects", "jamesdsp", "pulseaudio"}
+FUNDO_NOMES = {"baloo_file", "baloo_file_extractor", "packagekitd", "apt", "apt-get", "dpkg",
+               "unattended-upgr", "flatpak", "fwupd", "updatedb", "updatedb.plocate", "tracker-miner-f",
+               "cc1", "cc1plus", "rustc", "cargo", "make", "ninja", "ld", "dropbox", "megasync",
+               "snapd", "appstreamcli", "update-apt-xapi"}
+NAVEGADOR = re.compile(r"^(chrome|chromium|google-chrome|firefox|brave|vivaldi-bin|msedge|opera)$")
+NUNCA = {"systemd", "kthreadd", "Xwayland", "kwin_wayland", "kwin_x11", "plasmashell", "sddm",
+         "Xorg", "gurim-nucleos", "dbus-daemon", "dbus-broker", "rtkit-daemon", "steam",
+         "steamwebhelper", "pressure-vessel-wrap", "reaper", "srt-bwrap"}
+
+
+def ler(caminho, padrao=""):
+    try:
+        with open(caminho, "rb") as f:
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return padrao
+
+
+def escrever(caminho, valor):
+    try:
+        with open(caminho, "w") as f:
+            f.write(str(valor))
+        return True
+    except OSError:
+        return False
+
+
+# ------------------------------------------------------------------ usuário e preferências
+def usuario_ativo():
+    """UID do dono da sessão gráfica (logind, com assento); None se não houver."""
+    try:
+        saida = subprocess.run(["loginctl", "list-sessions", "--no-legend"],
+                               capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for linha in saida.splitlines():
+        campos = linha.split()
+        if not campos:
+            continue
+        try:
+            r = subprocess.run(["loginctl", "show-session", campos[0], "-p", "User", "-p", "Active", "-p", "Type", "-p", "Class", "-p", "Remote"],
+                               capture_output=True, text=True, timeout=2)
+            info = dict(x.split("=", 1) for x in r.stdout.splitlines() if "=" in x)
+            if (info.get("Active") == "yes" and info.get("Type") in ("x11", "wayland")
+                    and info.get("Class") == "user" and info.get("Remote") == "no"):
+                uid = int(info.get("User", "0"))
+                if uid >= 1000:
+                    return uid
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    return None
+
+
+def preferencias(uid):
+    pref = dict(PADRAO)
+    if uid is None:
+        return pref
+    try:
+        casa = pwd.getpwuid(uid).pw_dir
+        with open(os.path.join(casa, ".config/gurim/jogos.json"), encoding="utf-8") as f:
+            pref.update({k: v for k, v in json.load(f).items() if k in PADRAO})
+    except (OSError, KeyError, ValueError):
+        pass
+    return pref
+
+
+# ------------------------------------------------------------------ classificação
+def classificar(pid, nome, pref, jogos_extras, fundo_extras):
+    if nome in NUNCA or nome in AUDIO_NOMES:
+        return None
+    if nome in OBS_NOMES:
+        return "obs"
+    if nome in fundo_extras or nome in FUNDO_NOMES or NAVEGADOR.match(nome):
+        return "fundo"
+    if nome in jogos_extras or JOGO_NOMES.match(nome):
+        return "jogo"
+    if any("/" in j for j in jogos_extras):   # jogo cadastrado no Gurim Jogos pelo executável
+        try:
+            if os.readlink(f"/proc/{pid}/exe") in jogos_extras:
+                return "jogo"
+        except OSError:
+            pass
+    amb = ler(f"/proc/{pid}/environ")
+    if not amb:
+        return None
+    for var in amb.split("\0"):
+        if var.startswith("SteamAppId=") and var[11:] not in ("", "0", "769"):
+            return "jogo"
+        if var in ("PROGAMER_GAME=1", "GURIM_JOGO=1") or var.startswith(("LUTRIS_GAME_UUID=", "HEROIC_APP_NAME=")):
+            return "jogo"
+    return None
+
+
+def processos():
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        stat = ler(f"/proc/{d}/stat")
+        if not stat or ") " not in stat:
+            continue
+        nome = stat[stat.find("(") + 1:stat.rfind(")")]
+        campos = stat[stat.rfind(")") + 2:].split()
+        if campos and campos[0] == "Z":
+            continue
+        # threads do kernel não têm cmdline
+        if not ler(f"/proc/{d}/cmdline"):
+            continue
+        yield int(d), nome, campos
+
+
+# ------------------------------------------------------------------ ações
+originais = {}     # pid -> (nice, afinidade) antes de mexermos
+
+
+def ajustar(pid, classe, pref):
+    alvo_nice = {"jogo": pref["nice_jogo"], "obs": pref["nice_obs"], "fundo": pref["nice_fundo"]}[classe]
+    try:
+        if pid not in originais:
+            originais[pid] = (os.getpriority(os.PRIO_PROCESS, pid), os.sched_getaffinity(pid))
+        if os.getpriority(os.PRIO_PROCESS, pid) != alvo_nice:
+            os.setpriority(os.PRIO_PROCESS, pid, alvo_nice)
+        escrever(f"/proc/{pid}/autogroup", alvo_nice)
+    except (ProcessLookupError, PermissionError, OSError):
+        return
+    # disco: jogo/OBS best-effort 0, fundo ocioso
+    if classe == "fundo":
+        subprocess.run(["ionice", "-c", "3", "-p", str(pid)], capture_output=True)
+    else:
+        subprocess.run(["ionice", "-c", "2", "-n", "0", "-p", str(pid)], capture_output=True)
+
+
+def isolar(pid, ligar):
+    try:
+        if ligar and NCPU >= 4:
+            os.sched_setaffinity(pid, {NCPU - 1})
+        elif pid in originais:
+            os.sched_setaffinity(pid, originais[pid][1])
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def restaurar(pid):
+    nice, afin = originais.pop(pid, (None, None))
+    try:
+        if nice is not None:
+            os.setpriority(os.PRIO_PROCESS, pid, nice)
+            escrever(f"/proc/{pid}/autogroup", nice)
+        if afin:
+            os.sched_setaffinity(pid, afin)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+# ------------------------------------------------------------------ modo jogo (CPU/energia)
+class ModoJogo:
+    def __init__(self):
+        self.ativo = False
+        self.epp_antes = {}
+        self.hold = None
+        self.gpu = False
+
+    @staticmethod
+    def gpu_energia(*args):
+        """Energia da NVIDIA pelo gurim-gpu (NVML; vale no Wayland). Sem NVIDIA, não faz nada."""
+        if not shutil.which("nvidia-smi"):
+            return False
+        try:
+            return subprocess.run(["/usr/bin/gurim-gpu", "energia", *args], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=30).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def epp_arquivos(self):
+        base = "/sys/devices/system/cpu"
+        for c in sorted(os.listdir(base)):
+            p = f"{base}/{c}/cpufreq/energy_performance_preference"
+            if re.fullmatch(r"cpu\d+", c) and os.path.exists(p):
+                yield p
+
+    def ligar(self, gpu=True):
+        if self.ativo:
+            return
+        self.ativo = True
+        if gpu:   # placa no máximo enquanto o jogo roda; o modo salvo volta no desligar()
+            self.gpu = self.gpu_energia("desempenho", "--temporario")
+        for p in self.epp_arquivos():
+            self.epp_antes[p] = ler(p).strip()
+            escrever(p, "performance")
+        try:   # perfil Desempenho enquanto o processo-guarda existir (HoldProfile do daemon)
+            self.hold = subprocess.Popen(
+                ["powerprofilesctl", "launch", "-p", "performance", "-r", "Jogo aberto (Gurim)",
+                 "--", "sleep", "infinity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            self.hold = None
+
+    def desligar(self):
+        if not self.ativo:
+            return
+        self.ativo = False
+        for p, v in self.epp_antes.items():
+            if v:
+                escrever(p, v)
+        self.epp_antes.clear()
+        if self.gpu:
+            self.gpu = False
+            if not self.gpu_energia("salvo"):
+                self.gpu_energia("equilibrado", "--temporario")
+        if self.hold:
+            self.hold.terminate()
+            self.hold = None
+
+
+# ------------------------------------------------------------------ laço
+def publicar(estado):
+    tmp = f"{ESTADO_DIR}/estado.json.tmp"
+    with open(tmp, "w") as f:
+        json.dump(estado, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, f"{ESTADO_DIR}/estado.json")
+
+
+def principal():
+    os.makedirs(ESTADO_DIR, exist_ok=True)
+    modo = ModoJogo()
+    gaming = Perfil()
+    rodando = True
+
+    def parar(*_):
+        nonlocal rodando
+        rodando = False
+    signal.signal(signal.SIGTERM, parar)
+    signal.signal(signal.SIGINT, parar)
+
+    from gurim_monitor_dados import Cpu, Gpu
+    tele_cpu, tele_gpu = Cpu(), Gpu()
+
+    uid, pref, proxima_pref = None, dict(PADRAO), 0
+    cpu_antes = None
+    while rodando:
+        agora = time.monotonic()
+        if agora >= proxima_pref:
+            uid = usuario_ativo()
+            pref = preferencias(uid)
+            proxima_pref = agora + 2
+        if pref.get("perfil_gaming") is True:
+            # O caminho experimental substitui temporariamente o caminho legado: observação
+            # nunca herda renice, ionice, EPP ou afinidade do modo antigo.
+            for pid in list(originais):
+                restaurar(pid)
+            modo.desligar()
+            e = gaming.ciclo(uid, pref, autorizado=lease(uid))
+            e.update(atualizado=time.time(), ativo=True, gaming=True, perfil="Gaming" if (e["jogando"] or e.get("preparando")) else "Balanced",
+                     uso_nucleos=[], nucleo_fundo=None, obs=[], fundo=[])
+            # Reutiliza a telemetria de CPU/GPU do Gurim Monitor sem criar outro coletor.
+            cpu = tele_cpu.ler()
+            e.update(uso_nucleos=cpu["nucleos"], uso_cpu=cpu["total"], gpu=tele_gpu.ler())
+            publicar(e)
+            time.sleep(CICLO)
+            continue
+        gaming.parar()
+        jogos_extras = set(pref["jogos_extras"])
+        fundo_extras = set(pref["fundo_extras"])
+
+        vistos, classes = set(), {"jogo": [], "obs": [], "fundo": []}
+        for pid, nome, _ in processos():
+            vistos.add(pid)
+            if not pref["ativo"]:
+                continue
+            classe = classificar(pid, nome, pref, jogos_extras, fundo_extras)
+            if classe:
+                classes[classe].append((pid, nome))
+
+        jogando = bool(classes["jogo"])
+        if pref["ativo"]:
+            for pid, _ in classes["jogo"]:
+                ajustar(pid, "jogo", pref)
+            for pid, _ in classes["obs"]:
+                if jogando and pref["prioridade_obs"]:
+                    ajustar(pid, "obs", pref)
+                elif pid in originais:
+                    restaurar(pid)
+            for pid, nome in classes["fundo"]:
+                if jogando:
+                    ajustar(pid, "fundo", pref)
+                    # navegador só perde prioridade (chat da live continua fluido); o resto
+                    # vai para o último núcleo
+                    if not NAVEGADOR.match(nome):
+                        isolar(pid, pref["isolar_fundo"])
+                elif pid in originais:
+                    restaurar(pid)
+        else:
+            for pid in list(originais):
+                restaurar(pid)
+
+        if jogando and pref["ativo"] and pref["modo_jogo_auto"]:
+            modo.ligar(pref["gpu_maximo_jogo"])
+        else:
+            modo.desligar()
+
+        for pid in list(originais):
+            if pid not in vistos:
+                originais.pop(pid, None)
+
+        # uso por núcleo para o painel
+        linhas = [l.split() for l in ler("/proc/stat").splitlines() if re.match(r"cpu\d+ ", l)]
+        tempos = [(sum(map(int, l[1:8])), int(l[4]) + int(l[5])) for l in linhas]
+        uso = []
+        if cpu_antes and len(cpu_antes) == len(tempos):
+            for (t1, o1), (t0, o0) in zip(tempos, cpu_antes):
+                dt = t1 - t0
+                uso.append(round(100 * (1 - (o1 - o0) / dt), 1) if dt else 0.0)
+        cpu_antes = tempos
+        estado = {
+            "atualizado": time.time(), "ativo": pref["ativo"], "jogando": jogando,
+            "modo_jogo": modo.ativo, "nucleos": NCPU, "uso_nucleos": uso,
+            "nucleo_fundo": NCPU - 1 if (jogando and pref["isolar_fundo"] and NCPU >= 4) else None,
+            "jogos": [n for _, n in classes["jogo"]][:12],
+            "obs": [n for _, n in classes["obs"]][:6],
+            "fundo": sorted({n for _, n in classes["fundo"]})[:20],
+            "perfil": subprocess.run(["powerprofilesctl", "get"], capture_output=True, text=True).stdout.strip(),
+        }
+        publicar(estado)
+        time.sleep(CICLO)
+
+    gaming.parar()
+    for pid in list(originais):
+        restaurar(pid)
+    modo.desligar()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(principal())
+    finally:
+        # SIGTERM normal já restaura; exceções também deixam o diário recuperável.
+        from gurim_gaming import Pesos
+        Pesos().restaurar()

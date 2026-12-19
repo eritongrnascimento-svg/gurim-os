@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Botão do menu (gaturamo) no tema MacTahoe: fundo claro para o quadrado aparecer no Dock escuro
+       e ficar do tamanho dos outros ícones (o fundo marinho sumia no painel e sobrava só o pássaro) -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f8ff"/>
+      <stop offset="1" stop-color="#c6d9fb"/>
+    </linearGradient>
+    <linearGradient id="wing" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4a7ee6"/>
+      <stop offset="1" stop-color="#2450b0"/>
+    </linearGradient>
+    <filter id="sombra" x="-20%" y="-20%" width="140%" height="150%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="8"/>
+      <feOffset dy="6"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.25"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>
+  <rect x="17" y="17" width="478" height="478" rx="111" fill="none" stroke="#ffffff" stroke-opacity="0.9" stroke-width="2"/>
+  <g transform="translate(36 96) scale(0.86)" filter="url(#sombra)">
+    <path d="M178 262 L20 318 Q8 326 22 332 L196 292 Z" fill="#1d3c86"/>
+    <path d="M360 150 C 420 150 440 210 420 268 C 398 326 334 356 266 352 C 214 348 176 322 150 292 C 210 288 266 258 302 220 C 326 194 342 168 360 150 Z" fill="#ffc21a"/>
+    <path d="M330 70 C 276 86 228 136 196 188 C 174 224 152 250 122 276 C 176 284 236 268 284 236 C 326 208 350 168 356 128 Z" fill="url(#wing)"/>
+    <path d="M326 128 Q 360 186 404 172 Q 432 160 430 128 Z" fill="#3a63c9"/>
+    <circle cx="372" cy="112" r="60" fill="#3a63c9"/>
+    <path d="M396 60 Q 430 52 446 84 Q 432 94 410 86 Q 394 78 396 60 Z" fill="#ffc21a"/>
+    <circle cx="410" cy="104" r="10" fill="#05070f"/>
+    <circle cx="413" cy="100" r="3.2" fill="#fff"/>
+    <path d="M440 88 Q 474 92 494 106 Q 470 112 442 112 Z" fill="#8a9aa8"/>
+    <path d="M442 112 Q 468 112 490 108 Q 468 126 444 124 Z" fill="#a9b6c2"/>
+  </g>
+</svg>

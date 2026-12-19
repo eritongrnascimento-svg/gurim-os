@@ -1,0 +1,57 @@
+[Desktop Entry]
+Type=Service
+MimeType=image/png;image/jpeg;image/webp;image/avif;image/heif;image/bmp;image/tiff;image/gif;
+Actions=girar-direita;girar-esquerda;espelhar;redimensionar;metade;fullhd;comprimir;cinza;marca-dagua;sem-metadados;
+X-KDE-Submenu=Editar imagem
+X-KDE-Submenu[en]=Edit image
+Icon=edit-image
+
+[Desktop Action girar-direita]
+Name=Girar à direita
+Icon=object-rotate-right
+Exec=gurim-converter girar-direita %F
+
+[Desktop Action girar-esquerda]
+Name=Girar à esquerda
+Icon=object-rotate-left
+Exec=gurim-converter girar-esquerda %F
+
+[Desktop Action espelhar]
+Name=Espelhar
+Icon=object-flip-horizontal
+Exec=gurim-converter espelhar %F
+
+[Desktop Action redimensionar]
+Name=Redimensionar…
+Icon=transform-scale
+Exec=gurim-converter redimensionar %F
+
+[Desktop Action metade]
+Name=Reduzir pela metade
+Icon=transform-scale
+Exec=gurim-converter metade %F
+
+[Desktop Action fullhd]
+Name=Reduzir para 1920 px
+Icon=transform-scale
+Exec=gurim-converter fullhd %F
+
+[Desktop Action comprimir]
+Name=Comprimir (JPG leve)
+Icon=archive-insert
+Exec=gurim-converter comprimir %F
+
+[Desktop Action cinza]
+Name=Preto e branco
+Icon=color-mode-black-white
+Exec=gurim-converter cinza %F
+
+[Desktop Action marca-dagua]
+Name=Marca d'água…
+Icon=draw-text
+Exec=gurim-converter marca-dagua %F
+
+[Desktop Action sem-metadados]
+Name=Remover metadados (GPS, câmera)
+Icon=edit-clear
+Exec=gurim-converter sem-metadados %F

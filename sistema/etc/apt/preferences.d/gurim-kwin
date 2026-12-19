@@ -1,0 +1,5 @@
+# Gurim OS: KWin 6.6.7 com as correções do Gurim (desfoque que refaz a área certa, bug KDE 529523;
+# captura de tela sem quadros pela metade na NVIDIA). Mantém esta versão até o Gurim publicar outra.
+Package: kwin-common kwin-data kwin-wayland libkwin6
+Pin: version 4:6.6.7-0ubuntu0.1gurim*
+Pin-Priority: 1001

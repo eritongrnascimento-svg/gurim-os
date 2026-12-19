@@ -1,0 +1,56 @@
+[Plymouth Theme]
+Name=Gurim OS
+Description=Animação de boot do Gurim OS
+ModuleName=two-step
+
+[two-step]
+Font=Ubuntu 12
+TitleFont=Ubuntu Light 28
+ImageDir=/usr/share/plymouth/themes/gurim
+DialogHorizontalAlignment=.5
+DialogVerticalAlignment=.72
+TitleHorizontalAlignment=.5
+TitleVerticalAlignment=.382
+HorizontalAlignment=.5
+VerticalAlignment=.70
+WatermarkHorizontalAlignment=.5
+WatermarkVerticalAlignment=.44
+Transition=none
+TransitionDuration=0.0
+BackgroundStartColor=0x060c1c
+BackgroundEndColor=0x060c1c
+ProgressBarBackgroundColor=0x1c2a4f
+ProgressBarForegroundColor=0xf6b800
+MessageBelowAnimation=true
+# fundo: o Gurim OS Release (artwork/wallpapers/originais/temas-2026-12), ajustado à tela; a marca já está na imagem
+ScaleBackgroundImage=true
+
+[boot-up]
+UseEndAnimation=false
+
+[shutdown]
+UseEndAnimation=false
+
+[reboot]
+UseEndAnimation=false
+
+[updates]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Instalando atualizações...
+SubTitle=Não desligue o computador
+
+[system-upgrade]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Atualizando o sistema...
+SubTitle=Não desligue o computador
+
+[firmware-upgrade]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Atualizando o firmware...
+SubTitle=Não desligue o computador

@@ -1,0 +1,547 @@
+#!/usr/bin/python3
+"""Gurim OS — Layout da área de trabalho (KDE Plasma).
+
+  gurim-layout                       abre o configurador
+  gurim-layout mac|plank|11          aplica o layout (padrão do Gurim; guarda os ajustes do atual)
+  gurim-layout mac|plank|11 --restaurar   volta os ajustes guardados desse layout
+  gurim-layout mac|plank|11 --usuario     volta a última configuração do usuário nesse layout
+  gurim-layout --salvar "Nome"       salva a área de trabalho inteira como "Meu layout"
+  gurim-layout --meu <id>            aplica um layout salvo
+  gurim-layout --vigiar              (autostart) guarda os ajustes de cada layout em tempo real
+  gurim-layout --consertar-gpu       (antes do Plasma) widgets de GPU seguem a placa que existe
+  gurim-layout --consertar-monitores (antes do Plasma) painéis e áreas de trabalho presos numa tela
+                                     que não existe voltam ao monitor principal; regras do KWin do Gurim
+  gurim-layout --principal <saída>   monitor principal (prioridade 1 no KScreen), ex.: HDMI-A-1
+  gurim-layout botoes esquerda|direita
+  gurim-layout --primeiro-login      aplica o layout salvo (ou o Gurim Mac) se ainda não foi aplicado
+  gurim-layout --perfil economico|padrao|completo   perfil de desempenho (animações, desfoque, busca)
+  gurim-layout --visual shell|plasma  visual moderno com a Gurim Shell, ou o padrão, com os painéis do Plasma
+  gurim-layout --depois-do-plasma [mac|plank|11]   (gurim-tema-vigia) o Plasma montou o layout por um
+                                     tema global: grava a escolha, Plank e botões das janelas
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/gurim")
+import gurim_layout as gl  # noqa: E402
+
+
+def primeiro_login():
+    if gl.ler("Layout", "Aplicado") == "true":
+        return 0
+    # Espera o plasmashell responder no D-Bus (até ~40 s)
+    for _ in range(40):
+        rc, _s = gl._cmd(gl.qdbus(), "org.kde.plasmashell", "/PlasmaShell")
+        if rc == 0:
+            break
+        time.sleep(1)
+    escolha = gl.atual()
+    if escolha == "plank" and not gl.sessao_x11():
+        escolha = "mac"
+    ok, msg = gl.aplicar(escolha)
+    print(msg)
+    # Papel de parede do Gurim no primeiro login (o tema global não mexe nele); o pacote tem
+    # a versão clara e a escura, e o Plasma troca junto com o tema
+    if os.path.isdir(gl.PACOTE_FUNDO):
+        gl._cmd("plasma-apply-wallpaperimage", gl.PACOTE_FUNDO)
+    elif os.path.exists(gl.FUNDO):
+        gl._cmd("plasma-apply-wallpaperimage", gl.FUNDO)
+    return 0 if ok else 1
+
+
+def linha_de_comando(args):
+    if args[0] == "--primeiro-login":
+        return primeiro_login()
+    if args[0] == "--perfil" and len(args) == 2:
+        ok, msg = gl.aplicar_perfil(args[1])
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args[0] == "--visual" and len(args) == 2:
+        ok, msg = gl.definir_visual(args[1])
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args[0] == "--depois-do-plasma":
+        ok, msg = gl.depois_do_plasma(args[1] if len(args) > 1 else "")
+        print(msg)
+        return 0
+    if args[0] == "--vigiar":
+        return gl.vigiar()
+    if args and all(a in ("--consertar-gpu", "--consertar-monitores") for a in args):
+        if "--consertar-gpu" in args:
+            gl.consertar_sensores_gpu()
+        if "--consertar-monitores" in args:
+            for m in gl.consertar_monitores():
+                print(m)
+            gl.garantir_regras_kwin()
+        return 0
+    if args[0] == "--principal" and len(args) == 2:
+        ok, msg = gl.definir_principal(args[1])
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args[0] == "--salvar" and len(args) == 2:
+        ok, msg = gl.salvar_meu_layout(args[1])
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args[0] == "--meu" and len(args) == 2:
+        ok, msg = gl.aplicar_meu_layout(args[1])
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args[0] in gl.LAYOUTS and args[1:] == ["--usuario"]:
+        ok, msg = gl.restaurar_usuario(args[0])
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args[0] == "botoes" and len(args) == 2 and args[1] in ("esquerda", "direita"):
+        gl.definir_botoes(args[1])
+        return 0
+    if args[0] in gl.LAYOUTS and args[1:] in ([], ["--restaurar"]):
+        ok, msg = gl.aplicar(args[0], restaurar=args[1:] == ["--restaurar"])
+        if os.environ.get("GURIM_DEPURAR") and gl.ULTIMA_SAIDA:
+            print(gl.ULTIMA_SAIDA)
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+def interface():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GdkPixbuf, GLib, Gtk
+
+    class Previa(Gtk.DrawingArea):
+        def __init__(self, tipo, janela):
+            super().__init__()
+            self.tipo, self.janela = tipo, janela
+            self.set_size_request(260, 150)
+            self.fundo = None
+            self.connect("draw", self.desenhar)
+
+        def desenhar(self, _w, cr):
+            w, h = self.get_allocated_width(), self.get_allocated_height()
+            if os.path.exists(gl.FUNDO) and (self.fundo is None or self.fundo.get_width() != w):
+                try:
+                    self.fundo = GdkPixbuf.Pixbuf.new_from_file_at_scale(gl.FUNDO, w, h, False)
+                except GLib.Error:
+                    self.fundo = None
+            gl.desenhar_previa(cr, w, h, self.tipo, self.janela.lado, self.fundo)
+            return False
+
+    sys.path.insert(1, "/usr/lib/gurim")
+    import gurim_aparencia as AP
+    import gurim_motor as M
+
+    # Design dos apps do Gurim (motor "vidro fino"): cores nomeadas do gurim_motor, claro e escuro
+    CSS = """
+    .gl { background-color: @m_pagina; color: @m_texto; }
+    .gl.opaco { background-color: @m_opaco; }
+    .gl headerbar { background: transparent; border: none; box-shadow: none; min-height: 40px; }
+    .gl.opaco headerbar { background-color: @m_opaco; background-image: none; }
+    .gl headerbar, .gl headerbar label, .gl headerbar button { color: @m_texto; }
+    .gl-rotulo { font-family: "JetBrains Mono", monospace; font-size: 8.5pt; letter-spacing: 2px; color: @m_fraco; }
+    .gl-titulo { font-size: 22pt; font-weight: 800; color: @m_texto; }
+    .gl-sub, .gl .desc { color: @m_suave; }
+    .gl .nome { font-weight: 800; font-size: 11.5pt; color: @m_texto; }
+    .gl-card { background-color: @m_card; border: 1px solid @m_linha; border-radius: 14px; padding: 12px 16px; }
+    .gl .cartao { background-color: @m_card; border: 1px solid @m_linha; border-radius: 14px; padding: 10px; }
+    .gl .cartao:disabled { opacity: 0.45; }
+    .gl .cartao.marcado { border: 1px solid @m_destaque; background-color: alpha(@m_destaque, 0.08); }
+    .gl button.gl-primario { background-image: none; background-color: @m_destaque; color: @m_sobre_destaque;
+                             font-weight: 800; border: none; border-radius: 10px; padding: 8px 18px; }
+    .gl button.gl-primario label { color: @m_sobre_destaque; }
+    .gl button.gl-secundario, .gl button.gl-icone { background-image: none; background-color: @m_card2;
+        color: @m_texto; border: 1px solid @m_linha2; border-radius: 10px; padding: 6px 12px; }
+    .gl button.gl-secundario label { color: @m_texto; }
+    .gl button.gl-secundario:disabled label { color: @m_fraco; }
+    .gl radio { background-image: none; border: 1px solid @m_linha2; background-color: @m_campo; }
+    .gl radio:checked { background-color: @m_destaque; border-color: @m_destaque; color: @m_sobre_destaque; }
+    .gl radiobutton label, .gl label { color: @m_texto; }
+    .gl .desc, .gl-sub { color: @m_suave; }
+    .gl combobox button { background-image: none; background-color: @m_campo; color: @m_texto;
+                          border: 1px solid @m_linha; border-radius: 8px; }
+    .gl entry { background-image: none; background-color: @m_campo; color: @m_texto;
+                border: 1px solid @m_linha; border-radius: 8px; }
+    """
+
+    def card(titulo, *filhos):
+        c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        c.get_style_context().add_class("gl-card")
+        if titulo:
+            t = Gtk.Label(xalign=0)
+            t.set_markup(f"<b>{GLib.markup_escape_text(titulo)}</b>")
+            c.pack_start(t, False, False, 0)
+        for f in filhos:
+            c.pack_start(f, False, False, 0)
+        return c
+
+    def classe(w, *nomes):
+        for n in nomes:
+            w.get_style_context().add_class(n)
+        return w
+
+    class Janela(Gtk.Window):
+        def __init__(self):
+            super().__init__(title="Layout da área de trabalho")
+            self.set_icon_name("gurim-layout")
+            self.set_resizable(False)
+            self.set_position(Gtk.WindowPosition.CENTER)
+            self.get_style_context().add_class("gl")
+            M.aplicar(self, CSS)
+            tela = self.get_screen()
+            if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and tela.get_rgba_visual() is not None \
+                    and tela.is_composited():
+                self.set_visual(tela.get_rgba_visual())
+                self.set_app_paintable(True)
+            else:
+                self.get_style_context().add_class("opaco")
+            barra = Gtk.HeaderBar(show_close_button=True, title="Layout da área de trabalho")
+            AP.botao(barra, self)
+            AP.preparar(self, barra, "gl", menus="motor")
+            self.lado = gl.lado_botoes()
+            self.escolhido = gl.atual()
+            caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=24, margin_top=8)
+            AP.adicionar(self, caixa)
+            caixa.pack_start(classe(Gtk.Label(label="GURIM OS", xalign=0), "gl-rotulo"), False, False, 0)
+            caixa.pack_start(classe(Gtk.Label(label="Sua área de trabalho", xalign=0), "gl-titulo"), False, False, 0)
+
+            # Visual: moderno (Gurim Shell) ou padrão (painéis do Plasma). Escolher só marca e mostra os
+            # layouts daquele visual; nada muda até "Aplicar layout" (a troca reinicia o painel).
+            self.visuais = {}
+            self.visual = gl.visual_atual()
+            if gl.ilha_instalada():
+                caixa.pack_start(classe(Gtk.Label(label="VISUAL", xalign=0), "gl-rotulo"), False, False, 0)
+                linha_v = Gtk.Box(spacing=14, homogeneous=True)
+                for valor, nome, desc in (
+                        ("shell", "Visual moderno — Gurim Shell",
+                         "Ilha no topo com o menu e os controles, dock com Liquid Glass e o GurimPad na tecla Windows."),
+                        ("plasma", "Visual padrão do Plasma",
+                         "Os painéis do Plasma de sempre, com o layout escolhido abaixo.")):
+                    ev = Gtk.EventBox()
+                    v = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), "cartao")
+                    v.pack_start(classe(Gtk.Label(label=nome, xalign=0), "nome"), False, False, 0)
+                    v.pack_start(classe(Gtk.Label(label=desc, xalign=0, wrap=True, max_width_chars=40), "desc"),
+                                 False, False, 0)
+                    ev.add(v)
+                    ev.connect("button-press-event", lambda *_a, x=valor: self.mudar_visual(x))
+                    linha_v.pack_start(ev, True, True, 0)
+                    self.visuais[valor] = v
+                caixa.pack_start(linha_v, False, False, 0)
+                self.marcar_visual(gl.visual_atual())
+                caixa.pack_start(classe(Gtk.Label(label="LAYOUT", xalign=0), "gl-rotulo"), False, False, 0)
+
+            linha = Gtk.Box(spacing=14)
+            self.cartoes, self.previas = {}, []
+            for tipo, (nome, desc) in gl.LAYOUTS.items():
+                ev = Gtk.EventBox()
+                ev.set_no_show_all(tipo == "plank")   # o Plank só aparece no visual do Plasma
+                v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+                v.get_style_context().add_class("cartao")
+                p = Previa(tipo, self)
+                self.previas.append(p)
+                v.pack_start(p, False, False, 0)
+                n = Gtk.Label(label=nome, xalign=0)
+                n.get_style_context().add_class("nome")
+                d = Gtk.Label(label=desc, xalign=0, wrap=True, max_width_chars=30)
+                d.get_style_context().add_class("desc")
+                v.pack_start(n, False, False, 0)
+                v.pack_start(d, False, False, 0)
+                if tipo == "plank" and not gl.sessao_x11():
+                    v.set_sensitive(False)
+                    v.set_tooltip_text("Disponível na sessão “Plasma (X11)”, escolhida na tela de login.")
+                ev.add(v)
+                ev.connect("button-press-event", lambda *_a, t=tipo: self.marcar(t))
+                linha.pack_start(ev, False, False, 0)
+                self.cartoes[tipo] = v
+            caixa.pack_start(linha, False, False, 0)
+
+            grade = Gtk.Grid(column_spacing=14, row_spacing=10)
+
+            def rotulo_linha(n, texto):
+                grade.attach(classe(Gtk.Label(label=texto, xalign=0), "gl-sub"), 0, n, 1, 1)
+
+            def radios(n, opcoes, ativo, ao_mudar):
+                h = Gtk.Box(spacing=14)
+                primeiro, criados = None, {}
+                for valor, texto, dica in opcoes:
+                    r = Gtk.RadioButton.new_with_label_from_widget(primeiro, texto)
+                    primeiro = primeiro or r
+                    if dica:
+                        r.set_tooltip_text(dica)
+                    r.set_active(valor == ativo)
+                    r.connect("toggled", ao_mudar, valor)
+                    h.pack_start(r, False, False, 0)
+                    criados[valor] = r
+                grade.attach(h, 1, n, 1, 1)
+                return criados
+
+            rotulo_linha(0, "Botões das janelas")
+            b = radios(0, (("esquerda", "À esquerda (macOS)", ""), ("direita", "À direita (Windows)", "")),
+                       self.lado, lambda r, v: r.get_active() and self.mudar_lado(v))
+            self.esq = b["esquerda"]
+            # Tema e acabamento: pelo gurim-tema, que troca o estilo Liquid Glass e avisa os apps abertos
+            cfg = os.path.join(gl.CONFIG, "gurim")
+
+            def ler_arquivo(nome, padrao):
+                try:
+                    with open(os.path.join(cfg, nome), encoding="utf-8") as f:
+                        return f.read().strip() or padrao
+                except OSError:
+                    return padrao
+            self.radios = {}
+            for n, (grupo, rot, opcoes, atual_) in enumerate((
+                    ("tema", "Tema", (("escuro", "Escuro"), ("claro", "Claro"), ("automatico", "Automático (dia/noite)")),
+                     ler_arquivo("tema", "automatico")),
+                    ("acabamento", "Acabamento", (("vidro", "Vidro"), ("fosco", "Fosco"), ("opaco", "Opaco")),
+                     ler_arquivo("acabamento", "vidro"))), 1):
+                rotulo_linha(n, rot)
+                criados = radios(n, [(v, t, "") for v, t in opcoes], atual_,
+                                 lambda r, v, g=grupo: self.mudar_tema(r, g, v))
+                self.radios.update({(grupo, v): r for v, r in criados.items()})
+            # Desempenho: Econômico / Padrão / Completo (animações, desfoque, busca de arquivos)
+            sugerido, atual_p = gl.perfil_sugerido(), gl.perfil_atual()
+            rotulo_linha(3, "Desempenho")
+            radios(3, [(v, t + (" (sugerido)" if v == sugerido else ""), d) for v, (t, d) in gl.PERFIS.items()],
+                   atual_p, self.mudar_perfil)
+            self.desc_perfil = classe(Gtk.Label(xalign=0, wrap=True, max_width_chars=80,
+                                                label=gl.PERFIS[atual_p][1]), "desc")
+            grade.attach(self.desc_perfil, 1, 4, 1, 1)
+            # Monitor principal: onde ficam os painéis e onde a área de trabalho principal abre
+            telas = gl.monitores()
+            if len(telas) > 1:
+                rotulo_linha(5, "Monitor principal")
+                self.combo_monitor = Gtk.ComboBoxText(halign=Gtk.Align.START)
+                for nome, desc, _prioridade, ligado in telas:
+                    self.combo_monitor.append(nome, desc + ("" if ligado else " (desligado)"))
+                self.combo_monitor.set_active_id(telas[0][0])
+                self.combo_monitor.set_tooltip_text("Os painéis ficam no principal. Janelas novas abrem no "
+                                                    "monitor em que está o mouse.")
+                self.combo_monitor.connect("changed", self.mudar_principal)
+                grade.attach(self.combo_monitor, 1, 5, 1, 1)
+            caixa.pack_start(card("", grade), False, False, 0)
+
+            # Meus layouts: a área de trabalho inteira salva com um nome (como um tema global)
+            self.meus = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            caixa.pack_start(card("Meus layouts", self.meus), False, False, 0)
+
+            self.estado = classe(Gtk.Label(xalign=0, wrap=True), "gl-sub")
+            caixa.pack_start(self.estado, False, False, 0)
+            acoes = Gtk.Box(spacing=8)
+            aplicar = classe(Gtk.Button(label="Aplicar layout",
+                                        tooltip_text="Monta o layout escolhido como o Gurim entrega. Seus ajustes "
+                                                     "dele ficam guardados para “Restaurar o meu”."), "gl-primario")
+            aplicar.connect("clicked", self.aplicar)
+            self.btn_usuario = classe(Gtk.Button(label="Restaurar o meu",
+                                                 tooltip_text="Volta a sua última configuração do layout escolhido: "
+                                                              "ícones fixados no Dock, painéis e widgets."),
+                                      "gl-secundario")
+            self.btn_usuario.connect("clicked", self.restaurar_usuario)
+            salvar = classe(Gtk.Button(label="Salvar meu layout…",
+                                       tooltip_text="Salva a área de trabalho como está agora (painéis, Dock, "
+                                                    "widgets, tema, acabamento, botões e ícones) com um nome"),
+                            "gl-secundario")
+            salvar.connect("clicked", self.salvar_meu)
+            restaurar = classe(Gtk.Button(label="Restaurar aparência do Gurim",
+                                          tooltip_text="Depois de trocar o tema global, o estilo dos apps, a decoração ou o "
+                                                       "tema GTK: volta o visual do Gurim (cores, vidro, botões). "
+                                                       "Não mexe nos painéis."), "gl-secundario")
+            restaurar.connect("clicked", self.restaurar)
+            acoes.pack_start(restaurar, False, False, 0)
+            acoes.pack_start(salvar, False, False, 0)
+            acoes.pack_end(aplicar, False, False, 0)
+            acoes.pack_end(self.btn_usuario, False, False, 0)
+            caixa.pack_start(acoes, False, False, 0)
+            self.marcar(self.escolhido)
+            self.marcar_visual(self.visual)   # com os cartões prontos: o Plank aparece ou não
+            self.listar_meus()
+
+        def listar_meus(self):
+            for f in self.meus.get_children():
+                self.meus.remove(f)
+            lista = gl.meus_layouts()
+            if not lista:
+                vazio = Gtk.Label(xalign=0, label="Nenhum ainda. Arrume a área de trabalho do seu jeito e use "
+                                                  "“Salvar meu layout…”.")
+                vazio.get_style_context().add_class("desc")
+                vazio.set_line_wrap(True)
+                self.meus.pack_start(vazio, False, False, 0)
+            for info in lista:
+                linha = Gtk.Box(spacing=8)
+                base = gl.LAYOUTS.get(info.get("base"), ("?",))[0]
+                rot = Gtk.Label(xalign=0)
+                rot.set_markup(f"<b>{GLib.markup_escape_text(info.get('nome', info['id']))}</b>  "
+                               f"<small>{GLib.markup_escape_text(base)} · {info.get('acabamento', '')} · "
+                               f"{GLib.markup_escape_text(info.get('data', ''))}</small>")
+                linha.pack_start(rot, True, True, 0)
+                usar = classe(Gtk.Button(label="Aplicar"), "gl-secundario")
+                usar.connect("clicked", lambda _b, i=info["id"]: self.aplicar_meu(i))
+                apagar = classe(Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.BUTTON), "gl-icone")
+                apagar.set_tooltip_text("Apagar este layout salvo")
+                apagar.connect("clicked", lambda _b, i=info: self.apagar_meu(i))
+                linha.pack_end(apagar, False, False, 0)
+                linha.pack_end(usar, False, False, 0)
+                self.meus.pack_start(linha, False, False, 0)
+            self.meus.show_all()
+
+        def salvar_meu(self, _b):
+            d = Gtk.Dialog(title="Salvar meu layout", transient_for=self, modal=True)
+            d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Salvar", Gtk.ResponseType.OK)
+            d.set_default_response(Gtk.ResponseType.OK)
+            area = d.get_content_area()
+            area.set_spacing(8)
+            area.set_border_width(12)
+            area.pack_start(Gtk.Label(xalign=0, wrap=True, max_width_chars=50,
+                                      label="Guarda a área de trabalho como está agora: painéis, Dock com os ícones "
+                                            "fixados, widgets, tema, acabamento, botões das janelas e ícones."),
+                            False, False, 0)
+            nome = Gtk.Entry(placeholder_text="Nome (ex.: Meu Mac, Trabalho, Jogos)", activates_default=True)
+            area.pack_start(nome, False, False, 0)
+            d.show_all()
+            ok = d.run() == Gtk.ResponseType.OK
+            texto = nome.get_text()
+            d.destroy()
+            if ok:
+                _ok, msg = gl.salvar_meu_layout(texto)
+                self.estado.set_text(msg)
+                self.listar_meus()
+
+        def aplicar_meu(self, slug):
+            self.estado.set_text("Aplicando o seu layout…")
+            _ok, msg = gl.aplicar_meu_layout(slug)
+            self.estado.set_text(msg)
+
+        def apagar_meu(self, info):
+            d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                  buttons=Gtk.ButtonsType.NONE, text=f"Apagar “{info.get('nome', info['id'])}”?")
+            d.format_secondary_text("Só o layout salvo é apagado; a área de trabalho atual não muda.")
+            d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Apagar", Gtk.ResponseType.OK)
+            ok = d.run() == Gtk.ResponseType.OK
+            d.destroy()
+            if ok:
+                gl.apagar_meu_layout(info["id"])
+                self.listar_meus()
+
+        def restaurar_usuario(self, _b):
+            _ok, msg = gl.restaurar_usuario(self.escolhido)
+            self.estado.set_text(msg)
+
+        def marcar(self, tipo):
+            if tipo == "plank" and not gl.sessao_x11():
+                return
+            self.escolhido = tipo
+            for t, v in self.cartoes.items():
+                (v.get_style_context().add_class if t == tipo else v.get_style_context().remove_class)("marcado")
+            if hasattr(self, "btn_usuario"):
+                self.btn_usuario.set_sensitive(gl.tem_configuracao_usuario(tipo))
+
+        def marcar_visual(self, visual):
+            self.visual = visual
+            for x, v in self.visuais.items():
+                (v.get_style_context().add_class if x == visual else v.get_style_context().remove_class)("marcado")
+            # o Plank só existe no visual do Plasma (e só funciona na sessão X11)
+            if "plank" in getattr(self, "cartoes", {}):
+                ev = self.cartoes["plank"].get_parent()
+                ev.set_visible(visual == "plasma")
+                if visual == "plasma":
+                    ev.show_all()
+                elif self.escolhido == "plank":
+                    self.marcar("mac")
+
+        def mudar_visual(self, visual):
+            if getattr(self, "trocando_visual", False):
+                return
+            self.marcar_visual(visual)
+            if visual == gl.visual_atual():
+                self.estado.set_text("")
+            else:
+                nome = "o visual moderno (Gurim Shell)" if visual == "shell" else "o visual padrão do Plasma"
+                self.estado.set_text(f"Escolhido {nome}. Escolha um layout e clique em “Aplicar layout”: "
+                                     "só então a área de trabalho muda (seus apps continuam abertos).")
+
+        def mudar_principal(self, combo):
+            nome = combo.get_active_id()
+            if nome:
+                _ok, msg = gl.definir_principal(nome)
+                self.estado.set_text(msg)
+
+        def mudar_lado(self, lado):
+            self.lado = lado
+            gl.definir_botoes(self.lado)   # um clique: muda na hora
+            for p in self.previas:
+                p.queue_draw()
+            self.estado.set_text("Botões das janelas: " + self.lado + ".")
+
+        def mudar_tema(self, botao, grupo, valor):
+            if not botao.get_active():
+                return
+            import subprocess
+            self.estado.set_text("Aplicando " + ("o tema " if grupo == "tema" else "o acabamento ")
+                                 + botao.get_label().lower() + "…")
+            proc = subprocess.Popen(["gurim-tema", valor], stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+
+            def fim(*_a):
+                if proc.poll() is None:
+                    return True
+                saida = (proc.stdout.read() or "").strip().splitlines()
+                self.estado.set_text(saida[-1] if saida else "Pronto.")
+                return False
+            GLib.timeout_add(300, fim)
+
+        def mudar_perfil(self, botao, valor):
+            if not botao.get_active():
+                return
+            self.desc_perfil.set_text(gl.PERFIS[valor][1])
+            self.estado.set_text(f"Aplicando o perfil {gl.PERFIS[valor][0]}…")
+
+            def tarefa():
+                _ok, msg = gl.aplicar_perfil(valor)
+                GLib.idle_add(self.estado.set_text, msg)
+            import threading
+            threading.Thread(target=tarefa, daemon=True).start()
+
+        def restaurar(self, _b):
+            import subprocess
+            r = subprocess.run(["gurim-tema", "restaurar"], capture_output=True, text=True)
+            self.estado.set_text((r.stdout + r.stderr).strip().splitlines()[-1:][0] if (r.stdout + r.stderr).strip()
+                                 else "Aparência do Gurim restaurada.")
+
+        def aplicar(self, _b):
+            if getattr(self, "trocando_visual", False):
+                return
+            restaurar = gl.perguntar_restaurar(self, self.escolhido)
+            if restaurar is None:
+                return
+            visual = self.visual if self.visuais else gl.visual_atual()
+            mesmo = visual == gl.visual_atual()
+            # Aplicar remonta os painéis (o Plasma leva alguns segundos) e trocar de visual reinicia o
+            # painel: tudo numa thread, para a janela não congelar.
+            self.trocando_visual = True
+            self.estado.set_text(f"Aplicando o layout {gl.LAYOUTS[self.escolhido][0]}…" if mesmo
+                                 else "Aplicando o visual moderno…" if visual == "shell"
+                                 else "Voltando aos painéis do Plasma…")
+            escolhido = self.escolhido
+            espera = gl.janela_aguarde(self, f"Aguarde a aplicação do layout {gl.LAYOUTS[escolhido][0]}" if mesmo
+                                       else "Aguarde a troca de visual")
+
+            def tarefa():
+                ok, msg = (gl.aplicar(escolhido, restaurar=restaurar) if mesmo
+                           else gl.aplicar_com_visual(visual, escolhido, restaurar=restaurar))
+
+                def fim():
+                    espera.destroy()
+                    self.trocando_visual = False
+                    self.marcar_visual(gl.visual_atual())
+                    self.estado.set_text(msg)
+                GLib.idle_add(fim)
+            import threading
+            threading.Thread(target=tarefa, daemon=True).start()
+
+    j = Janela()
+    j.connect("destroy", Gtk.main_quit)
+    j.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(linha_de_comando(sys.argv[1:]) if len(sys.argv) > 1 else interface())

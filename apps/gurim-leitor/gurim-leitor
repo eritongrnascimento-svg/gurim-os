@@ -1,0 +1,1137 @@
+#!/usr/bin/python3
+"""Gurim Leitor — livros (EPUB, FB2, TXT, quadrinhos CBZ) e a Bíblia, com versículo do dia.
+Substitui o xepub. Estante com capas e onde parou em cada livro, sumário, busca, temas claro/sépia/escuro,
+tamanho da letra, tela cheia. A Bíblia tem navegação por livro e capítulo, busca em tudo e o versículo do dia,
+que também pode ficar fixo no centro da área de trabalho ao ligar o computador (opção).
+
+    gurim-leitor [livro]
+    gurim-leitor --biblia [GEN 1 1]
+    gurim-leitor --versiculo      (autostart: mostra o versículo na área de trabalho, se a opção estiver ligada)
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import threading
+import urllib.parse
+
+sys.path.insert(0, "/usr/lib/gurim")
+if os.environ.get("GURIM_LEITOR_LIB"):
+    for d in reversed(os.environ["GURIM_LEITOR_LIB"].split(":")):
+        sys.path.insert(0, d)
+
+import gi  # noqa: E402
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
+
+import gurim_leitor_nucleo as N  # noqa: E402
+
+APP_ID = "io.github.gurim.Leitor"
+NOME = "Gurim Leitor"
+VERSAO = "1.0.0"
+CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gurim", "leitor.json")
+CAPAS = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "gurim-leitor", "capas")
+CAPA_L, CAPA_A = 120, 176
+ABERTURA = [os.path.join(os.path.dirname(os.path.realpath(__file__)), "biblia-abertura.html"),
+            "/usr/share/gurim-leitor/biblia-abertura.html"]
+MUSICA = [os.path.join(os.path.dirname(os.path.realpath(__file__)), "abertura-piano.ogg"),
+          "/usr/share/gurim-leitor/abertura-piano.ogg"]   # piano de leberch (Pixabay, uso livre)
+
+TEMAS = {  # fundo, texto, suave, destaque
+    "claro": ("#fbfbf8", "#1d2230", "#6b7180", "#1F3F8F"),
+    "sepia": ("#f4ecd8", "#3b2f22", "#7a6a55", "#8a5a1e"),
+    "escuro": ("#12151d", "#d9dde6", "#8a91a0", "#F6B800"),
+}
+FONTES = {"serifa": '"Source Serif 4", "Noto Serif", Georgia, serif', "sem": 'Inter, "Noto Sans", sans-serif'}
+
+CSS = """
+.gl { background-color: @m_opaco; color: @m_texto; }
+.gl headerbar { background-image: none; background-color: @m_opaco; border: none; box-shadow: none; min-height: 40px; padding: 0 6px; }
+.gl headerbar .title { color: @m_texto; font-weight: 700; }
+.gl headerbar .subtitle { color: @m_fraco; font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1px; }
+.gl headerbar label { color: @m_texto; }
+.gl button { border-radius: 4px; }
+.gl button.plano { background: none; border: 1px solid transparent; box-shadow: none; color: @m_texto; padding: 3px 6px; }
+.gl button.plano:hover { background-color: @m_card2; border-color: @m_linha; }
+.gl button.plano:checked { background-color: alpha(@m_destaque, 0.14); border-color: alpha(@m_destaque, 0.55); }
+.gl button.normal { background-image: none; background-color: @m_card2; border: 1px solid @m_linha; color: @m_texto; box-shadow: none; padding: 4px 10px; }
+.gl button.normal:hover { border-color: @m_linha2; }
+.gl button.normal:checked { background-color: alpha(@m_destaque, 0.18); border-color: alpha(@m_destaque, 0.6); }
+.gl button.normal label { color: @m_texto; }
+.gl button.primario { background-image: none; background-color: @m_destaque; color: @m_sobre_destaque; border: none; font-weight: 700; padding: 7px 18px; box-shadow: none; }
+.gl button.primario label { color: @m_sobre_destaque; }
+.gl .lateral { background-color: @m_card; border-right: 1px solid @m_linha; }
+.gl .lateral list, .gl .lateral row { background: transparent; color: @m_texto; }
+.gl .lateral row { padding: 5px 12px; }
+.gl .lateral row:selected { background-color: alpha(@m_destaque, 0.16); }
+.gl .mono { font-family: "IBM Plex Mono", "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 2px; color: @m_fraco; }
+.gl .suave { color: @m_suave; }
+.gl .titulo { font-weight: 700; color: @m_texto; }
+.gl .grande { font-family: "Inter Display", Inter, sans-serif; font-size: 22pt; font-weight: 800; color: @m_texto; }
+.gl .cartao { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 18px 22px; }
+.gl .versiculo { font-family: "Source Serif 4", "Noto Serif", Georgia, serif; font-size: 15pt; color: @m_texto; }
+.gl .ref { font-family: "JetBrains Mono", monospace; font-size: 9pt; letter-spacing: 1px; color: @m_destaque; }
+.gl .estante flowboxchild { padding: 6px; border-radius: 6px; border: 2px solid transparent; }
+.gl .estante flowboxchild:hover { background-color: alpha(@m_texto, 0.05); }
+.gl .estante flowboxchild:focus { border-color: @m_destaque; }
+.gl .estante label { font-size: 9pt; }
+.gl progressbar trough { min-height: 3px; background-color: @m_card2; border: none; }
+.gl progressbar progress { min-height: 3px; background-image: none; background-color: @m_destaque; border: none; }
+.gl .capitulos button { min-width: 38px; padding: 6px 0; font-family: "JetBrains Mono", monospace; }
+.gl searchbar, .gl searchbar > revealer > box { background-image: none; background-color: @m_card; border-color: @m_linha; }
+.gl entry { background-image: none; background-color: @m_card2; color: @m_texto; border: 1px solid @m_linha; box-shadow: none; }
+.gl scrolledwindow, .gl viewport { background: transparent; border: none; }
+"""
+
+
+def classe(w, *nomes):
+    for n in nomes:
+        w.get_style_context().add_class(n)
+    return w
+
+
+def rotulo(texto="", *classes, **kw):
+    return classe(Gtk.Label(label=texto, xalign=kw.pop("xalign", 0), **kw), *classes)
+
+
+def ler_cfg():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def gravar_cfg(cfg):
+    try:
+        os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+        with open(CONFIG + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False)
+        os.replace(CONFIG + ".tmp", CONFIG)
+    except OSError:
+        pass
+
+
+def css_leitura(cfg):
+    fundo, texto, suave, dest = TEMAS.get(cfg.get("tema", "claro"), TEMAS["claro"])
+    fonte = FONTES.get(cfg.get("fonte", "serifa"), FONTES["serifa"])
+    tam = int(cfg.get("tamanho", 19))
+    larg = int(cfg.get("largura", 40))
+    return f"""
+html:not(.abertura) {{ background: {fundo} !important; }}
+html:not(.abertura) body {{ background: {fundo} !important; color: {texto} !important; font-family: {fonte} !important;
+  font-size: {tam}px !important; line-height: 1.65 !important; max-width: {larg}em; margin: 0 auto !important;
+  padding: 3em 2.2em 6em !important; text-align: justify; hyphens: auto; }}
+html:not(.abertura) body * {{ color: inherit; background-color: transparent; }}
+html:not(.abertura) a {{ color: {dest} !important; }}
+html:not(.abertura) img, html:not(.abertura) svg {{ max-width: 100% !important; height: auto !important; }}
+html:not(.abertura) h1, h2, h3 {{ line-height: 1.25; text-align: left; }}
+html:not(.abertura) ::selection {{ background: {dest}44; }}
+body.quadrinhos {{ max-width: none !important; padding: 0 !important; background: #000 !important; }}
+body.quadrinhos .quadrinho {{ display: flex; justify-content: center; min-height: 100vh; align-items: center; }}
+body.quadrinhos img {{ max-height: 100vh !important; width: auto !important; }}
+body.biblia h1.livro {{ font-size: .8em; letter-spacing: .3em; text-transform: uppercase; color: {suave}; margin: 0; }}
+body.biblia h2.cap {{ font-size: 3.2em; margin: .1em 0 .4em; color: {dest}; font-weight: 800; }}
+body.biblia sup {{ font-size: .6em; color: {suave}; margin: 0 .25em 0 .1em; font-family: monospace; }}
+body.biblia .v:target {{ background: {dest}2a; border-radius: 3px; }}
+body.biblia .licenca {{ font-size: .7em; color: {suave}; margin-top: 4em; }}
+"""
+
+
+ACOMPANHAR_ROLAGEM = """(function(){
+  let t = null;
+  function enviar(){ const h = document.documentElement; const m = h.scrollHeight - innerHeight;
+    window.webkit.messageHandlers.gurim.postMessage(String(m > 0 ? scrollY / m : 0)); }
+  addEventListener('scroll', function(){ clearTimeout(t); t = setTimeout(enviar, 250); });
+})();"""
+
+
+def capa_em_cache(livro):
+    """Miniatura da capa (png no cache); None se o livro não tem capa."""
+    arq = os.path.join(CAPAS, N.id_do_livro(livro.caminho) + ".png")
+    if os.path.exists(arq):
+        return arq
+    dados = livro.capa()
+    if not dados:
+        return None
+    try:
+        ld = GdkPixbuf.PixbufLoader()
+        ld.write(dados)
+        ld.close()
+        pb = ld.get_pixbuf()
+        f = min(CAPA_L / pb.get_width(), CAPA_A / pb.get_height())
+        pb = pb.scale_simple(max(1, int(pb.get_width() * f)), max(1, int(pb.get_height() * f)),
+                             GdkPixbuf.InterpType.BILINEAR)
+        os.makedirs(CAPAS, exist_ok=True)
+        pb.savev(arq, "png", [], [])
+        return arq
+    except (GLib.Error, OSError):
+        return None
+
+
+class CapaDesenhada(Gtk.DrawingArea):
+    """Capa para livro sem imagem: bloco de cor com o título."""
+
+    def __init__(self, titulo, cor):
+        super().__init__()
+        self.set_size_request(CAPA_L, CAPA_A)
+        self.titulo, self.cor = titulo, cor
+        self.connect("draw", self._d)
+
+    def _d(self, _w, cr):
+        import cairo
+        r, g, b = [int(self.cor[k:k + 2], 16) / 255 for k in (1, 3, 5)]
+        cr.set_source_rgb(r, g, b)
+        cr.rectangle(0, 0, CAPA_L, CAPA_A)
+        cr.fill()
+        cr.set_source_rgba(1, 1, 1, 0.14)
+        cr.rectangle(8, 0, 3, CAPA_A)
+        cr.fill()
+        lay = self.create_pango_layout(self.titulo)
+        lay.set_width((CAPA_L - 28) * Pango.SCALE)
+        lay.set_wrap(Pango.WrapMode.WORD_CHAR)
+        lay.set_font_description(Pango.FontDescription("Inter Display Bold 11"))
+        cr.set_source_rgb(1, 1, 1)
+        cr.move_to(18, 16)
+        from gi.repository import PangoCairo
+        PangoCairo.show_layout(cr, lay)
+        _ = cairo
+
+
+# ====================================================================== janela
+class Janela(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title=NOME)
+        import gurim_aparencia as AP
+        import gurim_motor as M
+        self.AP = AP
+        self.cfg = ler_cfg()
+        self.cfg.setdefault("livros", {})
+        w, h = self.cfg.get("tamanho_janela", [1100, 760])
+        self.set_default_size(max(560, int(w)), max(420, int(h)))
+        self.set_icon_name("gurim-leitor")
+        classe(self, "gl")
+        M.aplicar(self, CSS)
+        self.livro = None
+        self.k = 0               # capítulo atual
+        self.biblia = None
+        self._rolagem = 0.0
+        self._restaurar = None
+        self._na_abertura = False
+        self._som = None
+        self._som_fade = None
+
+        barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+        self.barra = barra
+        self.b_estante = self._botao("go-home-symbolic", "Estante (Esc)", self.mostrar_estante)
+        barra.pack_start(self.b_estante)
+        self.b_sumario = Gtk.ToggleButton(image=Gtk.Image.new_from_icon_name("view-list-symbolic", Gtk.IconSize.BUTTON),
+                                          tooltip_text="Sumário (F9)")
+        classe(self.b_sumario, "plano")
+        self.b_sumario.set_can_focus(False)
+        self.b_sumario.connect("toggled", lambda b: self.lateral_rev.set_reveal_child(b.get_active()))
+        barra.pack_start(self.b_sumario)
+        self.b_ant = self._botao("go-previous-symbolic", "Capítulo anterior (←)", lambda: self.ir(self.k - 1))
+        self.b_seg = self._botao("go-next-symbolic", "Próximo capítulo (→)", lambda: self.ir(self.k + 1))
+        nav = classe(Gtk.Box(), "linked")
+        nav.pack_start(self.b_ant, False, False, 0)
+        nav.pack_start(self.b_seg, False, False, 0)
+        barra.pack_start(nav)
+        self.b_menu = Gtk.MenuButton(image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+        classe(self.b_menu, "plano")
+        self.b_menu.set_popover(self._menu())
+        barra.pack_end(self.b_menu)
+        self.b_cheia = self._botao("view-fullscreen-symbolic", "Tela cheia (F11)", self.alternar_tela_cheia)
+        barra.pack_end(self.b_cheia)
+        self.b_aa = Gtk.MenuButton(label="Aa", tooltip_text="Letra e cores")
+        classe(self.b_aa, "plano")
+        self.b_aa.set_popover(self._pop_aparencia())
+        barra.pack_end(self.b_aa)
+        self.b_buscar = Gtk.ToggleButton(image=Gtk.Image.new_from_icon_name("edit-find-symbolic", Gtk.IconSize.BUTTON),
+                                         tooltip_text="Buscar (Ctrl+F)")
+        classe(self.b_buscar, "plano")
+        self.b_buscar.set_can_focus(False)
+        barra.pack_end(self.b_buscar)
+        barra.show_all()
+        AP.preparar(self, barra, "gl", menus="motor")
+
+        corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        AP.adicionar(self, corpo)
+        self.busca = Gtk.SearchBar(show_close_button=True)
+        self.e_busca = Gtk.SearchEntry(width_chars=40, placeholder_text="Buscar neste livro")
+        self.busca.add(self.e_busca)
+        self.busca.connect_entry(self.e_busca)
+        self.b_buscar.bind_property("active", self.busca, "search-mode-enabled",
+                                    gi.repository.GObject.BindingFlags.BIDIRECTIONAL)
+        self.e_busca.connect("search-changed", self._buscar)
+        self.e_busca.connect("activate", lambda *_: self._buscar_seguinte())
+        corpo.pack_start(self.busca, False, False, 0)
+        self.pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+        corpo.pack_start(self.pilha, True, True, 0)
+        self.pilha.add_named(self._estante(), "estante")
+        self.pilha.add_named(self._leitura(), "leitura")
+        self.connect("key-press-event", self._tecla)
+        self.connect("delete-event", self._fechando)
+        self.drag_dest_set(Gtk.DestDefaults.ALL, [Gtk.TargetEntry.new("text/uri-list", 0, 0)], Gdk.DragAction.COPY)
+        self.connect("drag-data-received", self._soltou)
+        corpo.show_all()
+        self.lateral_rev.set_reveal_child(False)
+        self._carregar_biblia()
+        self.mostrar_estante()
+
+    def _botao(self, icone, dica, f):
+        b = Gtk.Button(image=Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.BUTTON), tooltip_text=dica)
+        classe(b, "plano")
+        b.set_can_focus(False)
+        b.connect("clicked", lambda *_: f())
+        return b
+
+    # ---------------------------------------------------------------- menus
+    def _menu(self):
+        pop = Gtk.Popover()
+        c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=8, spacing=2)
+        for texto, f in (("Abrir livro…   Ctrl+O", self.abrir_dialogo), ("Bíblia   Ctrl+B", lambda: self.abrir_biblia()),
+                         ("Estante   Esc", self.mostrar_estante)):
+            b = Gtk.ModelButton(text=texto)
+            b.connect("clicked", lambda *_a, f=f: f())
+            c.pack_start(b, False, False, 0)
+        c.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
+        k = Gtk.CheckButton(label="Abertura animada ao abrir a Bíblia")
+        k.set_active(self.cfg.get("abertura_biblia", True))
+        k.connect("toggled", lambda b: self._mudar("abertura_biblia", b.get_active()))
+        c.pack_start(k, False, False, 0)
+        k = Gtk.CheckButton(label="Música na abertura")
+        k.set_active(self.cfg.get("som_abertura", True))
+        k.connect("toggled", lambda b: (self._mudar("som_abertura", b.get_active()), b.get_active() or self.musica(False)))
+        c.pack_start(k, False, False, 0)
+        b = Gtk.ModelButton(text="Ver a abertura agora")
+        b.connect("clicked", lambda *_: self.abrir_biblia(abertura=True))
+        c.pack_start(b, False, False, 0)
+        self.k_versiculo = Gtk.CheckButton(label="Versículo do dia na área de trabalho")
+        self.k_versiculo.set_active(self.cfg.get("versiculo_na_tela", False))
+        self.k_versiculo.connect("toggled", lambda b: self.versiculo_na_tela(b.get_active()))
+        c.pack_start(self.k_versiculo, False, False, 0)
+        c.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
+        for texto, f in (("Aparência da janela…", lambda: self.AP.dialogo(self)), (f"Sobre o {NOME}", self.sobre)):
+            b = Gtk.ModelButton(text=texto)
+            b.connect("clicked", lambda *_a, f=f: f())
+            c.pack_start(b, False, False, 0)
+        c.show_all()
+        pop.add(c)
+        return pop
+
+    def _pop_aparencia(self):
+        pop = Gtk.Popover()
+        c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=12, spacing=8)
+        c.pack_start(rotulo("CORES", "mono"), False, False, 0)
+        linha = classe(Gtk.Box(), "linked")
+        grupo = None
+        for chave, nome in (("claro", "Claro"), ("sepia", "Sépia"), ("escuro", "Escuro")):
+            r = Gtk.RadioButton.new_with_label_from_widget(grupo, nome)
+            grupo = grupo or r
+            r.set_mode(False)
+            classe(r, "normal")
+            r.set_active(self.cfg.get("tema", "claro") == chave)
+            r.connect("toggled", lambda b, k=chave: b.get_active() and self._mudar("tema", k))
+            linha.pack_start(r, True, True, 0)
+        c.pack_start(linha, False, False, 0)
+        c.pack_start(rotulo("LETRA", "mono"), False, False, 0)
+        linha = classe(Gtk.Box(), "linked")
+        grupo = None
+        for chave, nome in (("serifa", "Com serifa"), ("sem", "Sem serifa")):
+            r = Gtk.RadioButton.new_with_label_from_widget(grupo, nome)
+            grupo = grupo or r
+            r.set_mode(False)
+            classe(r, "normal")
+            r.set_active(self.cfg.get("fonte", "serifa") == chave)
+            r.connect("toggled", lambda b, k=chave: b.get_active() and self._mudar("fonte", k))
+            linha.pack_start(r, True, True, 0)
+        c.pack_start(linha, False, False, 0)
+        linha = Gtk.Box(spacing=6)
+        for txt, d in (("A−", -1), ("A+", 1)):
+            b = classe(Gtk.Button(label=txt), "normal")
+            b.connect("clicked", lambda *_a, d=d: self._mudar("tamanho", max(12, min(40, int(self.cfg.get("tamanho", 19)) + d))))
+            linha.pack_start(b, True, True, 0)
+        c.pack_start(linha, False, False, 0)
+        c.pack_start(rotulo("LARGURA DO TEXTO", "mono"), False, False, 0)
+        e = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 28, 70, 2)
+        e.set_value(int(self.cfg.get("largura", 40)))
+        e.set_draw_value(False)
+        e.connect("value-changed", lambda s: self._mudar("largura", int(s.get_value())))
+        c.pack_start(e, False, False, 0)
+        c.show_all()
+        pop.add(c)
+        return pop
+
+    def _mudar(self, chave, valor):
+        self.cfg[chave] = valor
+        gravar_cfg(self.cfg)
+        self._aplicar_estilo()
+
+    # ---------------------------------------------------------------- estante
+    def _estante(self):
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=28)
+        c.set_halign(Gtk.Align.CENTER)
+        c.set_size_request(820, -1)
+        rol.add(c)
+        topo = Gtk.Box(spacing=12)
+        topo.pack_start(rotulo("Estante", "grande"), True, True, 0)
+        b = classe(Gtk.Button(label="Abrir livro…"), "primario")
+        b.connect("clicked", lambda *_: self.abrir_dialogo())
+        topo.pack_end(b, False, False, 0)
+        c.pack_start(topo, False, False, 0)
+        self.cartao_versiculo = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "cartao")
+        self.cartao_versiculo.pack_start(rotulo("VERSÍCULO DO DIA", "mono"), False, False, 0)
+        self.l_versiculo = rotulo("", "versiculo", wrap=True, selectable=True)
+        self.cartao_versiculo.pack_start(self.l_versiculo, False, False, 0)
+        linha = Gtk.Box(spacing=8)
+        self.l_ref = rotulo("", "ref")
+        linha.pack_start(self.l_ref, True, True, 0)
+        b = classe(Gtk.Button(label="Ler o capítulo"), "normal")
+        b.connect("clicked", lambda *_: self._ler_do_dia())
+        linha.pack_end(b, False, False, 0)
+        b = classe(Gtk.Button(label="Abrir a Bíblia"), "normal")
+        b.connect("clicked", lambda *_: self.abrir_biblia())
+        linha.pack_end(b, False, False, 0)
+        self.cartao_versiculo.pack_start(linha, False, False, 0)
+        c.pack_start(self.cartao_versiculo, False, False, 0)
+        self.l_sem_biblia = rotulo("A Bíblia não está instalada neste sistema.", "suave")
+        self.l_sem_biblia.set_no_show_all(True)
+        c.pack_start(self.l_sem_biblia, False, False, 0)
+        c.pack_start(rotulo("LIDOS RECENTEMENTE", "mono", margin_top=12), False, False, 0)
+        self.grade = Gtk.FlowBox(homogeneous=True, selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=8,
+                                 min_children_per_line=2, activate_on_single_click=True, column_spacing=6, row_spacing=10)
+        classe(self.grade, "estante")
+        self.grade.connect("child-activated", lambda _f, ch: self.abrir(ch._caminho))
+        c.pack_start(self.grade, False, False, 0)
+        self.l_vazia = rotulo("Nenhum livro ainda. Abra um EPUB, FB2, TXT ou CBZ (ou arraste para cá).", "suave")
+        self.l_vazia.set_no_show_all(True)
+        c.pack_start(self.l_vazia, False, False, 0)
+        return rol
+
+    def _montar_estante(self):
+        for f in self.grade.get_children():
+            f.destroy()
+        livros = sorted((v for v in self.cfg["livros"].values() if os.path.exists(v.get("caminho", ""))),
+                        key=lambda v: -v.get("quando", 0))[:24]
+        self.l_vazia.set_visible(not livros)
+        cores = ["#1F3F8F", "#7A3E9D", "#1E7A5C", "#9D4B2C", "#2C6E9D", "#6B5B2E"]
+        for v in livros:
+            caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            capa = v.get("capa")
+            if capa and os.path.exists(capa):
+                img = Gtk.Image.new_from_file(capa)
+                img.set_size_request(CAPA_L, CAPA_A)
+                img.set_valign(Gtk.Align.END)
+            else:
+                img = CapaDesenhada(v.get("titulo", "?"), cores[int(hashlib.md5(v["caminho"].encode()).hexdigest(), 16) % len(cores)])
+            caixa.pack_start(img, False, False, 0)
+            p = Gtk.ProgressBar(fraction=min(1.0, v.get("progresso", 0.0)))
+            caixa.pack_start(p, False, False, 0)
+            caixa.pack_start(Gtk.Label(label=v.get("titulo", ""), ellipsize=Pango.EllipsizeMode.END, max_width_chars=16,
+                                       width_chars=16, xalign=0), False, False, 0)
+            if v.get("autor"):
+                caixa.pack_start(classe(Gtk.Label(label=v["autor"], ellipsize=Pango.EllipsizeMode.END, max_width_chars=16,
+                                                  xalign=0), "suave"), False, False, 0)
+            ch = Gtk.FlowBoxChild()
+            ch.add(caixa)
+            ch._caminho = v["caminho"]
+            ch.set_tooltip_text(v["caminho"])
+            self.grade.add(ch)
+        self.grade.show_all()
+
+    def _carregar_biblia(self):
+        caminhos = N.biblias()
+        escolhida = self.cfg.get("biblia")
+        caminho = escolhida if escolhida in caminhos else (caminhos[0] if caminhos else None)
+        try:
+            self.biblia = N.Biblia(caminho) if caminho else None
+        except (OSError, ValueError, KeyError):
+            self.biblia = None
+        dia = self.biblia.do_dia() if self.biblia else None
+        self.cartao_versiculo.set_visible(bool(dia))
+        self.cartao_versiculo.set_no_show_all(not dia)
+        self.l_sem_biblia.set_visible(not dia)
+        if dia:
+            livro, cap, v, texto = dia
+            self.l_versiculo.set_text(f"“{texto}”")
+            self.l_ref.set_text(f"{self.biblia.referencia(livro, cap, v).upper()}  ·  {self.biblia.sigla}")
+            self._dia = dia
+
+    def _ler_do_dia(self):
+        livro, cap, v, _t = self._dia
+        self.abrir_biblia(livro, cap, v)
+
+    def mostrar_estante(self):
+        self._na_abertura = False
+        self.musica(False)
+        if self.livro:
+            self._guardar_posicao()
+        self._montar_estante()
+        self.pilha.set_visible_child_name("estante")
+        self.set_title(NOME)
+        self.barra.set_title(NOME)
+        self.barra.set_subtitle(None)
+        for b in (self.b_sumario, self.b_ant, self.b_seg, self.b_aa, self.b_buscar):
+            b.set_sensitive(False)
+        self.b_sumario.set_active(False)
+        self.b_buscar.set_active(False)
+
+    # ---------------------------------------------------------------- leitura
+    def _leitura(self):
+        gi.require_version("WebKit2", "4.1")
+        from gi.repository import WebKit2
+        self.WebKit2 = WebKit2
+        caixa = Gtk.Box()
+        self.lateral_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_RIGHT, transition_duration=140)
+        lat = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, width_request=270), "lateral")
+        self.lat_titulo = rotulo("SUMÁRIO", "mono", margin=12)
+        lat.pack_start(self.lat_titulo, False, False, 0)
+        self.lat_pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=120)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self.lista_sumario = Gtk.ListBox()
+        self.lista_sumario.connect("row-activated", self._sumario_escolhido)
+        rol.add(self.lista_sumario)
+        self.lat_pilha.add_named(rol, "sumario")
+        cap_caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.b_livros = classe(Gtk.Button(label="← Livros", halign=Gtk.Align.START, margin=8), "plano")
+        self.b_livros.connect("clicked", lambda *_: self.lat_pilha.set_visible_child_name("sumario"))
+        cap_caixa.pack_start(self.b_livros, False, False, 0)
+        rol2 = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self.grade_caps = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=6, margin=8,
+                                      column_spacing=4, row_spacing=4, valign=Gtk.Align.START)
+        classe(self.grade_caps, "capitulos")
+        rol2.add(self.grade_caps)
+        cap_caixa.pack_start(rol2, True, True, 0)
+        self.lat_pilha.add_named(cap_caixa, "capitulos")
+        rol3 = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self.lista_achados = Gtk.ListBox()
+        self.lista_achados.connect("row-activated", lambda _l, r: self.abrir_biblia(*r._ref))
+        rol3.add(self.lista_achados)
+        self.lat_pilha.add_named(rol3, "achados")
+        lat.pack_start(self.lat_pilha, True, True, 0)
+        self.lateral_rev.add(lat)
+        caixa.pack_start(self.lateral_rev, False, False, 0)
+
+        ctx = WebKit2.WebContext.new_ephemeral()   # nada de cache/cookies: o livro é local
+        ctx.register_uri_scheme("livro", self._servir)
+        ctx.get_security_manager().register_uri_scheme_as_local("livro")
+        ctx.get_security_manager().register_uri_scheme_as_secure("livro")
+        self.ucm = WebKit2.UserContentManager()
+        self.ucm.register_script_message_handler("gurim")
+        self.ucm.connect("script-message-received::gurim", self._rolou)
+        self.ucm.add_script(WebKit2.UserScript(ACOMPANHAR_ROLAGEM, WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                                               WebKit2.UserScriptInjectionTime.END, None, None))
+        self.web = WebKit2.WebView(web_context=ctx, user_content_manager=self.ucm)
+        s = self.web.get_settings()
+        s.set_enable_javascript_markup(False)   # scripts do livro não rodam; os nossos (rolagem) sim
+        s.set_enable_developer_extras(False)
+        s.set_enable_page_cache(False)
+        self.web.connect("decide-policy", self._politica)
+        self.web.connect("load-changed", self._carregou)
+        self.web.connect("context-menu", lambda *_: False)
+        caixa.pack_start(self.web, True, True, 0)
+        self._aplicar_estilo()
+        return caixa
+
+    def _aplicar_estilo(self):
+        if not hasattr(self, "ucm"):
+            return
+        W = self.WebKit2
+        self.ucm.remove_all_style_sheets()
+        self.ucm.add_style_sheet(W.UserStyleSheet(css_leitura(self.cfg), W.UserContentInjectedFrames.ALL_FRAMES,
+                                                  W.UserStyleLevel.USER, None, None))
+        fundo = TEMAS.get(self.cfg.get("tema", "claro"), TEMAS["claro"])[0]
+        cor = Gdk.RGBA()
+        cor.parse(fundo)
+        self.web.set_background_color(cor)
+
+    def _servir(self, pedido):
+        uri = pedido.get_uri()
+        caminho = urllib.parse.urlparse(uri).path
+        try:
+            if caminho == "/__abertura__":
+                dados = self._html_abertura()
+                pedido.finish(Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(dados)), len(dados), "text/html")
+                return
+            if not self.livro:
+                raise N.ErroLivro("nenhum livro aberto")
+            dados, mt = self.livro.recurso(caminho)
+            pedido.finish(Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(dados)), len(dados), mt)
+        except N.ErroLivro as e:
+            pedido.finish_error(GLib.Error.new_literal(GLib.quark_from_string("gurim-leitor"), str(e), 1))
+
+    def _politica(self, _w, decisao, tipo):
+        if tipo != self.WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+            return False
+        uri = decisao.get_navigation_action().get_request().get_uri()
+        if uri.startswith("livro:///__biblia__"):   # "Pular" e "Ir para a Bíblia" da abertura
+            decisao.ignore()
+            GLib.idle_add(lambda: self.abrir_biblia(abertura=False) and False)
+            return True
+        if uri.startswith("livro:"):
+            return False
+        decisao.ignore()   # link para fora do livro: abre no navegador
+        if uri.startswith(("http://", "https://", "mailto:")):
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+        return True
+
+    def _carregou(self, _w, evento):
+        if evento != self.WebKit2.LoadEvent.FINISHED:
+            return
+        caminho = urllib.parse.urlparse(self.web.get_uri() or "").path.lstrip("/")
+        idx = next((n for n, (_t, h) in enumerate(self.livro.capitulos) if h.split("#")[0] == caminho), None) \
+            if self.livro else None
+        if idx is not None and (idx != self.k or self._na_abertura):   # link interno levou a outro capítulo
+            self._na_abertura = False
+            self.musica(False)
+            self.k = idx
+            self._atualizar_cabecalho()
+            self._guardar_posicao()
+        if self._restaurar is not None:
+            frac, self._restaurar = self._restaurar, None
+            self.web.evaluate_javascript(
+                f"window.scrollTo(0, {frac:.5f} * (document.documentElement.scrollHeight - innerHeight));",
+                -1, None, None, None, None, None)
+        texto = self.e_busca.get_text()
+        if texto and self.b_buscar.get_active() and not isinstance(self.livro, N.Biblia):
+            self._buscar()
+
+    def _rolou(self, _ucm, resultado):
+        if self._na_abertura:
+            return
+        try:
+            v = resultado.get_js_value() if hasattr(resultado, "get_js_value") else resultado
+            self._rolagem = float(v.to_string())
+        except (ValueError, AttributeError):
+            return
+        if self.livro and not self._na_abertura:
+            self._guardar_posicao()
+
+    # ---------------------------------------------------------------- abrir
+    def abrir_dialogo(self):
+        d = Gtk.FileChooserNative.new("Abrir livro", self, Gtk.FileChooserAction.OPEN, "Abrir", "Cancelar")
+        f = Gtk.FileFilter()
+        f.set_name("Livros (EPUB, FB2, TXT, CBZ)")
+        for e in ("*.epub", "*.fb2", "*.fb2.zip", "*.txt", "*.cbz"):
+            f.add_pattern(e)
+        d.add_filter(f)
+        if d.run() == Gtk.ResponseType.ACCEPT and d.get_filename():
+            self.abrir(d.get_filename())
+        d.destroy()
+
+    def _soltou(self, _w, _ctx, _x, _y, dados, _info, _t):
+        for uri in dados.get_uris() or []:
+            c = Gio.File.new_for_uri(uri).get_path()
+            if c:
+                self.abrir(c)
+                return
+
+    def abrir(self, caminho):
+        caminho = os.path.abspath(caminho)
+        try:
+            livro = N.abrir(caminho)
+        except N.ErroLivro as e:
+            self._erro(str(e))
+            return
+        if self.livro:
+            self._guardar_posicao()
+        self.livro = livro
+        reg = self.cfg["livros"].get(N.id_do_livro(caminho), {})
+        k = min(int(reg.get("capitulo", 0)), len(livro.capitulos) - 1)
+        self._registrar(reg)
+        threading.Thread(target=lambda: self._capa_depois(livro), daemon=True).start()
+        self._montar_sumario()
+        self.ir(k, frac=float(reg.get("rolagem", 0.0)))
+        Gtk.RecentManager.get_default().add_item(Gio.File.new_for_path(caminho).get_uri())
+
+    def _capa_depois(self, livro):
+        arq = capa_em_cache(livro)
+        if arq:
+            GLib.idle_add(lambda: (self.cfg["livros"].get(N.id_do_livro(livro.caminho), {}).__setitem__("capa", arq),
+                                   False)[1])
+
+    def _registrar(self, reg):
+        reg.update(caminho=self.livro.caminho, titulo=self.livro.titulo, autor=getattr(self.livro, "autor", ""),
+                   quando=int(GLib.get_real_time() / 1e6))
+        if not isinstance(self.livro, N.Biblia):
+            self.cfg["livros"][N.id_do_livro(self.livro.caminho)] = reg
+
+    def abrir_biblia(self, livro=None, cap=None, v=None, abertura=None):
+        if not self.biblia:
+            self._erro("A Bíblia não está instalada neste sistema (pacote gurim-leitor-biblia).")
+            return
+        if self.livro and not self._na_abertura:
+            self._guardar_posicao()
+        self.livro = self.biblia
+        self._montar_sumario()
+        if abertura is None:
+            abertura = livro is None and self.cfg.get("abertura_biblia", True)
+        if abertura:
+            self.mostrar_abertura()
+            return
+        self._na_abertura = False
+        self.musica(False)
+        if livro is None:
+            pos = self.cfg.get("biblia_pos", {"capitulo": 0, "rolagem": 0.0})
+            self.ir(int(pos.get("capitulo", 0)), frac=float(pos.get("rolagem", 0.0)))
+            return
+        href = f"{livro}/{cap}.html"
+        k = next((n for n, (_t, h) in enumerate(self.livro.capitulos) if h == href), 0)
+        self.ir(k, ancora=f"v{v}" if v else None)
+
+    def _html_abertura(self):
+        import html as H
+        texto = next((open(c, encoding="utf-8").read() for c in ABERTURA if os.path.exists(c)), "")
+        b = self.biblia
+
+        def v(livro, cap, n, reserva):
+            t = (b.versiculo(livro, cap, n) if b else "") or reserva
+            return H.escape(f"“{t}”")
+        texto = texto.replace("{{JOAO316}}", v("JHN", 3, 16, "Deus amou o mundo e deu o seu Filho, para que todo o que nele crê "
+                                                              "não se perca, mas tenha a vida eterna."))
+        texto = texto.replace("{{JOAO146}}", v("JHN", 14, 6, "Jesus disse: Eu sou o caminho, a verdade e a vida.") +
+                              " <span style='font-size:.6em;opacity:.8'>João 14:6</span>")
+        return texto.encode("utf-8")
+
+    def mostrar_abertura(self):
+        """Abertura animada (só CSS e SVG): a Bíblia se abre como um portal, o jardim, Jesus e o gaturamo."""
+        self._na_abertura = True
+        self.pilha.set_visible_child_name("leitura")
+        self.b_sumario.set_active(False)
+        self.set_title(f"Bíblia — {NOME}")
+        self.barra.set_title("Bíblia")
+        self.barra.set_subtitle(self.biblia.nome.upper())
+        for b in (self.b_sumario, self.b_ant, self.b_seg, self.b_aa, self.b_buscar):
+            b.set_sensitive(False)
+        self.web.load_uri("livro:///__abertura__")
+        self.musica(True)
+
+    # ---------------------------------------------------------------- música da abertura
+    def musica(self, tocar):
+        """Piano da abertura pelo GStreamer: entra suave (1,5 s) e sai suave (1,2 s) ao deixar a abertura."""
+        if not tocar:
+            if self._som:
+                self._volume_ate(0.0, 1200, parar=True)
+            return
+        arq = next((c for c in MUSICA if os.path.exists(c)), None)
+        if not arq or not self.cfg.get("som_abertura", True):
+            return
+        try:
+            gi.require_version("Gst", "1.0")
+            from gi.repository import Gst
+            Gst.init(None)
+        except (ValueError, ImportError):
+            return
+        self._parar_som()
+        p = Gst.ElementFactory.make("playbin", "abertura")
+        if not p:
+            return
+        if os.environ.get("GURIM_LEITOR_SEM_SOM"):   # testes: toca no vazio, sem sair nas caixas de som
+            vazio = Gst.ElementFactory.make("fakesink", None)
+            vazio.set_property("sync", True)   # no tempo real, como numa caixa de som
+            p.set_property("audio-sink", vazio)
+        p.set_property("video-sink", Gst.ElementFactory.make("fakesink", None))
+        p.set_property("uri", Gio.File.new_for_path(arq).get_uri())
+        p.set_property("volume", 0.0)
+        bus = p.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::eos", lambda *_: self._parar_som())
+        bus.connect("message::error", lambda *_: self._parar_som())
+        p.set_state(Gst.State.PLAYING)
+        self._som = p
+        self._volume_ate(0.7, 1500)
+
+    def _volume_ate(self, alvo, ms, parar=False):
+        if self._som_fade:
+            GLib.source_remove(self._som_fade)
+        p = self._som
+        inicio, passos = p.get_property("volume"), max(1, ms // 50)
+        estado = {"n": 0}
+
+        def passo():
+            estado["n"] += 1
+            if self._som is not p:
+                return False
+            p.set_property("volume", inicio + (alvo - inicio) * estado["n"] / passos)
+            if estado["n"] >= passos:
+                self._som_fade = None
+                if parar:
+                    self._parar_som()
+                return False
+            return True
+        self._som_fade = GLib.timeout_add(50, passo)
+
+    def _parar_som(self):
+        if self._som_fade:
+            GLib.source_remove(self._som_fade)
+            self._som_fade = None
+        if self._som:
+            from gi.repository import Gst
+            self._som.get_bus().remove_signal_watch()
+            self._som.set_state(Gst.State.NULL)
+            self._som = None
+
+    def ir(self, k, frac=0.0, ancora=None):
+        if not self.livro or not (0 <= k < len(self.livro.capitulos)):
+            return
+        self._na_abertura = False
+        self.musica(False)
+        if self.k != k or self.pilha.get_visible_child_name() != "leitura":
+            self._rolagem = frac
+        self.k = k
+        self._restaurar = frac if (frac and not ancora) else None
+        href = self.livro.capitulos[k][1]
+        self.pilha.set_visible_child_name("leitura")
+        self.web.load_uri("livro:///" + urllib.parse.quote(href) + (f"#{ancora}" if ancora else ""))
+        self._atualizar_cabecalho()
+        self._guardar_posicao()
+
+    def _atualizar_cabecalho(self):
+        t, _h = self.livro.capitulos[self.k]
+        biblia = isinstance(self.livro, N.Biblia)
+        n = len(self.livro.capitulos)
+        self.set_title(f"{t if biblia else self.livro.titulo} — {NOME}")   # antes: o GTK copia para a barra
+        self.barra.set_title(t if biblia else self.livro.titulo)
+        self.barra.set_subtitle(self.livro.nome.upper() if biblia else f"{t[:60]}  ·  {self.k + 1} DE {n}".upper())
+        for b in (self.b_sumario, self.b_aa, self.b_buscar):
+            b.set_sensitive(True)
+        self.b_ant.set_sensitive(self.k > 0)
+        self.b_seg.set_sensitive(self.k < n - 1)
+        self.e_busca.set_placeholder_text("Buscar na Bíblia (palavras)" if biblia else "Buscar neste capítulo")
+
+    def _montar_sumario(self):
+        for f in self.lista_sumario.get_children():
+            f.destroy()
+        biblia = isinstance(self.livro, N.Biblia)
+        self.lat_titulo.set_text("LIVROS" if biblia else "SUMÁRIO")
+        itens = self.livro.sumario or [(t, h, 0) for t, h in self.livro.capitulos]
+        for n, (t, href, nivel) in enumerate(itens):
+            if biblia and n == 39:
+                self.lista_sumario.add(Gtk.ListBoxRow(child=rotulo("NOVO TESTAMENTO", "mono", margin_top=10),
+                                                      selectable=False, activatable=False))
+            if biblia and n == 0:
+                self.lista_sumario.add(Gtk.ListBoxRow(child=rotulo("ANTIGO TESTAMENTO", "mono", margin_top=4),
+                                                      selectable=False, activatable=False))
+            r = Gtk.ListBoxRow()
+            r.add(Gtk.Label(label=t or "—", xalign=0, ellipsize=Pango.EllipsizeMode.END, margin_start=nivel * 14))
+            r._href = href
+            self.lista_sumario.add(r)
+        self.lista_sumario.show_all()
+        self.lat_pilha.set_visible_child_name("sumario")
+
+    def _sumario_escolhido(self, _l, linha):
+        href = getattr(linha, "_href", None)
+        if not href:
+            return
+        if isinstance(self.livro, N.Biblia):   # livro da Bíblia: mostra os capítulos
+            cod = href.split("/")[0]
+            for f in self.grade_caps.get_children():
+                f.destroy()
+            for c in range(1, len(self.livro.por_id[cod]["capitulos"]) + 1):
+                b = classe(Gtk.Button(label=str(c)), "normal")
+                b.connect("clicked", lambda *_a, cod=cod, c=c: self.abrir_biblia(cod, c))
+                self.grade_caps.add(b)
+            self.b_livros.set_label("← " + self.livro.por_id[cod]["nome"])
+            self.grade_caps.show_all()
+            self.lat_pilha.set_visible_child_name("capitulos")
+            return
+        base, _s, ancora = href.partition("#")
+        k = next((n for n, (_t, h) in enumerate(self.livro.capitulos) if h.split("#")[0] == base), None)
+        if k is not None:
+            self.ir(k, ancora=ancora or None)
+
+    def _guardar_posicao(self):
+        if not self.livro:
+            return
+        n = len(self.livro.capitulos)
+        prog = (self.k + self._rolagem) / max(1, n)
+        if isinstance(self.livro, N.Biblia):
+            self.cfg["biblia_pos"] = {"capitulo": self.k, "rolagem": round(self._rolagem, 4)}
+        else:
+            reg = self.cfg["livros"].setdefault(N.id_do_livro(self.livro.caminho), {})
+            reg.update(capitulo=self.k, rolagem=round(self._rolagem, 4), progresso=round(prog, 4),
+                       caminho=self.livro.caminho, titulo=self.livro.titulo, autor=self.livro.autor)
+        if not getattr(self, "_gravar_fonte", None):   # grava no disco no máximo a cada 2 s
+            self._gravar_fonte = GLib.timeout_add(2000, self._gravar)
+
+    def _gravar(self):
+        self._gravar_fonte = None
+        gravar_cfg(self.cfg)
+        return False
+
+    # ---------------------------------------------------------------- busca
+    def _buscar(self, *_):
+        texto = self.e_busca.get_text().strip()
+        if isinstance(self.livro, N.Biblia):
+            if len(texto) < 3:
+                return
+            achados = self.livro.buscar(texto)
+            for f in self.lista_achados.get_children():
+                f.destroy()
+            self.lista_achados.add(Gtk.ListBoxRow(child=rotulo(f"{len(achados)} VERSÍCULO(S)" +
+                                                               (" (primeiros 300)" if len(achados) >= 300 else ""),
+                                                               "mono", margin=6), activatable=False))
+            for livro, cap, v, t in achados:
+                r = Gtk.ListBoxRow()
+                cx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=4)
+                cx.pack_start(rotulo(self.livro.referencia(livro, cap, v), "ref"), False, False, 0)
+                cx.pack_start(rotulo(t, wrap=True, max_width_chars=34, lines=3, ellipsize=Pango.EllipsizeMode.END),
+                              False, False, 0)
+                r.add(cx)
+                r._ref = (livro, cap, v)
+                self.lista_achados.add(r)
+            self.lista_achados.show_all()
+            self.lat_pilha.set_visible_child_name("achados")
+            self.lat_titulo.set_text("BUSCA")
+            self.b_sumario.set_active(True)
+            return
+        fc = self.web.get_find_controller()
+        if texto:
+            fc.search(texto, self.WebKit2.FindOptions.CASE_INSENSITIVE | self.WebKit2.FindOptions.WRAP_AROUND, 1000)
+        else:
+            fc.search_finish()
+
+    def _buscar_seguinte(self):
+        if not isinstance(self.livro, N.Biblia):
+            self.web.get_find_controller().search_next()
+
+    # ---------------------------------------------------------------- versículo na área de trabalho
+    def versiculo_na_tela(self, ligar):
+        self.cfg["versiculo_na_tela"] = ligar
+        gravar_cfg(self.cfg)
+        if ligar:
+            subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0]), "--versiculo"],
+                             start_new_session=True)
+        else:
+            subprocess.run(["pkill", "-u", str(os.getuid()), "-f", "gurim-leitor --versiculo"], check=False)
+
+    # ---------------------------------------------------------------- outros
+    def alternar_tela_cheia(self):
+        if self.get_window() and self.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
+            self.unfullscreen()
+        else:
+            self.fullscreen()
+
+    def _erro(self, msg):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                              buttons=Gtk.ButtonsType.OK, text="Não deu para abrir")
+        d.format_secondary_text(msg)
+        d.run()
+        d.destroy()
+
+    def sobre(self):
+        lic = f"\n\nBíblia: {self.biblia.nome}. {self.biblia.licenca}" if self.biblia else ""
+        lic += "\nMúsica da abertura: piano de leberch (Pixabay)."
+        d = Gtk.AboutDialog(transient_for=self, modal=True, program_name=NOME, version=VERSAO,
+                            logo_icon_name="gurim-leitor", website="https://gurimos.cloud",
+                            comments="Livros (EPUB, FB2, TXT, quadrinhos CBZ) e a Bíblia" + lic,
+                            license_type=Gtk.License.GPL_3_0)
+        d.run()
+        d.destroy()
+
+    def _tecla(self, _w, ev):
+        k = ev.keyval
+        ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+        if ctrl and k == Gdk.KEY_o:
+            self.abrir_dialogo()
+        elif ctrl and k == Gdk.KEY_b:
+            self.abrir_biblia()
+        elif ctrl and k == Gdk.KEY_f and self.livro and self.pilha.get_visible_child_name() == "leitura":
+            self.b_buscar.set_active(True)
+            self.e_busca.grab_focus()
+        elif ctrl and k in (Gdk.KEY_plus, Gdk.KEY_equal):
+            self._mudar("tamanho", min(40, int(self.cfg.get("tamanho", 19)) + 1))
+        elif ctrl and k == Gdk.KEY_minus:
+            self._mudar("tamanho", max(12, int(self.cfg.get("tamanho", 19)) - 1))
+        elif ctrl and k in (Gdk.KEY_q, Gdk.KEY_w):
+            self.close()
+        elif isinstance(self.get_focus(), Gtk.Entry):
+            return False
+        elif k in (Gdk.KEY_F11, Gdk.KEY_f):
+            self.alternar_tela_cheia()
+        elif k == Gdk.KEY_F9:
+            self.b_sumario.set_active(not self.b_sumario.get_active())
+        elif k == Gdk.KEY_Escape:
+            if self.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
+                self.unfullscreen()
+            elif self.pilha.get_visible_child_name() == "leitura":
+                self.mostrar_estante()
+            else:
+                return False
+        elif self.pilha.get_visible_child_name() == "leitura" and k in (Gdk.KEY_Left, Gdk.KEY_Right):
+            self.ir(self.k + (1 if k == Gdk.KEY_Right else -1))
+        else:
+            return False
+        return True
+
+    def _fechando(self, *_):
+        self._parar_som()
+        if self.livro:
+            self._guardar_posicao()
+        if not (self.get_window() and self.get_window().get_state() &
+                (Gdk.WindowState.FULLSCREEN | Gdk.WindowState.MAXIMIZED)):
+            self.cfg["tamanho_janela"] = list(self.get_size())
+        gravar_cfg(self.cfg)
+        return False
+
+
+# ====================================================================== versículo na área de trabalho
+class Versiculo(Gtk.Window):
+    """Versículo do dia no centro da área de trabalho: atrás das janelas, em todas as áreas, sem botão na
+    barra de tarefas. Clique com o botão direito: esconder hoje ou desligar."""
+
+    def __init__(self, biblia, dia):
+        super().__init__(title="Versículo do dia")
+        livro, cap, v, texto = dia
+        self.set_decorated(False)
+        self.set_app_paintable(True)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_keep_below(True)
+        self.set_accept_focus(False)
+        tela = self.get_screen()
+        if tela.get_rgba_visual():
+            self.set_visual(tela.get_rgba_visual())
+        self.connect("draw", lambda _w, cr: (cr.set_source_rgba(0, 0, 0, 0), cr.set_operator(1), cr.paint(),
+                                            cr.set_operator(2), False)[-1])
+        prov = Gtk.CssProvider()
+        prov.load_from_data(b"""
+            .vd-texto { font-family: "Source Serif 4", "Noto Serif", Georgia, serif; font-size: 22pt; color: white;
+                        text-shadow: 0 2px 12px rgba(0,0,0,0.75), 0 0 2px rgba(0,0,0,0.6); }
+            .vd-ref { font-family: "JetBrains Mono", monospace; font-size: 10pt; letter-spacing: 3px; color: #F6B800;
+                      text-shadow: 0 1px 6px rgba(0,0,0,0.8); }""")
+        Gtk.StyleContext.add_provider_for_screen(tela, prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=24)
+        t = classe(Gtk.Label(label=f"“{texto}”", wrap=True, max_width_chars=46, justify=Gtk.Justification.CENTER), "vd-texto")
+        r = classe(Gtk.Label(label=f"{biblia.referencia(livro, cap, v).upper()}  ·  {biblia.sigla}"), "vd-ref")
+        caixa.pack_start(t, False, False, 0)
+        caixa.pack_start(r, False, False, 0)
+        ev = Gtk.EventBox(visible_window=False)
+        ev.add(caixa)
+        ev.connect("button-press-event", self._clique)
+        self.add(ev)
+        self.ref = (livro, cap, v)
+
+    def _clique(self, _w, ev):
+        if ev.button == 3:
+            m = Gtk.Menu()
+            for texto, f in (("Ler o capítulo", self._ler), ("Esconder hoje", Gtk.main_quit),
+                             ("Não mostrar mais", self._desligar)):
+                it = Gtk.MenuItem(label=texto)
+                it.connect("activate", lambda *_a, f=f: f())
+                m.append(it)
+            m.show_all()
+            m.popup_at_pointer(ev)
+        elif ev.type == Gdk.EventType._2BUTTON_PRESS:
+            self._ler()
+        return True
+
+    def _ler(self):
+        subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0]), "--biblia", *map(str, self.ref)],
+                         start_new_session=True)
+
+    def _desligar(self):
+        cfg = ler_cfg()
+        cfg["versiculo_na_tela"] = False
+        gravar_cfg(cfg)
+        Gtk.main_quit()
+
+    def fixar(self):
+        """No Wayland o "atrás de tudo" do GTK3 não chega ao KWin: pede pelo script (como no Gurim Emojis)."""
+        js = ('for (const w of workspace.windowList()) {\n'
+              '  if (w.resourceClass == "gurim-leitor-versiculo") {\n'
+              '    w.keepBelow = true; w.skipTaskbar = true; w.skipSwitcher = true; w.skipPager = true;\n'
+              '    w.onAllDesktops = true;\n'
+              '    const a = workspace.clientArea(KWin.PlacementArea, w);\n'
+              '    w.frameGeometry = {x: a.x + (a.width - w.frameGeometry.width) / 2,\n'
+              '                       y: a.y + (a.height - w.frameGeometry.height) / 2,\n'
+              '                       width: w.frameGeometry.width, height: w.frameGeometry.height};\n'
+              '  }\n}\n')
+        pasta = os.path.join(GLib.get_user_runtime_dir(), "gurim-leitor")
+        os.makedirs(pasta, exist_ok=True)
+        arq = os.path.join(pasta, "versiculo.js")
+        with open(arq, "w", encoding="utf-8") as f:
+            f.write(js)
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+            def sc(metodo, args, tipo):
+                return bus.call_sync("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", metodo,
+                                     GLib.Variant(tipo, args), None, Gio.DBusCallFlags.NONE, 2000, None)
+            sc("unloadScript", ("gurim-leitor-versiculo",), "(s)")
+            n = sc("loadScript", (arq, "gurim-leitor-versiculo"), "(ss)").unpack()[0]
+            bus.call_sync("org.kde.KWin", f"/Scripting/Script{n}", "org.kde.kwin.Script", "run",
+                          None, None, Gio.DBusCallFlags.NONE, 2000, None)
+            sc("unloadScript", ("gurim-leitor-versiculo",), "(s)")
+        except GLib.Error:
+            pass
+        return False
+
+
+def modo_versiculo():
+    if not ler_cfg().get("versiculo_na_tela", False):
+        return 0   # opção desligada: o autostart sai na hora
+    GLib.set_prgname("gurim-leitor-versiculo")
+    caminhos = N.biblias()
+    if not caminhos:
+        return 0
+    Gtk.init(None)
+    b = N.Biblia(caminhos[0])
+    dia = b.do_dia()
+    if not dia:
+        return 0
+    w = Versiculo(b, dia)
+    w.connect("destroy", Gtk.main_quit)
+    w.show_all()
+    GLib.timeout_add(700, w.fixar)
+    Gtk.main()
+    return 0
+
+
+class Aplicacao(Gtk.Application):
+    def __init__(self, biblia=None):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+        self.biblia_ref = biblia
+        self.janela = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        GLib.set_application_name(NOME)
+        Gtk.Window.set_default_icon_name("gurim-leitor")
+
+    def _janela(self):
+        if not self.janela:
+            self.janela = Janela(self)
+        self.janela.present()
+        return self.janela
+
+    def do_activate(self):
+        j = self._janela()
+        if self.biblia_ref is not None:
+            ref = self.biblia_ref
+            j.abrir_biblia(ref[0], int(ref[1]), int(ref[2]) if len(ref) > 2 else None) if ref else j.abrir_biblia()
+            self.biblia_ref = None
+
+    def do_open(self, arquivos, _n, _dica):
+        j = self._janela()
+        for f in arquivos:
+            if f.get_path():
+                j.abrir(f.get_path())
+                break
+
+
+if __name__ == "__main__":
+    if "--versao" in sys.argv:
+        print(f"{NOME} {VERSAO}")
+        sys.exit(0)
+    if "--versiculo" in sys.argv:
+        sys.exit(modo_versiculo())
+    if len(sys.argv) > 1 and sys.argv[1] == "--biblia":
+        sys.exit(Aplicacao(biblia=sys.argv[2:5]).run(sys.argv[:1]))
+    sys.exit(Aplicacao().run(sys.argv))

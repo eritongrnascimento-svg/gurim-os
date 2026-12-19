@@ -1,0 +1,2 @@
+// Gurim Recovery: depois de cada dpkg, atualiza a cópia do boot na partição de recuperação (se existir).
+DPkg::Post-Invoke { "/usr/lib/gurim/recovery-depois-do-dpkg || true"; };

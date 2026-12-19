@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Discos
+GenericName=Discos e partições
+Comment=Veja, monte, repare, crie e redimensione partições e acompanhe a saúde dos discos
+Exec=gurim-discos
+Icon=gurim-discos
+Terminal=false
+Categories=System;GTK;
+Keywords=disco;partição;particionar;formatar;montar;fstab;smart;saúde;hd;ssd;reparar;redimensionar;gparted;
+StartupWMClass=gurim-discos
+StartupNotify=true

@@ -1,0 +1,12 @@
+# Gurim OS — padrões para apps GTK/GNOME rodando no Plasma
+# (a aparência deles é sincronizada pelo kde-gtk-config a partir do tema do Plasma)
+
+[org.gnome.desktop.background]
+picture-uri='file:///usr/share/backgrounds/gurim/gaturamo.png'
+picture-options='zoom'
+
+[org.gnome.desktop.interface]
+font-name='Inter 10'
+document-font-name='Inter 10'
+monospace-font-name='JetBrains Mono 10'
+color-scheme='prefer-dark'

@@ -1,0 +1,65 @@
+Gurim OS: com Wobbly Windows, a janela arrastada (e só ela) fica sem vidro enquanto entorta e o vidro volta
+suave quando ela para; sem a exceção do maximizado (rastro retangular ao tirar do maximizado).
+
+diff --git a/src/window.cpp b/src/window.cpp
+index d710966..142f2ea 100644
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -163,7 +163,10 @@ bool BBDX::Window::shouldBlurWhileTransformed() const {
+     // While completely maximized we can always blur.
+     // Avoids weirdness while (de-)maximzing by dragging the
+     // titlebar with Wobbly Windows enabled.
+-    if (m_maximizedState == MaximizedState::Complete && !m_restoresMaximized) {
++    // Gurim OS: menos enquanto o usuário arrasta a janela (com Wobbly Windows ela entorta e o
++    // vidro ficava como um retângulo reto na posição antiga, "rastro" ao tirar do maximizado).
++    if (m_maximizedState == MaximizedState::Complete && !m_restoresMaximized
++        && m_blurWhileTransformedTransitionState != TransformState::Started) {
+         return true;
+     }
+ 
+@@ -537,12 +540,25 @@ qreal BBDX::Window::getEffectiveBlurOpacity(KWin::WindowPaintData &data) {
+     // if moving/resizing with Wobbly Windows
+     // TODO: maybe move partly this to a separate function
+     //       - feels kind of out-of place here
+-    if (m_isTransformed && m_blurWhileTransformedTransitionState != TransformState::None) [[unlikely]] {
++    // Gurim OS: depois de soltar a janela, o vidro só volta quando ela parar de balançar
++    // (Wobbly Windows). Antes ele voltava como um retângulo reto atrás da janela torta e
++    // deixava um rastro de desfoque para fora das bordas.
++    const bool endedAndSettled = !m_isTransformed && m_blurWhileTransformedTransitionState == TransformState::Ended;
++    if ((m_isTransformed || endedAndSettled) && m_blurWhileTransformedTransitionState != TransformState::None) [[unlikely]] {
++        if (m_isTransformed && m_blurWhileTransformedTransitionState == TransformState::Ended
++            && m_maximizedState != MaximizedState::Complete) {
++            // ainda balançando: sem vidro; a volta suave começa quando parar
++            m_blurWhileTransformedTransitionStart = std::chrono::steady_clock::now();
++            effectwindow()->addRepaintFull();
++            return 0.0;
++        }
++
+         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                 std::chrono::steady_clock::now() - m_blurWhileTransformedTransitionStart).count();
+ 
+-        // animation takes 250ms max for now
+-        const qreal progress = elapsed / 250.0;
++        // Gurim OS: some rápido ao começar a arrastar (menos retângulo descasado), volta em 250 ms
++        const qreal duration = m_blurWhileTransformedTransitionState == TransformState::Started ? 100.0 : 250.0;
++        const qreal progress = elapsed / duration;
+ 
+         // we need to queue a full repaint here to 
+         // avoid flickering due to blur-region-clipping
+@@ -555,11 +571,11 @@ qreal BBDX::Window::getEffectiveBlurOpacity(KWin::WindowPaintData &data) {
+                 // - drag (before de-maximize) already marked "transformed" after mouse moved a bit
+                 // - on actual de-maximize blur briefly reappears (not marked "transformed"?)
+                 // - then it's marked "transformed" again
+-                // So while we're maximized stay fully blurred.
+-                if (m_maximizedState == MaximizedState::Complete) {
+-                    m_blurWhileTransformedTransitionStart = std::chrono::steady_clock::now();
+-                    return data.opacity();
+-                }
++                // Gurim OS: sem a exceção do maximizado e sem a saída suave: com a janela já
++                // entortando, qualquer quadro de vidro vira um retângulo descasado. Só esta
++                // janela perde o vidro; painéis e outras janelas não mudam.
++                m_shouldBlurWhileTransformed = false;
++                return 0.0;
+ 
+                 if (progress >= 1.0) {
+                     // fade out done

@@ -1,0 +1,12 @@
+# Gurim OS: o VLC fica fora do sistema; o Gurim Player toca vídeo e música pelo GStreamer, com os
+# codecs instalados um a um (FFmpeg, gstreamer1.0-libav/-plugins-bad/-ugly). O Phonon do KDE usa o
+# backend null. Sem esta trava, uma atualização ou a recomendação do obs-plugins trazia o VLC de volta.
+# Quem quiser o VLC instala pela Gurim Store (Flatpak).
+Package: vlc* libvlc* phonon4qt6-backend-vlc phonon-backend-vlc-common
+Pin: release *
+Pin-Priority: -1
+
+# O KDE Connect também sai (10/12): o Gurim Smart faz o papel dele e não depende dele.
+Package: kdeconnect kdeconnect-libs qml6-module-org-kde-kdeconnect
+Pin: release *
+Pin-Priority: -1

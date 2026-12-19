@@ -1,0 +1,408 @@
+#!/usr/bin/python3
+"""Gurim Teclado — luz do teclado sempre acesa e recursos gamer (substitui o OnLed).
+
+  gurim-teclado              abre a janela
+  gurim-teclado --sessao     agente da sessão (autostart): trava a tecla Windows durante jogos
+  gurim-teclado acao <nome>  ações dos atalhos globais (microfone, desempenho, luz, trava)
+
+A luz é mantida pelo serviço root gurim-teclado (/usr/lib/gurim/gurim-teclado-led);
+a configuração dele muda pelo /usr/libexec/gurim-teclado-aplicar (pkexec, sem senha
+para o usuário da sessão ativa — mudar a luz do teclado é inofensivo).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+VERSAO = "1.0.0"
+
+CFG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "gurim")
+PREF = os.path.join(CFG_DIR, "teclado.json")
+SISTEMA = "/etc/gurim/teclado.json"
+ESTADO_LED = "/run/gurim-teclado/estado.json"
+ESTADO_JOGO = "/run/gurim-nucleos/estado.json"
+APLICAR = "/usr/libexec/gurim-teclado-aplicar"
+PADRAO = {"travar_windows_jogo": True}
+AMARELO, COBALTO = "#F6B800", "#1F3F8F"
+
+ATALHOS = [  # (ação, atalho padrão, nome, descrição)
+    ("microfone", "Meta+Alt+M", "Microfone liga/desliga", "Silencia o microfone padrão na hora — ideal na live."),
+    ("desempenho", "Meta+Alt+D", "Perfil de desempenho", "Alterna entre Desempenho e Equilibrado."),
+    ("luz", "Meta+Alt+B", "Luz do teclado", "Alterna entre sempre acesa e o comportamento normal."),
+    ("trava", "Meta+Alt+W", "Travar a tecla Windows", "Evita abrir o menu sem querer no meio do jogo."),
+    ("jogos", "Meta+Alt+J", "Abrir o Gurim Jogos", "Modo jogo, núcleos, placa de vídeo."),
+]
+
+
+def ler_json(caminho, padrao):
+    d = dict(padrao)
+    try:
+        d.update(json.load(open(caminho, encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    return d
+
+
+def gravar_pref(pref):
+    os.makedirs(CFG_DIR, exist_ok=True)
+    with open(PREF + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(pref, f, indent=1)
+    os.replace(PREF + ".tmp", PREF)
+
+
+def avisar(icone, titulo, texto=""):
+    subprocess.Popen(["notify-send", "-a", "Gurim Teclado", "-i", icone, "-t", "2500", titulo, texto],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def saida(*args):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+# ----------------------------------------------------------------- tecla Windows (Meta)
+TRAVA = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "gurim-teclado-trava")
+
+
+def windows_travada():
+    return os.path.exists(TRAVA)
+
+
+def travar_windows(travar, motivo="manual"):
+    if travar == windows_travada():
+        return
+    if travar:
+        anterior = saida("kreadconfig6", "--file", "kwinrc", "--group", "ModifierOnlyShortcuts", "--key", "Meta")
+        with open(TRAVA, "w") as f:
+            json.dump({"anterior": anterior, "motivo": motivo}, f)
+        subprocess.run(["kwriteconfig6", "--file", "kwinrc", "--group", "ModifierOnlyShortcuts",
+                        "--key", "Meta", ""])
+    else:
+        try:
+            anterior = json.load(open(TRAVA)).get("anterior", "")
+        except (OSError, ValueError):
+            anterior = ""
+        if anterior:
+            subprocess.run(["kwriteconfig6", "--file", "kwinrc", "--group", "ModifierOnlyShortcuts",
+                            "--key", "Meta", anterior])
+        else:
+            subprocess.run(["kwriteconfig6", "--file", "kwinrc", "--group", "ModifierOnlyShortcuts",
+                            "--key", "Meta", "--delete"])
+        os.remove(TRAVA)
+    subprocess.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def motivo_trava():
+    try:
+        return json.load(open(TRAVA)).get("motivo", "")
+    except (OSError, ValueError):
+        return ""
+
+
+# ----------------------------------------------------------------- ações dos atalhos
+def acao(nome):
+    if nome == "microfone":
+        subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+        mudo = "MUTED" in saida("wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@")
+        avisar("microphone-sensitivity-muted" if mudo else "audio-input-microphone",
+               "Microfone desligado" if mudo else "Microfone ligado")
+    elif nome == "desempenho":
+        atual = saida("powerprofilesctl", "get")
+        novo = "balanced" if atual == "performance" else "performance"
+        subprocess.run(["powerprofilesctl", "set", novo])
+        avisar("speedometer", "Desempenho máximo" if novo == "performance" else "Modo equilibrado")
+    elif nome == "luz":
+        modo = ler_json(SISTEMA, {"led": "seguir"}).get("led")
+        novo = "seguir" if modo == "sempre" else "sempre"
+        nb = "notebook-sim" if ler_json(SISTEMA, {}).get("notebook") else "notebook-nao"
+        r = subprocess.run(["pkexec", APLICAR, novo, nb], capture_output=True)
+        if r.returncode == 0:
+            avisar("gurim-teclado", "Luz do teclado sempre acesa" if novo == "sempre" else "Luz do teclado normal")
+    elif nome == "trava":
+        travar = not windows_travada()
+        travar_windows(travar, "manual")
+        avisar("gurim-teclado", "Tecla Windows travada" if travar else "Tecla Windows liberada")
+    elif nome == "jogos":
+        subprocess.Popen(["gurim-jogos"], start_new_session=True)
+    else:
+        print(f"ação desconhecida: {nome}", file=sys.stderr)
+        return 2
+    return 0
+
+
+# ----------------------------------------------------------------- agente da sessão
+def sessao():
+    """Trava a tecla Windows enquanto um jogo roda (estado publicado pelo gurim-nucleos)."""
+    if windows_travada() and motivo_trava() == "jogo":   # sobra de uma sessão que caiu
+        travar_windows(False)
+    while True:
+        pref = ler_json(PREF, PADRAO)
+        jogando = bool(ler_json(ESTADO_JOGO, {"jogos": []}).get("jogos"))
+        if pref.get("travar_windows_jogo") and jogando and not windows_travada():
+            travar_windows(True, "jogo")
+            avisar("input-gaming", "Jogo aberto", "Tecla Windows travada até o jogo fechar.")
+        elif windows_travada() and motivo_trava() == "jogo" and (not jogando or not pref.get("travar_windows_jogo")):
+            travar_windows(False)
+        time.sleep(3)
+
+
+# ----------------------------------------------------------------- janela
+def janela():
+    import gi
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+    sys.path.insert(0, "/usr/lib/gurim")
+    import gurim_aparencia as AP
+
+    css = f"""
+    .gt {{ background-color: alpha(#0a1430, 0.88); color: #e8ecf6; }}
+    .gt.opaco {{ background-color: #0a1430; }}
+    .gt headerbar {{ background: transparent; border: none; box-shadow: none; min-height: 40px; }}
+    .gt.opaco headerbar {{ background-color: #0a1430; background-image: none; }}
+    .gt-titulo {{ font-size: 22pt; font-weight: 800; color: white; }}
+    .gt-sub {{ color: alpha(#e8ecf6, 0.70); }}
+    .gt-rotulo {{ font-family: "JetBrains Mono", monospace; font-size: 8.5pt; letter-spacing: 2px;
+                  color: alpha(#e8ecf6, 0.55); }}
+    .gt-card {{ background-color: alpha(white, 0.045); border: 1px solid alpha(white, 0.09);
+                border-radius: 14px; padding: 16px 18px; }}
+    .gt-card.marcado {{ border-color: {AMARELO}; background-color: alpha({AMARELO}, 0.07); }}
+    .gt-tecla {{ font-family: "JetBrains Mono", monospace; font-weight: 800; border-radius: 7px;
+                 padding: 3px 9px; background-color: alpha(white, 0.10); border: 1px solid alpha(white, 0.18); }}
+    .gt stackswitcher button {{ background: none; border: none; box-shadow: none; color: alpha(white, 0.65);
+                                border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 12px; }}
+    .gt stackswitcher button:checked {{ color: white; border-bottom-color: {AMARELO}; }}
+    .gt button.gt-primario {{ background-image: none; background-color: {AMARELO}; color: #0c1a42;
+                              font-weight: 800; border: none; border-radius: 10px; padding: 8px 18px; }}
+    .gt button.gt-secundario {{ background-image: none; background-color: alpha(white, 0.08); color: white;
+                                border: 1px solid alpha(white, 0.12); border-radius: 10px; padding: 7px 14px; }}
+    .gt switch {{ background-image: none; background-color: alpha(white, 0.15); border: none; }}
+    .gt switch:checked {{ background-color: {COBALTO}; }}
+    .gt switch slider {{ background-image: none; background-color: white; border: none; }}
+    .gt combobox button {{ background-image: none; background-color: alpha(white, 0.06); color: #e8ecf6;
+                           border: 1px solid alpha(white, 0.14); border-radius: 8px; box-shadow: none; }}
+    .gt scale trough {{ background-image: none; background-color: alpha(white, 0.12); border: none; min-height: 6px;
+                        border-radius: 4px; }}
+    .gt scale highlight {{ background-image: none; background-color: {AMARELO}; border: none; border-radius: 4px; }}
+    .gt scale slider {{ background-image: none; background-color: white; border: none; }}
+    .gt scale value {{ color: alpha(#e8ecf6, 0.7); }}
+    """
+
+    def rotulo(texto, classe="", wrap=True, markup=False, xalign=0.0):
+        l = Gtk.Label(xalign=xalign)
+        (l.set_markup if markup else l.set_text)(texto)
+        l.set_line_wrap(wrap)
+        for c in classe.split():
+            l.get_style_context().add_class(c)
+        return l
+
+    def card():
+        c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        c.get_style_context().add_class("gt-card")
+        return c
+
+    def botao(texto, classe, f):
+        b = Gtk.Button(label=texto)
+        b.get_style_context().add_class(classe)
+        b.connect("clicked", lambda *_: f())
+        return b
+
+    def rolavel(filho):
+        s = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=28)
+        caixa.pack_start(filho, False, False, 0)
+        s.add(caixa)
+        return s
+
+    class Janela(Gtk.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="Gurim Teclado")
+            self.set_default_size(860, 640)
+            self.set_icon_name("gurim-teclado")
+            self.get_style_context().add_class("gt")
+            prov = Gtk.CssProvider()
+            prov.load_from_data(css.encode())
+            Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
+                                                     Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            tela = self.get_screen()
+            # Gurim: apps nossos ficam opacos em azul-marinho (sem compositor por trás: nada de janela
+            # nítida atrás, faixa branca na barra ou rastro). GURIM_APPS_TRANSLUCIDOS=1 volta o vidro.
+            if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and tela.get_rgba_visual() is not None and tela.is_composited():
+                self.set_visual(tela.get_rgba_visual())
+                self.set_app_paintable(True)
+            else:
+                self.get_style_context().add_class("opaco")
+            self.pref = ler_json(PREF, PADRAO)
+            barra = Gtk.HeaderBar(show_close_button=True)
+            AP.botao(barra, self)
+            AP.preparar(self, barra, "gt")
+            pags = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+            barra.set_custom_title(Gtk.StackSwitcher(stack=pags))
+            pags.add_titled(rolavel(self.pagina_luz()), "luz", "Iluminação")
+            pags.add_titled(rolavel(self.pagina_jogo()), "jogo", "Modo gamer")
+            pags.add_titled(rolavel(self.pagina_atalhos()), "atalhos", "Atalhos")
+            import gurim_teclado_virtual   # antes: Onboard e Preferências do Onboard no menu
+            pags.add_titled(rolavel(gurim_teclado_virtual.PainelOnboard(rotulo, botao, card)), "virtual",
+                            "Teclado virtual")
+            sobre = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=24,
+                            valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+            icone = Gtk.Image.new_from_icon_name("gurim-teclado", Gtk.IconSize.DIALOG)
+            icone.set_pixel_size(82)
+            sobre.add(icone)
+            sobre.add(rotulo("Gurim Teclado", "gt-titulo", xalign=0.5))
+            sobre.add(rotulo(f"Versão {VERSAO}", "gt-sub", xalign=0.5))
+            resumo = rotulo("Ajuste a iluminação, os atalhos e o teclado virtual.", xalign=0.5)
+            resumo.set_justify(Gtk.Justification.CENTER)
+            resumo.set_max_width_chars(44)
+            sobre.add(resumo)
+            sobre.add(rotulo("Gurim OS  ·  GNU GPL v3", "gt-sub", xalign=0.5))
+            pags.add_titled(sobre, "sobre", "Sobre")
+            AP.adicionar(self, pags)
+            self.show_all()
+            GLib.timeout_add_seconds(3, self.atualizar)
+            self.atualizar()
+
+        # ---------------- iluminação
+        def pagina_luz(self):
+            caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            caixa.pack_start(rotulo("ILUMINAÇÃO", "gt-rotulo"), False, False, 0)
+            caixa.pack_start(rotulo("Luz do teclado", "gt-titulo"), False, False, 0)
+            caixa.pack_start(rotulo("Muitos teclados gamer acendem a iluminação pelo LED do Scroll Lock, e o "
+                                    "sistema apaga essa luz ao iniciar ou trocar de layout. O Gurim mantém a "
+                                    "luz acesa por um serviço do sistema — sem programa aberto e sem senha.",
+                                    "gt-sub"), False, False, 0)
+            self.cartoes = {}
+            for modo, titulo, desc in (
+                    ("sempre", "Sempre acesa", "A luz fica ligada o tempo todo; a tecla Scroll Lock não apaga mais."),
+                    ("seguir", "Normal", "Comportamento padrão: o LED acompanha a tecla Scroll Lock."),
+                    ("desligado", "Sempre apagada", "Para quem prefere o teclado sem luz.")):
+                c = card()
+                c.pack_start(rotulo(f"<b>{titulo}</b>", markup=True), False, False, 0)
+                c.pack_start(rotulo(desc, "gt-sub"), False, False, 0)
+                ev = Gtk.EventBox()
+                ev.add(c)
+                ev.connect("button-press-event", lambda *_a, m=modo: self.mudar_luz(m))
+                self.cartoes[modo] = c
+                caixa.pack_start(ev, False, False, 0)
+            linha = Gtk.Box(spacing=12)
+            linha.pack_start(rotulo("Incluir a luz de teclado de notebook (kbd_backlight)"), True, True, 0)
+            self.sw_nb = Gtk.Switch(active=bool(ler_json(SISTEMA, {}).get("notebook")), valign=Gtk.Align.CENTER)
+            self.sw_nb.connect("notify::active", lambda *_: self.mudar_luz(ler_json(SISTEMA, {"led": "seguir"})["led"]))
+            linha.pack_end(self.sw_nb, False, False, 0)
+            caixa.pack_start(linha, False, False, 0)
+            self.info_leds = rotulo("", "gt-sub")
+            caixa.pack_start(self.info_leds, False, False, 0)
+            return caixa
+
+        def mudar_luz(self, modo):
+            nb = "notebook-sim" if self.sw_nb.get_active() else "notebook-nao"
+            subprocess.Popen(["pkexec", APLICAR, modo, nb], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            GLib.timeout_add(900, self.atualizar)
+
+        # ---------------- modo gamer
+        def pagina_jogo(self):
+            caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            caixa.pack_start(rotulo("MODO GAMER", "gt-rotulo"), False, False, 0)
+            caixa.pack_start(rotulo("Teclado durante o jogo", "gt-titulo"), False, False, 0)
+            c = card()
+            linha = Gtk.Box(spacing=12)
+            textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            textos.pack_start(rotulo("<b>Travar a tecla Windows enquanto um jogo estiver aberto</b>", markup=True),
+                              False, False, 0)
+            textos.pack_start(rotulo("O Gurim reconhece o jogo sozinho (Steam/Proton, Lutris, Heroic) e destrava "
+                                     "quando ele fecha. Atalhos com Windows (Meta+…) continuam funcionando.",
+                                     "gt-sub"), False, False, 0)
+            linha.pack_start(textos, True, True, 0)
+            sw = Gtk.Switch(active=bool(self.pref.get("travar_windows_jogo")), valign=Gtk.Align.CENTER)
+
+            def mudou(s, _p):
+                self.pref["travar_windows_jogo"] = s.get_active()
+                gravar_pref(self.pref)
+            sw.connect("notify::active", mudou)
+            linha.pack_end(sw, False, False, 0)
+            c.pack_start(linha, False, False, 0)
+            caixa.pack_start(c, False, False, 0)
+            self.estado_trava = rotulo("", "gt-sub")
+            caixa.pack_start(self.estado_trava, False, False, 0)
+            acoes = Gtk.Box(spacing=8)
+            self.btn_trava = botao("Travar agora", "gt-secundario", lambda: (acao("trava"), self.atualizar()))
+            acoes.pack_start(self.btn_trava, False, False, 0)
+            if shutil.which("gurim-jogos"):
+                acoes.pack_end(botao("Abrir o Gurim Jogos", "gt-secundario", lambda: acao("jogos")), False, False, 0)
+            caixa.pack_start(acoes, False, False, 0)
+            dica = card()
+            dica.pack_start(rotulo("<b>Dica para a live</b>", markup=True), False, False, 0)
+            dica.pack_start(rotulo("Meta+Alt+M silencia o microfone de qualquer lugar, até com o jogo em tela "
+                                   "cheia. No jogo, o MangoHud (FPS na tela) liga e desliga com Shift direito + F12.",
+                                   "gt-sub"), False, False, 0)
+            caixa.pack_start(dica, False, False, 0)
+            return caixa
+
+        # ---------------- atalhos
+        def pagina_atalhos(self):
+            caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            caixa.pack_start(rotulo("ATALHOS", "gt-rotulo"), False, False, 0)
+            caixa.pack_start(rotulo("Atalhos gamer", "gt-titulo"), False, False, 0)
+            caixa.pack_start(rotulo("Funcionam em qualquer lugar, inclusive com o jogo em tela cheia. Troque as "
+                                    "teclas em Configurações › Atalhos › Gurim Teclado.", "gt-sub"), False, False, 0)
+            c = card()
+            grade = Gtk.Grid(column_spacing=18, row_spacing=12)
+            for i, (_a, tecla, nome, desc) in enumerate(ATALHOS):
+                t = rotulo(tecla, "gt-tecla", wrap=False)
+                t.set_valign(Gtk.Align.CENTER)
+                grade.attach(t, 0, i, 1, 1)
+                txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+                txt.pack_start(rotulo(f"<b>{nome}</b>", markup=True), False, False, 0)
+                txt.pack_start(rotulo(desc, "gt-sub"), False, False, 0)
+                grade.attach(txt, 1, i, 1, 1)
+            c.pack_start(grade, False, False, 0)
+            caixa.pack_start(c, False, False, 0)
+            caixa.pack_start(botao("Mudar as teclas…", "gt-secundario",
+                                   lambda: subprocess.Popen(["systemsettings", "kcm_keys"], start_new_session=True)),
+                             False, False, 0)
+            return caixa
+
+        def atualizar(self):
+            sistema = ler_json(SISTEMA, {"led": "seguir"})
+            for modo, c in self.cartoes.items():
+                (c.get_style_context().add_class if modo == sistema.get("led") else
+                 c.get_style_context().remove_class)("marcado")
+            est = ler_json(ESTADO_LED, {})
+            todos = est.get("todos")
+            if todos is None:
+                self.info_leds.set_text("Serviço da luz do teclado parado.")
+            elif not todos:
+                self.info_leds.set_text("Nenhum LED de teclado encontrado (teclado sem LED controlável).")
+            else:
+                self.info_leds.set_text("LEDs encontrados: " + ", ".join(todos))
+            if windows_travada():
+                self.estado_trava.set_text("Tecla Windows travada agora" +
+                                           (" (jogo aberto)." if motivo_trava() == "jogo" else "."))
+                self.btn_trava.set_label("Destravar agora")
+            else:
+                self.estado_trava.set_text("Tecla Windows liberada.")
+                self.btn_trava.set_label("Travar agora")
+            return True
+
+    class App(Gtk.Application):
+        def __init__(self):
+            super().__init__(application_id="io.github.gurim.Teclado")
+
+        def do_activate(self):
+            (self.get_active_window() or Janela(self)).present()
+
+    return App().run([sys.argv[0]])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--sessao":
+        sessao()
+    elif len(sys.argv) > 2 and sys.argv[1] == "acao":
+        sys.exit(acao(sys.argv[2]))
+    else:
+        sys.exit(janela())

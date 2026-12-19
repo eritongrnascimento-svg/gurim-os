@@ -1,0 +1,8 @@
+#!/bin/sh
+# Chamado pelo APT depois de cada dpkg (/etc/apt/apt.conf.d/99gurim-recovery): atualiza a cópia do boot na
+# partição de recuperação, só se ela existir e se algo mudou. Nunca trava o apt.
+[ -x /usr/libexec/gurim-recovery-auxiliar ] || exit 0
+if ! timeout 900 /usr/libexec/gurim-recovery-auxiliar atualizar --se-mudou >>/var/log/gurim-recovery.log 2>&1; then
+    echo "Gurim Recovery: não deu para atualizar a cópia do boot (veja /var/log/gurim-recovery.log)"
+fi
+exit 0

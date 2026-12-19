@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Smart
+GenericName=Celular e dispositivos
+GenericName[en]=Phone and devices
+Comment=Conecte o celular e configure telas, áudio, impressoras, scanners e drivers
+Comment[en]=Connect your phone and configure displays, audio, printers, scanners and drivers
+Icon=gurim-smart
+Exec=gurim-smart
+TryExec=gurim-smart
+Terminal=false
+StartupWMClass=gurim-smart
+Categories=Utility;
+Keywords=monitor;áudio;impressora;scanner;drivers;celular;telefone;android;smartphone;arquivos;enviar;compartilhar;parear;kde connect;phone;share;transfer;
+StartupNotify=true

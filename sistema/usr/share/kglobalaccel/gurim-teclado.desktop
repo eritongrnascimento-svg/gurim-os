@@ -1,0 +1,33 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Teclado
+Comment=Atalhos gamer do Gurim
+Exec=gurim-teclado
+Icon=gurim-teclado
+NoDisplay=true
+Actions=microfone;desempenho;luz;trava;jogos;
+
+[Desktop Action microfone]
+Name=Microfone liga/desliga
+Exec=gurim-teclado acao microfone
+X-KDE-Shortcuts=Meta+Alt+M
+
+[Desktop Action desempenho]
+Name=Alternar perfil de desempenho
+Exec=gurim-teclado acao desempenho
+X-KDE-Shortcuts=Meta+Alt+D
+
+[Desktop Action luz]
+Name=Luz do teclado sempre acesa/normal
+Exec=gurim-teclado acao luz
+X-KDE-Shortcuts=Meta+Alt+B
+
+[Desktop Action trava]
+Name=Travar/destravar a tecla Windows
+Exec=gurim-teclado acao trava
+X-KDE-Shortcuts=Meta+Alt+W
+
+[Desktop Action jogos]
+Name=Abrir o Gurim Jogos
+Exec=gurim-teclado acao jogos
+X-KDE-Shortcuts=Meta+Alt+J

@@ -1,0 +1,4 @@
+# Apps GTK: sons do Gurim
+[org/gnome/desktop/sound]
+theme-name='gurim'
+event-sounds=true

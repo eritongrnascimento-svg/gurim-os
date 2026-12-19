@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "Plasma/LayoutTemplate",
+    "KPlugin": {
+        "Authors": [{ "Name": "Gurim OS" }],
+        "Description": "Layouts do Gurim OS: Gurim Mac, Gurim Mac com Plank e Gurim 11",
+        "Id": "org.gurim.desktop",
+        "License": "GPL-3.0-or-later",
+        "Name": "Gurim OS"
+    },
+    "X-Plasma-Shell": "plasmashell"
+}

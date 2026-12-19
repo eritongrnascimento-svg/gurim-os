@@ -1,0 +1,225 @@
+# Pacotes do Ubuntu/Mint instalados no Gurim OS (sem "recommends").
+# Um nome por linha. Comentários com #.
+
+# --- KDE Plasma 6.6 (resolute-updates): sessão Wayland (padrão) e X11
+plasma-desktop
+plasma-workspace
+plasma-session-wayland
+plasma-session-x11
+kwin-wayland
+kwin-x11
+kwin-addons
+# motor das decorações Aurorae (temas Gurim e os baixados em "Obter novos");
+# no Plasma 6.6 virou pacote separado — sem ele os botões das janelas somem
+kwin-style-aurorae
+xwayland
+sddm
+sddm-theme-breeze
+kde-config-sddm
+systemsettings
+kinfocenter
+kscreen
+powerdevil
+plasma-nm
+plasma-pa
+bluedevil
+plasma-widgets-addons
+# plasma-systemmonitor saiu: o Gurim Monitor é o monitor do sistema (Meta+Esc)
+ksystemstats
+qml6-module-org-kde-ksysguard
+milou
+polkit-kde-agent-1
+libpam-kwallet5
+kde-config-screenlocker
+kde-config-gtk-style
+kde-config-flatpak
+xdg-desktop-portal-kde
+plasma-integration
+plasma-browser-integration
+breeze
+breeze-gtk-theme
+breeze-cursor-theme
+kdialog
+qdbus-qt6
+knighttime
+plasma-disks
+plasma-firewall
+kwalletmanager
+# partitionmanager saiu na 0.5.4: o Gurim Discos faz o papel (está em pacotes-remover.txt)
+# os menus globais (barra do topo) também nos apps GTK
+appmenu-gtk3-module
+
+# --- arquivos, terminal e visualizadores
+dolphin
+kio-extras
+ffmpegthumbs
+kdegraphics-thumbnailers
+konsole
+okular
+gwenview
+# kate saiu na 0.5.4: o Gurim Bloco de Notas faz o papel (está em pacotes-remover.txt)
+breeze-icon-theme
+# sem este os apps Qt/KDE não desenham ícones SVG (o Dolphin ficava sem ícones)
+qt6-svg-plugins
+# estilo dos apps Qt: o Kvantum nativo saiu (beta). Os apps nativos usam o Breeze; os Flatpak, o Kvantum
+# em Flatpak (hook 60). Só os temas do Kvantum ficam, de base para os temas Gurim gerados no hook 55.
+qt-style-kvantum-themes
+fastfetch
+
+# --- Dolphin completo: menu de contexto com compartilhar, abrir como administrador,
+# compactar/extrair, compartilhar pasta na rede (o Samba é oferecido na primeira vez),
+# plugins (git, montar ISO), enviar para o celular
+dolphin-plugins
+kio-admin
+kio-fuse
+kdenetwork-filesharing
+qml6-module-org-kde-purpose
+# compactar/extrair: Gurim Archive (pacotes-prontos) no lugar do Ark; lz4 para .lz4/.tar.lz4
+lz4
+# aba Boot do Gurim Segurança (entradas de boot da placa-mãe)
+efibootmgr
+kde-cli-tools
+# Gurim Smart: área de transferência pelo celular (wl-copy / wl-paste)
+wl-clipboard
+# Sem o VLC, este backend silencioso mantém aplicações Phonon instaláveis; o Gurim Player usa GStreamer.
+phonon4qt6-backend-null
+imagemagick
+
+# --- OCR (extrair texto) da captura de tela. A captura é o Gurim Captura (apps do colaborador); o
+#     Spectacle saiu (config/pacotes-remover.txt) e a tecla Print passa para a Captura.
+tesseract-ocr
+tesseract-ocr-por
+tesseract-ocr-eng
+libkf6purpose-bin
+libkf6config-bin
+
+# --- codecs de vídeo, áudio e imagem (o mesmo do mint-meta-codecs, sem o libdvd-pkg,
+# que compila durante a instalação e faz perguntas)
+ffmpeg
+libavcodec-extra
+gstreamer1.0-libav
+gstreamer1.0-plugins-bad
+gstreamer1.0-plugins-ugly
+gstreamer1.0-vaapi
+libdvdnav4
+unrar
+7zip-rar
+cabextract
+qt6-image-formats-plugins
+libavif-gdk-pixbuf
+
+# --- vídeo no Gurim Player (Fase 2): saída pela placa (gtkglsink) e, sem GL, gtksink.
+# Haruna/VLC/mpv saíram da ISO; as boas-vindas oferecem instalar (Flatpak).
+gstreamer1.0-gtk3
+gstreamer1.0-gl
+
+# --- codecs extras: áudio/vídeo (AAC de alta qualidade, AV1, H.264/H.265, Qt6 e PipeWire)
+gstreamer1.0-plugins-good
+gstreamer1.0-fdkaac
+gstreamer1.0-pipewire
+gstreamer1.0-qt6
+dav1d
+x264
+x265
+lame
+flac
+opus-tools
+vorbis-tools
+
+# --- formatos de imagem: HEIC/HEIF, AVIF, JPEG XL, WebP, RAW, EXR, PSD, Krita… em todos os apps
+kimageformat6-plugins
+libheif-plugins-all
+heif-gdk-pixbuf
+heif-thumbnailer
+webp-pixbuf-loader
+libjxl-gdk-pixbuf
+libjxl-tools
+librsvg2-common
+libavif-bin
+webp
+ffmpegthumbnailer
+libimage-exiftool-perl
+
+# --- Plank (layout "Gurim Mac com Plank", só na sessão X11) e fontes do visual
+plank
+fonts-inter
+fonts-jetbrains-mono
+
+# --- máquinas virtuais: vídeo acelerado, redimensionar a tela, área de transferência
+# (os serviços só iniciam dentro da VM correspondente)
+virtualbox-guest-utils
+virtualbox-guest-x11
+open-vm-tools-desktop
+spice-vdagent
+qemu-guest-agent
+xserver-xorg-video-qxl
+xserver-xorg-video-vmware
+
+# --- dependências dos apps do Gurim (pacotes-prontos/)
+power-profiles-daemon
+flatpak
+gir1.2-flatpak-1.0
+# avisos do Gurim Update (notify-send)
+libnotify-bin
+gir1.2-appstream-1.0
+gir1.2-packagekitglib-1.0
+packagekit
+python3-gi-cairo
+curl
+
+# --- jogos e desempenho (gurim-nucleos, gurim-gpu, Gurim Jogos)
+systemd-zram-generator
+gamemode
+mangohud
+ntfs-3g
+pciutils
+mesa-utils
+vulkan-tools
+
+# --- segurança e monitoramento (Gurim Segurança)
+smartmontools
+nvme-cli
+ufw
+gufw
+mokutil
+
+# --- atualizar o sistema sem formatar (gurim-atualizar-sistema)
+rsync
+btrfs-progs
+squashfs-tools
+
+# --- Gurim Player (tags e capas, equalizador e espectro do GStreamer)
+python3-mutagen
+gstreamer1.0-plugins-good
+gir1.2-gstreamer-1.0
+python3-apt
+# --- Pacotes .deb/.rpm na Gurim Store (instalar e converter; antes vinham com o GurimDeb)
+alien
+fakeroot
+rpm
+# --- Gurim Calculadora (moedas e conversões pelo qalc)
+qalc
+# --- Gurim PDF (ver e editar PDF)
+gir1.2-poppler-0.18
+python3-pikepdf
+# --- Gurim Monitor e otimizador de memória
+python3-psutil
+pulseaudio-utils
+lm-sensors
+# Gurim Smart — impressão, digitalização e preferências do Plasma
+python3-cairo
+cups
+cups-client
+sane-utils
+system-config-printer
+skanpage
+polkitd
+pkexec
+ipp-usb
+sane-airscan
+python3-cups
+# Gurim Update: o aviso de novidades fica por cima das janelas na Wayland
+gir1.2-gtklayershell-0.1
+
+# Gurim Câmera: o módulo da câmera virtual (v4l2loopback) do kernel da ISO já vem na base. O meta
+# linux-modules-v4l2loopback-generic NÃO entra: ele puxa um kernel novo e fura a trava do kernel (hook 20).

@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## Release BR 0.5.5 — 19 de dezembro de 2026
+
+- Build corrigida baseada na 0.5.4 e com Gurim Update 1.5.5. O manifesto da ISO confirma `gurim-update 1.5.5`, `gurim-effects 0.2.1-1` e `gurim-recovery 0.3.3`.
+- ISO `gurim-os-0.5.5-amd64.iso`, 4.785.416.192 bytes; SHA-256 `c37eb74281f0bb48d70bf8e69048c2719a604198c335f5fd3a17490d2eb02c60`.
+- A assinatura do manifesto SHA-256 e a assinatura da ISO foram verificadas com a chave de versões do Gurim OS, fingerprint `BEDC89D70A28B88968CE73AA39DDA0BDBBB64621`.
+- Download e arquivos de verificação: <https://dl.gurimos.cloud/gurim/versoes/0.5.5/>. A ISO fica no OTA da Borkcloud; o site da Hostinger publica os links e a chave pública.
+
 ## Release BR 0.5.4 — 18 de dezembro de 2026
 
 - Primeira versão classificada como estável.

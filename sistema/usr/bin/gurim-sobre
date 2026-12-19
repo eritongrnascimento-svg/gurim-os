@@ -1,0 +1,174 @@
+#!/usr/bin/python3
+# Sobre o Gurim OS — mostra a identidade e o hardware principal do sistema.
+import os
+import platform
+import re
+import subprocess
+
+import gi
+# Fixa GTK 3 em todas as bibliotecas: sem isso o PyGObject do Ubuntu 26.04
+# carrega o Gdk 4 por padrão e o import do Gtk 3 falha.
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("Pango", "1.0")
+from gi.repository import Gdk, GdkPixbuf, Gtk, Pango  # noqa: E402
+
+LOGO = "/usr/share/icons/hicolor/256x256/apps/gurim-logo.png"
+
+
+def ler_os_release():
+    dados = {}
+    for caminho in ("/etc/os-release", "/usr/lib/os-release"):
+        try:
+            with open(caminho, encoding="utf-8") as f:
+                for linha in f:
+                    if "=" in linha:
+                        k, v = linha.rstrip("\n").split("=", 1)
+                        dados[k] = v.strip('"')
+            break
+        except OSError:
+            continue
+    return dados
+
+
+def comando(*args):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def processador():
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as f:
+            for linha in f:
+                if linha.startswith("model name"):
+                    nome = re.sub(r"\s+", " ", linha.split(":", 1)[1]).strip()
+                    return f"{nome} ({os.cpu_count()} threads)"
+    except OSError:
+        pass
+    return platform.processor() or "Desconhecido"
+
+
+def memoria():
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            kb = int(f.readline().split()[1])
+        return f"{kb / 1024 / 1024:.1f} GiB"
+    except (OSError, ValueError, IndexError):
+        return "Desconhecida"
+
+
+def placas_de_video():
+    """Lista (nome, driver em uso) de cada placa de vídeo, via lspci -k."""
+    placas, atual = [], None
+    for linha in comando("lspci", "-k").splitlines():
+        if re.search(r"VGA compatible controller|3D controller|Display controller", linha):
+            atual = [linha.split(": ", 1)[-1], "nenhum"]
+            placas.append(atual)
+        elif atual and "Kernel driver in use:" in linha:
+            atual[1] = linha.split(":", 1)[1].strip()
+        elif linha and not linha.startswith(("\t", " ")):
+            atual = None
+    return placas or [["Desconhecida", "-"]]
+
+
+def versao_driver_nvidia():
+    try:
+        with open("/proc/driver/nvidia/version", encoding="utf-8") as f:
+            m = re.search(r"Kernel Module(?: for x86_64)?\s+([\d.]+)", f.read())
+            return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
+def disco_raiz():
+    st = os.statvfs("/")
+    total = st.f_blocks * st.f_frsize / 1024 ** 3
+    livre = st.f_bavail * st.f_frsize / 1024 ** 3
+    return f"{livre:.0f} GiB livres de {total:.0f} GiB"
+
+
+def desktop():
+    versao = comando("plasmashell", "--version").replace("plasmashell", "").strip()
+    sessao = {"wayland": "Wayland", "x11": "X11"}.get(os.environ.get("XDG_SESSION_TYPE", ""), "")
+    return f"KDE Plasma {versao} · {sessao}".strip(" ·")
+
+
+class Sobre(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Sobre o Gurim OS")
+        self.set_default_size(560, -1)
+        self.set_resizable(False)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("gurim-logo")
+
+        osr = ler_os_release()
+        nome = osr.get("NAME", "Gurim OS")
+        versao = osr.get("VERSION", "")
+        self.linhas = [("Sistema", f"{nome} {versao}".strip()),
+                       ("Kernel", platform.release()),
+                       ("Ambiente", desktop()),
+                       ("Processador", processador()),
+                       ("Memória", memoria())]
+        nv = versao_driver_nvidia()
+        for i, (placa, driver) in enumerate(placas_de_video()):
+            rotulo = "Placa de vídeo" if i == 0 else f"Placa de vídeo {i + 1}"
+            if driver == "nvidia" and nv:
+                driver = f"NVIDIA {nv}"
+            self.linhas.append((rotulo, f"{placa}\nDriver: {driver}"))
+        self.linhas.append(("Disco do sistema", disco_raiz()))
+
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        caixa.set_border_width(28)
+        self.add(caixa)
+
+        if os.path.exists(LOGO):
+            img = Gtk.Image()
+            img.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(LOGO, 112, 112, True))
+            caixa.pack_start(img, False, False, 0)
+
+        titulo = Gtk.Label()
+        titulo.set_markup(f"<span size='xx-large' weight='bold'>{nome}</span>")
+        caixa.pack_start(titulo, False, False, 0)
+        if versao:
+            sub = Gtk.Label(label=versao)
+            sub.get_style_context().add_class("dim-label")
+            caixa.pack_start(sub, False, False, 0)
+
+        grade = Gtk.Grid(column_spacing=18, row_spacing=10, margin_top=10)
+        for i, (k, v) in enumerate(self.linhas):
+            chave = Gtk.Label(label=k, xalign=1, yalign=0)
+            chave.get_style_context().add_class("dim-label")
+            valor = Gtk.Label(label=v, xalign=0, selectable=True)
+            valor.set_line_wrap(True)
+            valor.set_ellipsize(Pango.EllipsizeMode.NONE)
+            valor.set_max_width_chars(46)
+            grade.attach(chave, 0, i, 1, 1)
+            grade.attach(valor, 1, i, 1, 1)
+        caixa.pack_start(grade, False, False, 0)
+
+        botoes = Gtk.Box(spacing=8, halign=Gtk.Align.END, margin_top=12)
+        copiar = Gtk.Button(label="Copiar informações")
+        copiar.connect("clicked", self.copiar)
+        site = Gtk.Button(label="Site do projeto")
+        site.connect("clicked", lambda *_: Gtk.show_uri_on_window(
+            self, osr.get("HOME_URL", "https://github.com/eritongrnascimento-svg"), Gdk.CURRENT_TIME))
+        fechar = Gtk.Button(label="Fechar")
+        fechar.connect("clicked", lambda *_: self.destroy())
+        for b in (copiar, site, fechar):
+            botoes.pack_start(b, False, False, 0)
+        caixa.pack_start(botoes, False, False, 0)
+
+    def copiar(self, botao):
+        texto = "\n".join(f"{k}: {v.replace(chr(10), ' · ')}" for k, v in self.linhas)
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(texto, -1)
+        botao.set_label("Copiado")
+
+
+if __name__ == "__main__":
+    janela = Sobre()
+    janela.connect("destroy", Gtk.main_quit)
+    janela.show_all()
+    Gtk.main()

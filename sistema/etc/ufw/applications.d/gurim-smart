@@ -1,0 +1,4 @@
+[Gurim Smart]
+title=Gurim Smart
+description=Troca de arquivos com o app Gurim Smart do celular (descoberta UDP 47821, HTTPS 47820)
+ports=47820/tcp|47821/udp

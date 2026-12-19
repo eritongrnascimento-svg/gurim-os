@@ -1,0 +1,13 @@
+[Unit]
+Description=Gurim OS — modo de energia salvo da placa NVIDIA (equilibrado/desempenho/economia)
+After=nvidia-persistenced.service systemd-modules-load.service
+# só quando o usuário escolheu um modo no Gurim Jogos (ou com gurim-gpu energia <modo>)
+ConditionPathExists=/etc/gurim/gpu-energia
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/gurim-gpu energia salvo
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Gurim Ícones: refaz o tema quando um app é instalado ou removido
+
+[Path]
+PathChanged=/usr/share/applications
+PathChanged=/usr/local/share/applications
+PathChanged=/var/lib/flatpak/exports/share/applications
+Unit=gurim-icones.service
+
+[Install]
+WantedBy=paths.target

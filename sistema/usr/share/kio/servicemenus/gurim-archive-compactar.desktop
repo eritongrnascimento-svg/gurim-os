@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Service
+MimeType=all/all;
+Actions=compactar;zip;7z;
+X-KDE-Submenu=Compactar
+X-KDE-Submenu[en]=Compress
+Icon=gurim-archive
+
+[Desktop Action compactar]
+Name=Compactar…
+Name[en]=Compress…
+Icon=archive-insert
+Exec=gurim-archive --compactar %F
+
+[Desktop Action zip]
+Name=Compactar como .zip
+Name[en]=Compress as .zip
+Icon=application-zip
+Exec=gurim-archive --compactar-como zip %F
+
+[Desktop Action 7z]
+Name=Compactar como .7z
+Name[en]=Compress as .7z
+Icon=application-x-7z-compressed
+Exec=gurim-archive --compactar-como 7z %F

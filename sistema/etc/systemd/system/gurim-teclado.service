@@ -1,0 +1,19 @@
+[Unit]
+Description=Gurim Teclado: luz do teclado sempre acesa (teclados gamer)
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/gurim/gurim-teclado-led
+Restart=on-failure
+RestartSec=3
+Nice=10
+RuntimeDirectory=gurim-teclado
+RuntimeDirectoryPreserve=no
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/sys/class/leds /sys/devices
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

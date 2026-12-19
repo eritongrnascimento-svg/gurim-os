@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Jogos
+Comment=Modo jogo, núcleos da CPU, jogos em NTFS e placa de vídeo
+Exec=gurim-jogos
+Icon=gurim-jogos
+Categories=Game;Settings;System;
+Keywords=jogo;game;fps;proton;steam;ntfs;nvidia;amd;desempenho;cpu;
+StartupWMClass=gurim-jogos

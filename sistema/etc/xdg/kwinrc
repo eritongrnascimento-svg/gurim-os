@@ -1,0 +1,69 @@
+[org.kde.kdecoration2]
+library=org.kde.kwin.aurorae
+theme=__aurorae__svg__Gurim-Escuro
+BorderSize=None
+BorderSizeAuto=false
+ButtonsOnLeft=XIA
+ButtonsOnRight=
+
+[Plugins]
+# Vidro: Better Blur DX no lugar do desfoque nativo (a guarda
+# /usr/lib/gurim/betterblur-guarda religa o nativo se o KWin mudar de versão)
+blurEnabled=false
+better_blur_dxEnabled=true
+contrastEnabled=true
+# Animações do Gurim (as mesmas do sistema de referência): janelas gelatinosas,
+# abrir/minimizar com "squash" cinético, maximizar animado e o quique ao abrir
+# Janelas gelatinosas ligadas: o Better Blur DX 2.6.0+gurim2 tira o vidro enquanto a janela balança e o
+# KWin do Gurim (gurim3) refaz o desfoque certo, sem rastro nem piscada na captura.
+wobblywindowsEnabled=true
+bouncingWindowsEnabled=true
+kinetic_squashEnabled=true
+kinetic_maximizeEnabled=true
+squashEnabled=false
+scaleEnabled=false
+# janelas novas no monitor do mouse (script do Gurim; o KWin 6 não tem mais a opção ActiveMouseScreen)
+gurim-monitor-do-mouseEnabled=true
+
+[Effect-better-blur-dx]
+# Ajuste do usuário (07/12), revisto em 10/12: desfoque médio (as janelas estavam transparentes demais), sem refração, brilho neutro e sem desfoque nas
+# decorações (o desfoque nas bordas/sombras deixava uma sombra transparente atrás da janela).
+# Em tela cheia (jogos) o KWin desliga a composição: custo zero.
+BlurStrength=3
+NoiseStrength=0
+Saturation=170
+Brightness=100
+Contrast=106
+CornerRadius=12
+RefractionStrength=0
+RefractionMode=0
+RefractionEdgeSize=18
+RefractionNormalPow=2
+RefractionCornerRadius=12
+RefractionRGBFringing=1
+BlurCacheRateLimit=33
+# Sem cache: com ele o desfoque só se atualiza a ~30 FPS e, com uma janela de vidro sobre
+# outra, a borda mostrava o fundo antigo (artefatos ao sobrepor). Refração espelhada (1) em
+# vez de "clamp" (0), que esticava o último pixel e fazia listras nas bordas.
+BlurCacheIgnore=true
+RefractionTextureRepeatMode=1
+BlurMatching=true
+BlurNonMatching=false
+BlurDecorations=false
+# Menus e dicas sem desfoque forçado: no GTK3 a janela da dica/menu tem margem transparente de sombra e o
+# desfoque cobria tudo (um quadrado em volta da dica). Os menus do Qt pedem o próprio desfoque, do tamanho certo.
+BlurMenus=false
+BlurDocks=true
+WindowClasses=org.kde.dolphin\ndolphin\norg.kde.konsole\nkonsole\nsystemsettings\nkinfocenter\norg.kde.kate\nkate\norg.kde.ark\nark\norg.kde.spectacle\nspectacle\norg.kde.plasma-systemmonitor\nplasma-systemmonitor\norg.kde.gwenview\ngwenview\norg.kde.okular\nokular\norg.kde.kwalletmanager\npartitionmanager\nkmenuedit\ngpu-pro\nlinux-gpu-control\nprogamer\nio.github.gurim.Welcome\ngurim-welcome\nio.github.gurim.PDF\ngurim-pdf\nio.github.gurim.Calculadora\ngurim-calculadora\ngurim-teclado\ngurim-jogos\nio.github.gurim.Seguranca\ngurim-seguranca
+
+[Windows]
+BorderlessMaximizedWindows=false
+
+[Desktops]
+Number=1
+Rows=1
+
+# Gurim OS: o canto de cima à esquerda não abre a Visão geral (o menu do Gurim fica ali no modo Painel).
+# 9 = nenhuma ação (ElectricNone); a Visão geral continua no atalho Meta+W.
+[Effect-overview]
+BorderActivate=9

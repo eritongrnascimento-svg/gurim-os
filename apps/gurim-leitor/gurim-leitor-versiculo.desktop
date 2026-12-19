@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Versículo do dia
+Comment=Mostra o versículo do dia na área de trabalho (se ligado no Gurim Leitor)
+Exec=gurim-leitor --versiculo
+Icon=gurim-leitor
+Terminal=false
+NoDisplay=true
+X-KDE-autostart-phase=2
+X-GNOME-Autostart-Delay=6

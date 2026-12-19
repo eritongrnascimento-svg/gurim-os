@@ -1,0 +1,4 @@
+Gurim — Dinâmico
+
+Duas imagens: o Gurim no vidro branco (estilo claro) e no vidro azul (estilo escuro).
+O Plasma troca sozinho quando o estilo muda (opção "com base no estilo do Plasma", a padrão).

@@ -1,0 +1,13 @@
+[Unit]
+Description=Gurim Ícones: ícones no desenho do Gurim para os apps novos
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# espera a instalação terminar (o APT e o Flatpak mexem na pasta várias vezes seguidas)
+ExecStartPre=/bin/sleep 20
+ExecStart=/usr/lib/gurim/gurim-icones-atualizar
+Environment=XDG_DATA_DIRS=/usr/local/share:/usr/share:/var/lib/flatpak/exports/share
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle

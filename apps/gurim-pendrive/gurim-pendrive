@@ -1,0 +1,669 @@
+#!/usr/bin/python3
+"""Gurim Pendrive — grava imagens (ISO, IMG, compactadas) e formata pendrives e cartões. Substitui o
+mintstick (Gravador de imagem USB + Formatador de pendrive). Tudo pelo UDisks2: o app nunca roda como root.
+
+    gurim-pendrive                      abre na aba Gravar
+    gurim-pendrive arquivo.iso          já com a imagem escolhida
+    gurim-pendrive --formatar [/dev/X]  abre na aba Formatar (com o pendrive escolhido)
+"""
+import os
+import sys
+import threading
+
+sys.path.insert(0, "/usr/lib/gurim")
+if os.environ.get("GURIM_PENDRIVE_LIB"):
+    for d in reversed(os.environ["GURIM_PENDRIVE_LIB"].split(":")):
+        sys.path.insert(0, d)
+
+import gi  # noqa: E402
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+import gurim_aparencia as AP  # noqa: E402
+import gurim_motor as M  # noqa: E402
+import gurim_pendrive_nucleo as N  # noqa: E402
+
+APP_ID = "io.github.gurim.Pendrive"
+NOME = "Gurim Pendrive"
+VERSAO = "1.0.0"
+TIPOS = ("*.iso", "*.img", "*.raw", "*.bin", "*.xz", "*.gz", "*.bz2", "*.zst")
+
+CSS = """
+.gp { background-color: @m_opaco; color: @m_texto; }
+.gp headerbar { background-image: none; background-color: @m_opaco; border: none; box-shadow: none; min-height: 40px; padding: 0 6px; }
+.gp headerbar .title { color: @m_texto; font-weight: 700; }
+.gp headerbar .subtitle { color: @m_fraco; font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1px; }
+.gp headerbar button, .gp headerbar label { color: @m_texto; }
+.gp .mono { font-family: "IBM Plex Mono", "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 2px;
+    color: @m_fraco; font-feature-settings: "tnum"; }
+.gp .num { font-family: "JetBrains Mono", monospace; font-feature-settings: "tnum"; }
+.gp .suave { color: @m_suave; }
+.gp .fraco { color: @m_fraco; }
+.gp .titulo { font-weight: 700; color: @m_texto; }
+.gp .grande { font-family: "Inter Display", Inter, sans-serif; font-size: 15pt; font-weight: 800; letter-spacing: -0.2px; }
+.gp .card { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 10px 12px; }
+.gp button.escolha { background-image: none; background-color: @m_card; border: 1px solid @m_linha;
+    border-radius: 4px; box-shadow: none; padding: 9px 12px; color: @m_texto; }
+.gp button.escolha:hover { background-color: @m_card2; border-color: @m_linha2; }
+.gp button.escolha.marcado { background-color: alpha(@m_destaque, 0.10); border-color: alpha(@m_destaque, 0.70);
+    box-shadow: inset 3px 0 @m_destaque; }
+.gp button.escolha:disabled { opacity: 0.55; }
+.gp button.escolha label { color: @m_texto; }
+.gp button.escolha label.suave { color: @m_suave; }
+.gp button.escolha label.fraco { color: @m_fraco; }
+.gp button.escolha label.aviso, .gp label.aviso { color: @m_aviso; }
+.gp label.perigo { color: @m_perigo; }
+.gp label.ok { color: @m_ok; }
+.gp button { border-radius: 4px; }
+.gp button.primario { background-image: none; background-color: @m_destaque; color: @m_sobre_destaque;
+    border: none; font-weight: 700; padding: 8px 22px; box-shadow: none; }
+.gp button.primario label { color: @m_sobre_destaque; }
+.gp button.primario:disabled { background-color: @m_card2; }
+.gp button.primario:disabled label { color: @m_fraco; }
+.gp button.perigo { background-image: none; background-color: @m_perigo; border: none; box-shadow: none; padding: 8px 22px;
+    font-weight: 700; }
+.gp button.perigo label { color: @m_opaco; }
+.gp button.secundario { background-image: none; background-color: @m_card2; border: 1px solid @m_linha2;
+    color: @m_texto; padding: 6px 14px; box-shadow: none; }
+.gp button.secundario label { color: @m_texto; }
+.gp button.plano { background: none; border: 1px solid transparent; box-shadow: none; color: @m_texto; padding: 3px 6px; }
+.gp button.plano:hover { background-color: @m_card2; border-color: @m_linha; }
+.gp button:focus { outline: 2px solid alpha(@m_destaque, 0.8); outline-offset: 1px; }
+.gp entry { background-image: none; background-color: @m_campo; color: @m_texto; border: 1px solid @m_linha2;
+    border-radius: 4px; box-shadow: none; min-height: 30px; }
+.gp entry:focus { border-color: @m_destaque; box-shadow: 0 0 0 2px alpha(@m_destaque, 0.25); }
+.gp stackswitcher button { font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 2px;
+    border: none; background: none; box-shadow: none; border-radius: 0; color: @m_fraco;
+    border-bottom: 2px solid transparent; padding: 8px 14px; }
+.gp stackswitcher button:checked { color: @m_texto; border-bottom-color: @m_destaque; }
+.gp stackswitcher button label { color: inherit; }
+.gp .abas { border-bottom: 1px solid @m_linha; }
+.gp switch { border-radius: 12px; background-image: none; background-color: @m_linha2; border: none; }
+.gp switch:checked { background-color: @m_destaque; }
+.gp switch slider { border-radius: 10px; background-image: none; background-color: white; border: none; min-width: 20px; min-height: 20px; }
+.gp progressbar trough { background-image: none; background-color: @m_linha; border: none; border-radius: 3px;
+    min-height: 8px; box-shadow: none; }
+.gp progressbar trough progress { background-image: none; background-color: @m_marca; border: none; border-radius: 3px;
+    min-height: 8px; box-shadow: none; }
+.gp progressbar.conferir trough progress { background-color: @m_ok; }
+.gp .vazio { border: 1px dashed @m_linha2; border-radius: 4px; padding: 22px; }
+.gp .soltar { border: 2px dashed @m_destaque; background-color: alpha(@m_destaque, 0.08); }
+.gp .rodape { border-top: 1px solid @m_linha; padding-top: 10px; }
+"""
+
+
+def classe(w, *nomes):
+    for n in nomes:
+        w.get_style_context().add_class(n)
+    return w
+
+
+def rotulo(texto="", *classes, **kw):
+    r = Gtk.Label(label=texto, xalign=kw.pop("xalign", 0), **kw)
+    return classe(r, *classes)
+
+
+def mono(texto):
+    return rotulo(texto.upper(), "mono")
+
+
+class Opcao(Gtk.Button):
+    """Card clicável com marcação (pendrive, sistema de arquivos)."""
+
+    def __init__(self, icone, titulo, detalhe, extra=None, extra_classe="fraco"):
+        super().__init__()
+        classe(self, "escolha")
+        self.set_can_focus(True)
+        caixa = Gtk.Box(spacing=12)
+        if icone:
+            caixa.pack_start(Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.DND), False, False, 0)
+        textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        self.l_titulo = rotulo(titulo, "titulo", ellipsize=Pango.EllipsizeMode.END)
+        textos.pack_start(self.l_titulo, False, False, 0)
+        if detalhe:
+            textos.pack_start(rotulo(detalhe, "suave", wrap=True, max_width_chars=58), False, False, 0)
+        if extra:
+            textos.pack_start(rotulo(extra, extra_classe, wrap=True, max_width_chars=58), False, False, 0)
+        caixa.pack_start(textos, True, True, 0)
+        self.add(caixa)
+
+    def marcar(self, sim):
+        ctx = self.get_style_context()
+        (ctx.add_class if sim else ctx.remove_class)("marcado")
+
+
+class Janela(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title=NOME)
+        self.set_default_size(600, 700)
+        self.set_icon_name("gurim-pendrive")
+        classe(self, "gp")
+        M.aplicar(self, CSS)
+        self.ud = None
+        self.pendrives, self.escolhido, self.imagem = [], None, None
+        self.sistema = "exfat"
+        self.modo = None              # "gravar" ou "formatar" do trabalho em andamento
+        self.trabalho = None          # Gravacao ou thread de formatação em andamento
+        self.ultimo_feito = None      # pendrive gravado/formatado: botão Ejetar
+
+        barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+        AP.botao(barra, self)
+        barra.show_all()
+        AP.preparar(self, barra, "gp", menus="motor")
+
+        corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        AP.adicionar(self, corpo)
+        self.pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+        abas = Gtk.StackSwitcher(stack=self.pilha, halign=Gtk.Align.CENTER)
+        faixa = classe(Gtk.Box(), "abas")
+        faixa.pack_start(abas, True, False, 0)
+        corpo.pack_start(faixa, False, False, 0)
+
+        rolagem = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        conteudo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin=18, margin_top=14)
+        rolagem.add(conteudo)
+        corpo.pack_start(rolagem, True, True, 0)
+
+        # ----- 1. pendrive (vale para as duas abas)
+        cab = Gtk.Box(spacing=8)
+        cab.pack_start(mono("1 · Pendrive"), False, False, 0)
+        self.l_qtd = rotulo("", "fraco", "num")
+        cab.pack_end(self.l_qtd, False, False, 0)
+        conteudo.pack_start(cab, False, False, 0)
+        self.caixa_pd = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        conteudo.pack_start(self.caixa_pd, False, False, 0)
+
+        # ----- 2. o que fazer
+        conteudo.pack_start(self.pilha, False, False, 0)
+        self.pilha.add_titled(self._pagina_gravar(), "gravar", "GRAVAR IMAGEM")
+        self.pilha.add_titled(self._pagina_formatar(), "formatar", "FORMATAR")
+        self.pilha.connect("notify::visible-child-name", lambda *_: self._atualizar())
+
+        # ----- rodapé: progresso e ação
+        rodape = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=18, margin_top=0), "rodape")
+        self.progresso = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
+        p = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        linha = Gtk.Box(spacing=8)
+        self.l_fase = rotulo("", "titulo")
+        self.l_pct = rotulo("", "num", "grande", xalign=1)
+        linha.pack_start(self.l_fase, True, True, 0)
+        linha.pack_end(self.l_pct, False, False, 0)
+        p.pack_start(linha, False, False, 0)
+        self.barra_p = Gtk.ProgressBar()
+        p.pack_start(self.barra_p, False, False, 0)
+        self.l_detalhe = rotulo("", "suave", "num")
+        p.pack_start(self.l_detalhe, False, False, 0)
+        self.progresso.add(p)
+        rodape.pack_start(self.progresso, False, False, 0)
+        self.l_resultado = rotulo("", wrap=True, max_width_chars=70, selectable=True)
+        self.l_resultado.set_no_show_all(True)
+        rodape.pack_start(self.l_resultado, False, False, 0)
+        botoes = Gtk.Box(spacing=8)
+        self.b_ejetar = classe(Gtk.Button(label="Ejetar com segurança"), "secundario")
+        self.b_ejetar.set_no_show_all(True)
+        self.b_ejetar.connect("clicked", self._ejetar)
+        botoes.pack_start(self.b_ejetar, False, False, 0)
+        self.b_cancelar = classe(Gtk.Button(label="Cancelar"), "secundario")
+        self.b_cancelar.set_no_show_all(True)
+        self.b_cancelar.connect("clicked", self._cancelar)
+        botoes.pack_end(self.b_cancelar, False, False, 0)
+        self.b_acao = classe(Gtk.Button(label="Gravar"), "primario")
+        self.b_acao.connect("clicked", self._confirmar)
+        botoes.pack_end(self.b_acao, False, False, 0)
+        rodape.pack_start(botoes, False, False, 0)
+        corpo.pack_end(rodape, False, False, 0)
+
+        # arrastar uma imagem para a janela
+        self.drag_dest_set(Gtk.DestDefaults.ALL, [Gtk.TargetEntry.new("text/uri-list", 0, 0)], Gdk.DragAction.COPY)
+        self.connect("drag-data-received", self._soltou)
+        self.connect("delete-event", self._fechar)
+        acel = Gtk.AccelGroup()
+        self.add_accel_group(acel)
+        acel.connect(Gdk.keyval_from_name("o"), Gdk.ModifierType.CONTROL_MASK, 0, lambda *_: self._abrir_imagem())
+
+        corpo.show_all()
+        try:
+            self.ud = N.UDisks(self._recarregar)
+        except GLib.Error as e:
+            self.ud = None
+            self._mostrar_resultado(f"Não deu para falar com o UDisks2: {e.message}", "perigo")
+        self._recarregar()
+
+    # ------------------------------------------------------------ páginas
+    def _pagina_gravar(self):
+        pg = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14)
+        pg.pack_start(mono("2 · Imagem"), False, False, 0)
+        self.b_imagem = classe(Gtk.Button(), "escolha")
+        self.b_imagem.connect("clicked", lambda *_: self._abrir_imagem())
+        self.caixa_img = Gtk.Box(spacing=12)
+        self.b_imagem.add(self.caixa_img)
+        pg.pack_start(self.b_imagem, False, False, 0)
+        self._desenhar_imagem()
+
+        linha = Gtk.Box(spacing=10)
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        t.pack_start(rotulo("Conferir depois de gravar", "titulo"), False, False, 0)
+        t.pack_start(rotulo("Lê o pendrive de volta e compara. Pega pendrive com defeito ou falsificado.",
+                            "suave", wrap=True, max_width_chars=56), False, False, 0)
+        linha.pack_start(t, True, True, 0)
+        self.s_conferir = Gtk.Switch(active=True, valign=Gtk.Align.CENTER)
+        linha.pack_end(self.s_conferir, False, False, 0)
+        pg.pack_start(classe(linha, "card"), False, False, 0)
+
+        sha = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sha.pack_start(rotulo("Código SHA-256 do site (opcional)", "titulo"), False, False, 0)
+        self.e_sha = Gtk.Entry(placeholder_text="Cole aqui para conferir se o download veio inteiro")
+        classe(self.e_sha, "num")
+        self.e_sha.connect("changed", lambda *_: self._atualizar())
+        sha.pack_start(self.e_sha, False, False, 0)
+        self.l_sha = rotulo("", "suave", wrap=True, max_width_chars=60)
+        sha.pack_start(self.l_sha, False, False, 0)
+        pg.pack_start(classe(sha, "card"), False, False, 0)
+        return pg
+
+    def _pagina_formatar(self):
+        pg = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14)
+        pg.pack_start(mono("2 · Nome do pendrive"), False, False, 0)
+        self.e_nome = Gtk.Entry(text="PENDRIVE")
+        self.e_nome.connect("changed", lambda *_: self._atualizar())
+        pg.pack_start(self.e_nome, False, False, 0)
+        self.l_nome = rotulo("", "aviso")
+        self.l_nome.set_no_show_all(True)
+        pg.pack_start(self.l_nome, False, False, 0)
+
+        pg.pack_start(mono("3 · Tipo"), False, False, 6)
+        self.opcoes_fs = {}
+        grade = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True)
+        for n, (sid, nome, desc, _tipo, _max) in enumerate(N.SISTEMAS):
+            o = Opcao(None, nome + ("  · recomendado" if sid == "exfat" else ""), desc)
+            o.connect("clicked", self._escolher_fs, sid)
+            self.opcoes_fs[sid] = o
+            grade.attach(o, n % 2, n // 2, 1, 1)
+        pg.pack_start(grade, False, False, 0)
+        self._escolher_fs(None, self.sistema)
+
+        linha = Gtk.Box(spacing=10)
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        t.pack_start(rotulo("Apagar tudo com zeros", "titulo"), False, False, 0)
+        t.pack_start(rotulo("Mais lento (o pendrive inteiro é escrito). Use para doar ou vender o pendrive, "
+                            "ou se ele está dando erro.", "suave", wrap=True, max_width_chars=56), False, False, 0)
+        linha.pack_start(t, True, True, 0)
+        self.s_zeros = Gtk.Switch(active=False, valign=Gtk.Align.CENTER)
+        linha.pack_end(self.s_zeros, False, False, 0)
+        pg.pack_start(classe(linha, "card"), False, False, 0)
+        return pg
+
+    def _escolher_fs(self, _b, sid):
+        self.sistema = sid
+        for k, o in self.opcoes_fs.items():
+            o.marcar(k == sid)
+        if hasattr(self, "e_nome"):
+            self.e_nome.set_max_length(next(s[4] for s in N.SISTEMAS if s[0] == sid))
+            self._atualizar()
+
+    # ------------------------------------------------------------ pendrives
+    def _recarregar(self):
+        if self.trabalho:
+            return   # durante a gravação a lista fica parada (o próprio pendrive "pisca" no UDisks)
+        anterior = self.escolhido.caminho_bloco if self.escolhido else None
+        try:
+            self.pendrives = self.ud.listar() if self.ud else []
+        except GLib.Error:
+            self.pendrives = []
+        for f in self.caixa_pd.get_children():
+            f.destroy()
+        usaveis = [p for p in self.pendrives if not p.motivo_bloqueio]
+        self.escolhido = next((p for p in usaveis if p.caminho_bloco == anterior), None) \
+            or (usaveis[0] if len(usaveis) == 1 else None)
+        if not self.pendrives:
+            v = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "vazio")
+            v.pack_start(Gtk.Image.new_from_icon_name("drive-removable-media-usb", Gtk.IconSize.DIALOG), False, False, 0)
+            v.pack_start(rotulo("Conecte um pendrive ou cartão de memória", "titulo", xalign=0.5), False, False, 0)
+            v.pack_start(rotulo("Ele aparece aqui sozinho. Discos internos nunca aparecem.", "suave", xalign=0.5),
+                         False, False, 0)
+            self.caixa_pd.pack_start(v, False, False, 0)
+        for p in self.pendrives:
+            ventoy = any(x[2] in ("Ventoy", "VTOYEFI") for x in p.particoes)
+            extra, cls = None, "fraco"
+            if p.motivo_bloqueio:
+                extra, cls = p.motivo_bloqueio, "aviso"
+            elif ventoy:
+                extra, cls = "É um pendrive Ventoy: gravar ou formatar apaga o Ventoy e as ISOs dentro dele.", "aviso"
+            elif p.montado:
+                extra = "Aberto em " + ", ".join(p.montado[:2]) + " (será fechado antes)"
+            icone = "media-flash" if p.barramento == "sdio" else "drive-removable-media-usb"
+            o = Opcao(icone, p.nome, p.descricao(), extra, cls)
+            o.set_sensitive(not p.motivo_bloqueio)
+            o.marcar(p is self.escolhido)
+            o.connect("clicked", self._escolher_pd, p)
+            self.caixa_pd.pack_start(o, False, False, 0)
+        self.caixa_pd.show_all()
+        self.l_qtd.set_text({0: "", 1: "1 encontrado"}.get(len(self.pendrives), f"{len(self.pendrives)} encontrados"))
+        if self.ultimo_feito and not any(p.caminho_bloco == self.ultimo_feito.caminho_bloco for p in self.pendrives):
+            self.ultimo_feito = None
+            self.b_ejetar.hide()
+        self._atualizar()
+
+    def _escolher_pd(self, botao, p):
+        self.escolhido = p
+        for o in self.caixa_pd.get_children():
+            if isinstance(o, Opcao):
+                o.marcar(o is botao)
+        self._atualizar()
+
+    def selecionar_dispositivo(self, dev):
+        real = os.path.realpath(dev)
+        for p in self.pendrives:
+            if os.path.realpath(p.dispositivo) == real or any(os.path.realpath(x[1]) == real for x in p.particoes):
+                if not p.motivo_bloqueio:
+                    self.escolhido = p
+                    self._recarregar()
+                return
+
+    # ------------------------------------------------------------ imagem
+    def _abrir_imagem(self):
+        d = Gtk.FileChooserNative.new("Escolher a imagem", self, Gtk.FileChooserAction.OPEN, "Escolher", "Cancelar")
+        f = Gtk.FileFilter()
+        f.set_name("Imagens de disco (ISO, IMG, compactadas)")
+        for t in TIPOS:
+            f.add_pattern(t)
+            f.add_pattern(t.upper())
+        d.add_filter(f)
+        todos = Gtk.FileFilter()
+        todos.set_name("Todos os arquivos")
+        todos.add_pattern("*")
+        d.add_filter(todos)
+        pasta = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+        if pasta and os.path.isdir(pasta):
+            d.set_current_folder(pasta)
+        if d.run() == Gtk.ResponseType.ACCEPT:
+            self.usar_imagem(d.get_filename())
+        d.destroy()
+
+    def usar_imagem(self, caminho):
+        try:
+            self.imagem = N.Imagem(caminho)
+        except OSError as e:
+            self.imagem = None
+            self._mostrar_resultado(f"Não deu para abrir a imagem: {e.strerror}", "perigo")
+        self.pilha.set_visible_child_name("gravar")
+        self._desenhar_imagem()
+        self._atualizar()
+
+    def _soltou(self, _w, _ctx, _x, _y, dados, _info, _t):
+        for uri in dados.get_uris() or []:
+            caminho = Gio.File.new_for_uri(uri).get_path()
+            if caminho and os.path.isfile(caminho):
+                self.usar_imagem(caminho)
+                return
+
+    def _desenhar_imagem(self):
+        for f in self.caixa_img.get_children():
+            f.destroy()
+        img = self.imagem
+        icone = "media-optical" if img and img.nome.lower().endswith(".iso") else "application-x-raw-disk-image"
+        self.caixa_img.pack_start(Gtk.Image.new_from_icon_name(icone if img else "document-open-symbolic",
+                                                               Gtk.IconSize.DND), False, False, 0)
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        if not img:
+            t.pack_start(rotulo("Escolher a imagem…", "titulo"), False, False, 0)
+            t.pack_start(rotulo("ISO, IMG ou compactada (.xz .gz .zst). Pode arrastar o arquivo para cá.", "suave",
+                                wrap=True, max_width_chars=56), False, False, 0)
+        else:
+            t.pack_start(rotulo(img.nome, "titulo", ellipsize=Pango.EllipsizeMode.MIDDLE), False, False, 0)
+            tam = N.tamanho_legivel(img.tamanho) if img.tamanho else "tamanho a descobrir"
+            t.pack_start(rotulo(f"{tam} · {img.tipo_texto()}", "suave", "num"), False, False, 0)
+            if img.windows:
+                t.pack_start(rotulo("ISO do Windows: gravada assim ela não dá boot. Para instalar o Windows use o "
+                                    "Ventoy ou uma ferramenta própria para Windows.", "aviso", wrap=True,
+                                    max_width_chars=56), False, False, 0)
+            elif img.nome.lower().endswith(".iso") and not img.hibrida:
+                t.pack_start(rotulo("Esta ISO não parece ser de pendrive (sem tabela de partição). Pode não dar boot.",
+                                    "aviso", wrap=True, max_width_chars=56), False, False, 0)
+            if img.sha256_esperado:
+                t.pack_start(rotulo(f"Código SHA-256 encontrado em {img.sha256_origem}: será conferido.", "ok",
+                                    wrap=True, max_width_chars=56), False, False, 0)
+        self.caixa_img.pack_start(t, True, True, 0)
+        if img:
+            self.caixa_img.pack_end(rotulo("Trocar", "fraco"), False, False, 0)
+        self.caixa_img.show_all()
+
+    # ------------------------------------------------------------ estado do botão
+    def _sha_digitado(self):
+        t = self.e_sha.get_text().strip().lower()
+        return t if len(t) == 64 and all(c in "0123456789abcdef" for c in t) else None
+
+    def _atualizar(self):
+        if not hasattr(self, "b_acao") or self.trabalho:
+            return
+        gravar = self.pilha.get_visible_child_name() == "gravar"
+        ok, dica = bool(self.escolhido), ""
+        if not self.escolhido:
+            dica = "Escolha o pendrive"
+        if gravar:
+            self.b_acao.set_label("Gravar")
+            if not self.imagem:
+                ok, dica = False, dica or "Escolha a imagem"
+            elif self.escolhido and self.imagem.tamanho and self.imagem.tamanho > self.escolhido.tamanho:
+                ok, dica = False, "A imagem não cabe neste pendrive"
+            t = self.e_sha.get_text().strip()
+            if not t:
+                self.l_sha.set_text("Sem o código, a gravação é conferida mesmo assim (pendrive x arquivo).")
+                classe(self.l_sha, "suave")
+            elif self._sha_digitado():
+                self.l_sha.set_text("Código válido: o arquivo vai ser comparado com ele durante a gravação.")
+            else:
+                self.l_sha.set_text("O SHA-256 tem 64 letras e números (0-9, a-f).")
+                ok = False
+        else:
+            self.b_acao.set_label("Formatar")
+            erro = N.validar_rotulo(self.sistema, self.e_nome.get_text())
+            self.l_nome.set_visible(bool(erro))
+            self.l_nome.set_text(erro or "")
+            ok = ok and not erro
+        self.b_acao.set_sensitive(ok)
+        self.b_acao.set_tooltip_text(dica or None)
+
+    # ------------------------------------------------------------ ações
+    def _confirmar(self, *_):
+        p = self.escolhido
+        gravar = self.pilha.get_visible_child_name() == "gravar"
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                              buttons=Gtk.ButtonsType.NONE,
+                              text=f"Apagar tudo em {p.nome} ({N.tamanho_legivel(p.tamanho)})?")
+        conteudo = [r[2] for r in p.particoes if r[2]]
+        d.format_secondary_text(
+            ("Tudo o que está no pendrive" + (f" ({', '.join(conteudo)})" if conteudo else "") +
+             " será apagado e não dá para desfazer.\n\n") +
+            (f"Depois ele vai ter só o conteúdo de {self.imagem.nome}." if gravar else
+             f"Ele vai ficar vazio, em {next(s[1] for s in N.SISTEMAS if s[0] == self.sistema)}, "
+             f"com o nome {self.e_nome.get_text() or '(sem nome)'}."))
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        b = d.add_button("Apagar e gravar" if gravar else "Apagar e formatar", Gtk.ResponseType.OK)
+        classe(b, "destructive-action")
+        d.set_default_response(Gtk.ResponseType.CANCEL)
+        r = d.run()
+        d.destroy()
+        if r == Gtk.ResponseType.OK:
+            (self._gravar if gravar else self._formatar)()
+
+    def _travar(self, sim):
+        for w in (self.caixa_pd, self.b_imagem, self.s_conferir, self.e_sha, self.e_nome, self.s_zeros):
+            w.set_sensitive(not sim)
+        for o in self.opcoes_fs.values():
+            o.set_sensitive(not sim)
+        self.b_acao.set_visible(not sim)
+        self.b_cancelar.set_visible(sim)
+        self.b_ejetar.hide()
+        self.l_resultado.hide()
+        self.progresso.set_reveal_child(sim or self.progresso.get_reveal_child())
+
+    def _gravar(self):
+        img = self.imagem
+        esperado = self._sha_digitado()
+        if esperado:
+            img.sha256_esperado, img.sha256_origem = esperado, "código colado"
+        self.modo = "gravar"
+        self._travar(True)
+        self.barra_p.get_style_context().remove_class("conferir")
+        self.trabalho = N.Gravacao(self.ud, img, self.escolhido, self.s_conferir.get_active(),
+                                   self._avancou, self._terminou)
+        self.alvo = self.escolhido
+        self.trabalho.start()
+
+    def _avancou(self, fase, feito, total, vel, texto):
+        nomes = {"preparar": "Preparando", "gravar": "Gravando", "finalizar": "Terminando",
+                 "conferir": "Conferindo"}
+        self.l_fase.set_text(nomes.get(fase, fase))
+        ctx = self.barra_p.get_style_context()
+        (ctx.add_class if fase == "conferir" else ctx.remove_class)("conferir")
+        if total:
+            f = min(1.0, feito / total)
+            self.barra_p.set_fraction(f)
+            self.l_pct.set_text(f"{f * 100:.0f}%")
+        else:
+            self.barra_p.pulse()
+            self.l_pct.set_text("")
+        if texto:
+            self.l_detalhe.set_text(texto)
+        elif vel > 0 and total:
+            falta = (total - feito) / vel
+            self.l_detalhe.set_text(f"{N.tamanho_legivel(feito)} de {N.tamanho_legivel(total)} · "
+                                    f"{N.tamanho_legivel(vel)}/s · falta {_tempo(falta)}")
+        return False
+
+    def _terminou(self, ok, msg, sha=None):
+        self.trabalho = None
+        self._travar(False)
+        if ok:
+            self.l_fase.set_text("Pronto")
+            self.barra_p.set_fraction(1)
+            self.l_pct.set_text("100%")
+            self.l_detalhe.set_text(msg)
+            self._mostrar_resultado("Pendrive formatado e pronto para usar." if self.modo == "formatar" else
+                                    ("Gravado e conferido. Pode usar o pendrive." if self.s_conferir.get_active()
+                                     else "Gravado. Pode usar o pendrive."), "ok")
+            self.ultimo_feito = self.alvo
+            self.b_ejetar.show()
+            self._avisar_sistema("Pendrive pronto", msg)
+        else:
+            self.l_fase.set_text("Não terminou")
+            self._mostrar_resultado(msg, "perigo")
+            self._avisar_sistema("O pendrive não ficou pronto", msg)
+        self._recarregar()
+        return False
+
+    def _formatar(self):
+        p, sistema, nome, zeros = self.escolhido, self.sistema, self.e_nome.get_text(), self.s_zeros.get_active()
+        self.alvo, self.modo = p, "formatar"
+        self._travar(True)
+        self.b_cancelar.hide()   # o UDisks não deixa interromper a formatação
+        self.l_fase.set_text("Formatando")
+        self.l_pct.set_text("")
+        self.l_detalhe.set_text("Apagando com zeros… (pode demorar)" if zeros else "Criando a partição…")
+        self.barra_p.set_fraction(0)
+        pulso = GLib.timeout_add(120, lambda: (self.barra_p.pulse(), True)[1])
+
+        def tarefa():
+            try:
+                self.ud.desmontar(p)
+                self.ud.formatar(p, sistema, nome, zeros)
+                r = (True, f"{p.nome}: {next(s[1] for s in N.SISTEMAS if s[0] == sistema)}, nome {nome or '(sem nome)'}.")
+            except N.ErroPendrive as e:
+                r = (False, str(e))
+            GLib.idle_add(lambda: (GLib.source_remove(pulso), self._terminou(*r))[1])
+        self.trabalho = threading.Thread(target=tarefa, daemon=True)
+        self.trabalho.start()
+
+    def _cancelar(self, *_):
+        if isinstance(self.trabalho, N.Gravacao):
+            self.trabalho.cancelar()
+            self.b_cancelar.set_sensitive(False)
+            GLib.timeout_add(1500, lambda: (self.b_cancelar.set_sensitive(True), False)[1])
+
+    def _ejetar(self, *_):
+        p = self.ultimo_feito
+        if not p:
+            return
+        try:
+            self.ud.desmontar(p)
+            self.ud.ejetar(p)
+            self._mostrar_resultado("Pode tirar o pendrive.", "ok")
+        except N.ErroPendrive as e:
+            self._mostrar_resultado(str(e), "perigo")
+        self.b_ejetar.hide()
+
+    def _mostrar_resultado(self, texto, tipo):
+        ctx = self.l_resultado.get_style_context()
+        for c in ("ok", "perigo", "aviso"):
+            ctx.remove_class(c)
+        ctx.add_class(tipo)
+        self.l_resultado.set_text(texto)
+        self.l_resultado.show()
+
+    def _avisar_sistema(self, titulo, texto):
+        if self.is_active():
+            return
+        n = Gio.Notification.new(titulo)
+        n.set_body(texto)
+        n.set_icon(Gio.ThemedIcon.new("gurim-pendrive"))
+        self.get_application().send_notification("fim", n)
+
+    def _fechar(self, *_):
+        if not self.trabalho:
+            return False
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.YES_NO, text="Parar no meio?")
+        d.format_secondary_text("O pendrive vai ficar incompleto e precisa ser gravado ou formatado de novo.")
+        r = d.run()
+        d.destroy()
+        if r == Gtk.ResponseType.YES and isinstance(self.trabalho, N.Gravacao):
+            self.trabalho.cancelar()
+            return False
+        return True
+
+
+def _tempo(s):
+    s = int(max(0, s))
+    if s >= 3600:
+        return f"{s // 3600} h {s % 3600 // 60:02d} min"
+    return f"{s // 60} min {s % 60:02d} s" if s >= 60 else f"{s} s"
+
+
+class Aplicacao(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.janela = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        GLib.set_application_name(NOME)
+        Gtk.Window.set_default_icon_name("gurim-pendrive")
+
+    def do_command_line(self, linha):
+        args = linha.get_arguments()[1:]
+        if "--versao" in args:
+            linha.print_literal(f"{NOME} {VERSAO}\n")
+            return 0
+        if not self.janela:
+            self.janela = Janela(self)
+        j = self.janela
+        if "--formatar" in args:
+            j.pilha.set_visible_child_name("formatar")
+            resto = [a for a in args if a != "--formatar"]
+            if resto:
+                j.selecionar_dispositivo(resto[0])
+        else:
+            for a in args:
+                f = linha.create_file_for_arg(a)
+                if f.get_path() and os.path.isfile(f.get_path()):
+                    j.usar_imagem(f.get_path())
+                    break
+        j.present()
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(Aplicacao().run(sys.argv))

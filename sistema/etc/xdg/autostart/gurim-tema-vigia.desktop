@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim: tema e botões iguais em todos os apps
+Exec=/usr/lib/gurim/gurim-tema-vigia
+NoDisplay=true
+X-KDE-autostart-phase=2
+OnlyShowIn=KDE;

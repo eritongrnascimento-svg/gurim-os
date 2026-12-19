@@ -1,0 +1,11 @@
+[Sound Theme]
+Name=Gurim
+Name[pt_BR]=Gurim
+Comment=Gurim OS sound theme: the gaturamo's song, recorded
+Comment[pt_BR]=Sons do Gurim OS: o canto do gaturamo, gravado
+Inherits=freedesktop
+Directories=stereo
+Example=theme-demo
+
+[stereo]
+OutputProfile=stereo

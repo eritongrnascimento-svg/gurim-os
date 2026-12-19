@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>Versão atual: Release BR 0.5.4</b> (dezembro de 2026) ·
+  <b>Versão atual: Release BR 0.5.5</b> (dezembro de 2026) ·
   <a href="#download">Download</a> ·
   <a href="docs/GALERIA.md">Galeria</a> ·
   <a href="docs/INSTALAR.md">Instalar</a> ·
@@ -20,7 +20,7 @@
 
 ![Área de trabalho do Gurim OS](galeria/01-area-de-trabalho.webp)
 
-> **Release BR 0.5.4:** a primeira versão estável do Gurim OS. Antes de instalar ou atualizar, faça backup dos seus
+> **Release BR 0.5.5:** build corrigida do Gurim OS, baseada na Release BR 0.5.4. Antes de instalar ou atualizar, faça backup dos seus
 > arquivos.
 
 ## Destaques
@@ -54,15 +54,18 @@ Também vêm o **Gurim Teclado** (luz do teclado e atalhos de jogo), o configura
 A ISO e as somas ficam na página oficial: **<https://gurimos.cloud/downloads/>** (a ISO tem mais de 2 GB, o
 limite do GitHub, por isso não fica aqui). As versões antigas estão em [`releases.json`](releases.json).
 
-Confira a ISO antes de gravar. A soma SHA-256 da 0.5.4 é assinada com a chave das versões do Gurim OS:
+Confira a ISO antes de gravar. O checksum assinado e a assinatura da ISO 0.5.5 são publicados junto aos arquivos no servidor oficial. A chave pública também está disponível no [site do Gurim OS](https://gurimos.cloud/assets/chave-versoes.asc):
 
 ```bash
-base=https://dl.gurimos.cloud/gurim/versoes/0.5.4
-curl -fsSLO "$base/gurim-os-0.5.4-amd64.iso.sha256" -O "$base/gurim-os-0.5.4-amd64.iso.sha256.asc"
-curl -fsSLO https://raw.githubusercontent.com/eritongrnascimento-svg/gurim-os/main/chave-versoes.asc
+base=https://dl.gurimos.cloud/gurim/versoes/0.5.5
+curl -fsSLO "$base/gurim-os-0.5.5-amd64.iso"
+curl -fsSLO "$base/SHA256SUMS-0.5.5"
+curl -fsSLO "$base/SHA256SUMS-0.5.5.asc"
+curl -fsSLO https://gurimos.cloud/assets/chave-versoes.asc
 gpg --import chave-versoes.asc
-gpg --verify gurim-os-0.5.4-amd64.iso.sha256.asc gurim-os-0.5.4-amd64.iso.sha256
-sha256sum -c gurim-os-0.5.4-amd64.iso.sha256
+gpg --verify SHA256SUMS-0.5.5.asc SHA256SUMS-0.5.5
+# O manifesto assinado preserva o caminho da máquina de build; valide pelo nome local do arquivo.
+sed 's#  .*#  gurim-os-0.5.5-amd64.iso#' SHA256SUMS-0.5.5 | sha256sum -c -
 ```
 
 A impressão digital da chave tem que ser `BEDC89D70A28B88968CE73AA39DDA0BDBBB64621`, a assinatura tem que ser válida e a
@@ -89,6 +92,8 @@ curl -fsSL https://eritongrnascimento-svg.github.io/gurim-apt/instalar.sh | sudo
 ## Segurança
 
 Achou uma falha? Avise em particular: veja [SECURITY.md](SECURITY.md).
+
+Os scripts de build da ISO e os limites das entradas necessárias estão documentados em [Compilação da ISO](docs/COMPILACAO-ISO.md).
 
 ## Licença e créditos
 

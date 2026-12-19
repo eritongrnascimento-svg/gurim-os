@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Emojis
+Name[en]=Gurim Emoji
+GenericName=Painel de emojis
+Comment=Escolha um emoji e ele aparece onde você está digitando
+Comment[en]=Pick an emoji and it is typed where you are writing
+Exec=gurim-emojis
+Icon=gurim-emojis
+Terminal=false
+Categories=Utility;
+Keywords=emoji;emojis;carinha;símbolo;figurinha;emoticon;smiley;
+StartupWMClass=gurim-emojis
+X-KDE-Shortcuts=Meta+.
+X-GNOME-UsesNotifications=true

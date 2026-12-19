@@ -1,6 +1,18 @@
 {
-  "atual": "0.3.1-alfa",
+  "atual": "0.5.5",
   "versoes": [
+    {
+      "versao": "0.5.5",
+      "data": "2026-12-19",
+      "arquivo": "gurim-os-0.5.5-amd64.iso",
+      "tamanho": 4785416192,
+      "sha256": "c37eb74281f0bb48d70bf8e69048c2719a604198c335f5fd3a17490d2eb02c60",
+      "url": "https://dl.gurimos.cloud/gurim/versoes/0.5.5/gurim-os-0.5.5-amd64.iso",
+      "sha256_url": "https://dl.gurimos.cloud/gurim/versoes/0.5.5/SHA256SUMS-0.5.5",
+      "assinatura_url": "https://dl.gurimos.cloud/gurim/versoes/0.5.5/SHA256SUMS-0.5.5.asc",
+      "notas": "CHANGELOG.md",
+      "hospedagem": "Borkcloud OTA"
+    },
     {
       "versao": "0.3.1-alfa",
       "data": "2026-12-04",

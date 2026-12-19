@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Gurim Recovery: base dos ícones do Gurim (cobalto → marinho), boia de vidro com a seta de voltar
+       no amarelo do gaturamo. Sem <mask>/<filter>: o Qt (Ilha, Plasma) não desenha máscara em ícone. -->
+  <defs>
+    <linearGradient id="f" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1F3F8F"/><stop offset="1" stop-color="#0A1430"/>
+    </linearGradient>
+    <radialGradient id="p" cx="0.4" cy="0.3" r="0.9">
+      <stop offset="0" stop-color="#FFD54A"/><stop offset="1" stop-color="#F6B800"/>
+    </radialGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#f)"/>
+  <rect x="12.5" y="12.5" width="231" height="231" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.14"/>
+  <!-- boia: anel com o furo recortado na própria forma (evenodd) e quatro gomos -->
+  <path d="M128 44 A76 76 0 1 1 128 196 A76 76 0 1 1 128 44 Z M128 80 A40 40 0 1 0 128 160 A40 40 0 1 0 128 80 Z" fill="#ffffff" fill-opacity="0.12" fill-rule="evenodd"/>
+  <circle cx="128" cy="120" r="76" fill="none" stroke="#ffffff" stroke-opacity="0.30" stroke-width="3"/>
+  <g fill="#ffffff" fill-opacity="0.85">
+      <path d="M98.06 50.15 A76 76 0 0 1 157.94 50.15 L143.76 83.23 A40 40 0 0 0 112.24 83.23 Z"/>
+      <path d="M197.85 90.06 A76 76 0 0 1 197.85 149.94 L164.77 135.76 A40 40 0 0 0 164.77 104.24 Z"/>
+      <path d="M157.94 189.85 A76 76 0 0 1 98.06 189.85 L112.24 156.77 A40 40 0 0 0 143.76 156.77 Z"/>
+      <path d="M58.15 149.94 A76 76 0 0 1 58.15 90.06 L91.23 104.24 A40 40 0 0 0 91.23 135.76 Z"/>
+  </g>
+  <circle cx="128" cy="120" r="40" fill="none" stroke="#ffffff" stroke-opacity="0.30" stroke-width="3"/>
+  <!-- seta de voltar -->
+  <path d="M146 104 A22 22 0 1 1 110 112" fill="none" stroke="#F8C51E" stroke-width="9" stroke-linecap="round"/>
+  <path d="M100 98 L110 116 L126 104 Z" fill="#F8C51E" stroke="#F8C51E" stroke-width="4" stroke-linejoin="round"/>
+  <!-- faixa de estado -->
+  <g fill="#ffffff" fill-opacity="0.16">
+    <rect x="44" y="206" width="52" height="14" rx="6"/><rect x="104" y="206" width="52" height="14" rx="6"/><rect x="164" y="206" width="48" height="14" rx="6"/>
+  </g>
+  <rect x="44" y="206" width="52" height="14" rx="6" fill="#ffffff" fill-opacity="0.85"/>
+  <rect x="104" y="206" width="52" height="14" rx="6" fill="#ffffff" fill-opacity="0.85"/>
+  <rect x="164" y="206" width="48" height="14" rx="6" fill="url(#p)"/>
+</svg>

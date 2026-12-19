@@ -1,0 +1,2541 @@
+#!/usr/bin/python3
+"""Gurim Calculadora — calculadora do Gurim OS (substitui a do GNOME).
+
+27 modos, escolhidos no menu suspenso da barra de título (abre sempre no Padrão):
+  calculadoras: Padrão, Científica, Programador e Datas;
+  conversores: Moeda, Comprimento, Área, Volume, Massa, Temperatura, Velocidade, Tempo, Dados, Pressão,
+  Energia, Potência e Ângulo;
+  avançados: Estatística, Financeira, Empréstimos, Equações, Matrizes, Probabilidade, Gráfico, Frações,
+  Geometria e Cálculo.
+A janela tem um tamanho para cada modo (a Padrão é pequena; cresce só quando o modo pede).
+Histórico lateral guardado em ~/.local/share/gurim-calculadora/. Visual "vidro fino" (gurim_motor),
+claro e escuro. As contas passam pelo avaliador próprio (gurim_calculadora_avaliador), nunca por eval.
+"""
+import json
+import os
+import sys
+import time
+from datetime import date
+from decimal import Decimal
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
+
+sys.path.insert(1, "/usr/lib/gurim")
+import gurim_aparencia as AP  # noqa: E402
+import gurim_motor as M  # noqa: E402
+import gurim_calculadora_avaliador as A  # noqa: E402
+import gurim_calculadora_conversoes as CV  # noqa: E402
+import gurim_calculadora_financas as FN  # noqa: E402
+import gurim_calculadora_datas as DT  # noqa: E402
+import gurim_calculadora_estatistica as ES  # noqa: E402
+import gurim_calculadora_texto as TX  # noqa: E402
+import gurim_calculadora_paginas as PG  # noqa: E402
+from gurim_calculadora_ui import chips, classe, marcar_chip, rotulo  # noqa: E402
+from gurim_calculadora_grafico import Grafico, CORES_CLARO, CORES_ESCURO  # noqa: E402
+
+VERSAO = "1.2.1"
+NOME = "Calculadora"
+APP_ID = "io.github.gurim.Calculadora"
+PASTA = CV.pasta_dados()
+HISTORICO = os.path.join(PASTA, "historico.json")
+ESTADO = os.path.join(PASTA, "estado.json")
+MAX_HISTORICO = 200
+
+# (chave, nome, grupo). Conversores: "conv:<categoria>" (mesma página, categoria fixa)
+GRUPOS = (("calc", "CALCULADORAS"), ("conv", "CONVERSORES"), ("avancado", "AVANÇADOS"))
+MODOS = [("basica", "Padrão", "calc"), ("cientifica", "Científica", "calc"),
+         ("programador", "Programador", "calc"), ("datas", "Datas", "calc"),
+         ("conv:moedas", "Moeda", "conv")] + \
+        [("conv:" + c, CV.CATEGORIAS[c][0], "conv") for c in CV.ORDEM] + \
+        [("estatistica", "Estatística", "avancado"), ("financeira", "Financeira", "avancado"),
+         ("emprestimos", "Empréstimos", "avancado"), ("equacoes", "Equações", "avancado"),
+         ("matrizes", "Matrizes", "avancado"), ("probabilidade", "Probabilidade", "avancado"),
+         ("grafico", "Gráfico", "avancado"), ("fracoes", "Frações", "avancado"),
+         ("geometria", "Geometria", "avancado"), ("calculo", "Cálculo", "avancado")]
+NOMES = {c: n for c, n, _g in MODOS}
+# tamanho inicial de cada modo (largura, altura); o que o usuário ajustar fica guardado por modo
+TAMANHOS = {"basica": (340, 520), "cientifica": (700, 540), "programador": (700, 640),
+            "conv": (480, 600), "financeira": (780, 640), "emprestimos": (780, 660), "grafico": (860, 560),
+            "datas": (440, 600), "estatistica": (620, 600), "equacoes": (520, 600), "matrizes": (640, 640),
+            "probabilidade": (500, 580), "fracoes": (440, 640), "geometria": (420, 560), "calculo": (860, 560)}
+LARGURA_HISTORICO = 230   # painel lateral do histórico: sempre mais estreito que a Padrão (340)
+OPERADORES = set("+−-×*÷/^%!&|⊕~")
+
+CSS = """
+.gc { background-color: @m_pagina; color: @m_texto; }
+.gc.opaco { background-color: @m_opaco; }
+.gc headerbar { background: transparent; border: none; box-shadow: none; min-height: 40px; }
+.gc.opaco headerbar { background-color: @m_opaco; background-image: none; }
+.gc headerbar, .gc headerbar label, .gc headerbar button { color: @m_texto; }
+.gc label { color: @m_texto; }
+.gc-rotulo, .gc label.gc-rotulo { font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 2px;
+    color: @m_fraco; }
+.gc label.gc-sub { color: @m_suave; }
+.gc label.gc-fraco { color: @m_fraco; }
+.gc-mono { font-family: "JetBrains Mono", monospace; }
+.gc label.gc-titulo { font-size: 14pt; font-weight: 800; }
+.gc label.gc-grande { font-size: 22pt; font-weight: 800; }
+.gc label.gc-medio { font-size: 13pt; font-weight: 700; }
+.gc label.gc-erro { color: @m_perigo; }
+
+/* abas: itens sem fundo, mono maiúsculo, filete de 2 px embaixo no ativo */
+.gc-abas { border-bottom: 1px solid @m_linha; }
+.gc-abas button { background: none; border: none; border-radius: 0; box-shadow: none; text-shadow: none;
+    padding: 8px 12px; color: @m_suave; font-family: "JetBrains Mono", monospace; font-size: 8.5pt;
+    letter-spacing: 1.5px; }
+.gc-abas button label { color: @m_suave; }
+.gc-abas button:hover label { color: @m_texto; }
+.gc-abas button:checked { box-shadow: inset 0 -2px @m_destaque; }
+.gc-abas button:checked label { color: @m_texto; }
+
+/* cards de vidro: canto 4 px, borda 1 px */
+.gc-card { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 12px 14px; }
+.gc-visor { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 10px 14px; }
+.gc-visor.destaque { border-top: 2px solid @m_destaque; }
+.gc entry.gc-expr, .gc entry.gc-expr:focus { background: none; border: none; box-shadow: none; outline: none;
+    font-family: "JetBrains Mono", monospace; font-size: 16pt; color: @m_suave; padding: 0; min-height: 30px;
+    caret-color: @m_destaque; }
+.gc entry.gc-expr selection, .gc entry.gc-campo selection { background-color: alpha(@m_destaque, 0.25);
+    color: @m_texto; }
+.gc label.gc-resultado { font-size: 28pt; font-weight: 700; color: @m_texto; }
+.gc label.gc-resultado.previa { color: @m_fraco; font-weight: 500; }
+.gc label.gc-resultado.erro { color: @m_perigo; font-size: 13pt; font-weight: 600; }
+
+/* teclas */
+.gc button.gc-tecla { background-image: none; background-color: @m_card; border: 1px solid @m_linha;
+    border-radius: 4px; box-shadow: none; text-shadow: none; padding: 0 4px; min-height: 38px; outline: none; }
+.gc button.gc-tecla label { color: @m_texto; font-size: 12.5pt; }
+.gc button.gc-tecla:hover { background-color: @m_card2; border-color: @m_linha2; }
+.gc button.gc-tecla:active { background-color: alpha(@m_destaque, 0.20); }
+.gc button.gc-tecla.num { background-color: @m_card2; }
+.gc button.gc-tecla.num label { font-weight: 600; font-size: 13.5pt; }
+.gc button.gc-tecla.op label { color: @m_destaque; font-weight: 700; font-size: 14pt; }
+.gc button.gc-tecla.fn label { font-family: "JetBrains Mono", monospace; font-size: 10pt; color: @m_suave; }
+.gc button.gc-tecla.limpar label { color: @m_perigo; font-weight: 700; }
+.gc button.gc-tecla.igual { background-color: @m_destaque; border-color: @m_destaque; }
+.gc button.gc-tecla.igual label { color: @m_sobre_destaque; font-weight: 800; font-size: 15pt; }
+.gc button.gc-tecla.igual:hover { background-color: shade(@m_destaque, 1.08); }
+.gc button.gc-tecla:disabled { opacity: 0.32; }
+
+/* chips (ângulo, base, bits, categorias): contornados, mono maiúsculo */
+.gc button.gc-chip, .gc togglebutton.gc-chip { background-image: none; background-color: transparent;
+    border: 1px solid @m_linha; border-radius: 4px; box-shadow: none; padding: 2px 9px; min-height: 22px; }
+.gc button.gc-chip label { font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1px;
+    color: @m_suave; }
+.gc button.gc-chip:hover { border-color: @m_linha2; }
+.gc button.gc-chip:checked { border-color: @m_destaque; background-color: alpha(@m_destaque, 0.10); }
+.gc button.gc-chip:checked label { color: @m_destaque; }
+.gc button.gc-plano { background: none; border: none; box-shadow: none; padding: 4px 6px; }
+.gc button.gc-plano:hover { background-color: @m_card2; }
+.gc button.gc-contorno { background-image: none; background-color: transparent; border: 1px solid @m_linha2;
+    border-radius: 4px; box-shadow: none; padding: 4px 10px; }
+.gc button.gc-contorno label { font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1px; }
+.gc button.gc-contorno:hover { border-color: @m_destaque; }
+
+/* campos */
+.gc entry.gc-campo { background-image: none; background-color: @m_campo; color: @m_texto;
+    border: 1px solid @m_linha; border-radius: 4px; box-shadow: none; padding: 4px 8px; min-height: 28px; }
+.gc entry.gc-campo:focus { border-color: @m_destaque; }
+.gc combobox button { background-image: none; background-color: @m_campo; color: @m_texto;
+    border: 1px solid @m_linha; border-radius: 4px; box-shadow: none; }
+.gc combobox button label, .gc combobox cellview { color: @m_texto; }
+
+/* programador: bases lado a lado */
+.gc button.gc-base { background: none; border: none; border-left: 2px solid transparent; border-radius: 0;
+    box-shadow: none; padding: 3px 8px; }
+.gc button.gc-base:hover { background-color: @m_card2; }
+.gc button.gc-base.sel { border-left-color: @m_destaque; background-color: alpha(@m_destaque, 0.07); }
+.gc button.gc-base label.gc-valor { font-family: "JetBrains Mono", monospace; font-size: 11pt; color: @m_texto; }
+
+/* histórico */
+.gc-historico { border-left: 1px solid @m_linha; }
+.gc-historico list, .gc-historico list row { background-color: transparent; }
+.gc-historico list row { padding: 7px 14px; border-bottom: 1px solid @m_linha; }
+.gc-historico list row:hover { background-color: @m_card; }
+.gc-historico list row:selected { background-color: alpha(@m_destaque, 0.10); }
+.gc label.gc-h-expr { font-family: "JetBrains Mono", monospace; font-size: 8.5pt; color: @m_fraco; }
+.gc label.gc-h-res { font-size: 12.5pt; font-weight: 700; color: @m_texto; }
+
+.gc list, .gc list row { background-color: transparent; }
+.gc list row:hover { background-color: @m_card2; }
+.gc scrolledwindow, .gc viewport { background: transparent; border: none; }
+.gc treeview.view { background-color: @m_campo; color: @m_texto; font-family: "JetBrains Mono", monospace;
+    font-size: 9pt; }
+.gc treeview.view:selected { background-color: alpha(@m_destaque, 0.25); color: @m_texto; }
+.gc treeview.view header button { background-image: none; background-color: @m_card2; color: @m_suave;
+    border: none; border-bottom: 1px solid @m_linha; box-shadow: none; font-family: "JetBrains Mono", monospace;
+    font-size: 8pt; }
+.gc radiobutton label { color: @m_texto; }
+.gc radio { background-image: none; border: 1px solid @m_linha2; background-color: @m_campo; }
+.gc radio:checked { background-color: @m_destaque; border-color: @m_destaque; color: @m_sobre_destaque; }
+.gc check { background-image: none; border: 1px solid @m_linha2; background-color: @m_campo; border-radius: 3px; }
+.gc check:checked { background-color: @m_destaque; border-color: @m_destaque; color: @m_sobre_destaque; }
+popover.gc-pop { background-color: @m_opaco; border: 1px solid @m_linha2; border-radius: 4px; padding: 6px; }
+popover.gc-pop button { background: none; border: none; box-shadow: none; border-radius: 4px; padding: 4px 8px; }
+popover.gc-pop button:hover { background-color: alpha(@m_destaque, 0.15); }
+popover.gc-pop label { color: @m_texto; }
+popover.gc-pop label.gc-fraco { color: @m_fraco; }
+.gc headerbar button.gc-modo { background-image: none; background-color: @m_card; border: 1px solid @m_linha2;
+    border-radius: 4px; box-shadow: none; padding: 2px 10px; }
+.gc headerbar button.gc-modo:hover, .gc headerbar button.gc-modo:checked { border-color: @m_destaque; }
+.gc headerbar button.gc-modo label.gc-modo-nome { font-weight: 700; }
+.gc label.gc-fracao { font-family: "JetBrains Mono", monospace; font-size: 9pt; color: @m_destaque; }
+.gc textview.gc-lista, .gc textview.gc-lista text { background-color: @m_campo; color: @m_texto;
+    font-family: "JetBrains Mono", monospace; font-size: 10.5pt; }
+.gc .gc-lista-borda { border: 1px solid @m_linha; border-radius: 4px; }
+.gc .gc-lista-borda:focus-within { border-color: @m_destaque; }
+.gc label.gc-medida { font-family: "JetBrains Mono", monospace; font-size: 11pt; color: @m_texto; }
+.gc label.gc-feriado { font-family: "JetBrains Mono", monospace; font-size: 8.5pt; color: @m_suave; }
+.gc entry.gc-busca { background-image: none; background-color: @m_campo; color: @m_texto;
+    border: 1px solid @m_linha; border-radius: 4px; box-shadow: none; min-height: 24px; }
+.gc entry.gc-busca:focus { border-color: @m_destaque; }
+.gc-historico button.gc-h-acao { background: none; border: none; box-shadow: none; padding: 0 4px;
+    min-height: 0; min-width: 0; opacity: 0.55; }
+.gc-historico button.gc-h-acao:hover { opacity: 1; background-color: @m_card2; }
+popover.gc-pop calendar { background-color: @m_campo; color: @m_texto; border: none; }
+popover.gc-pop calendar:selected { background-color: @m_destaque; color: @m_sobre_destaque; border-radius: 4px; }
+"""
+
+
+# ------------------------------------------------------------------ utilidades
+def ler_json(caminho, padrao):
+    try:
+        with open(caminho, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return padrao
+
+
+def gravar_json(caminho, dados):
+    try:
+        os.makedirs(os.path.dirname(caminho), exist_ok=True)
+        tmp = caminho + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(dados, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, caminho)
+    except OSError:
+        pass
+
+
+class Tecla(Gtk.Button):
+    def __init__(self, texto, acao, tipo="", dica=None):
+        super().__init__(label=texto)
+        self.acao = acao
+        self.set_can_focus(False)          # o foco fica sempre no visor (teclado físico)
+        classe(self, "gc-tecla", tipo)
+        if dica:
+            self.set_tooltip_text(dica)
+
+
+# ------------------------------------------------------------------ vista dos bits
+class Bits(Gtk.DrawingArea):
+    """Bits do valor do modo programador, 16 por linha; clicar inverte o bit."""
+
+    def __init__(self, ao_clicar):
+        super().__init__()
+        self.valor, self.bits, self.ao_clicar = 0, 64, ao_clicar
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.connect("draw", self.desenhar)
+        self.connect("button-press-event", self.apertou)
+        self.set_size_request(-1, 4 * 30)
+
+    def definir(self, valor, bits):
+        self.valor, self.bits = valor & ((1 << bits) - 1), bits
+        self.set_size_request(-1, max(1, bits // 16) * 30)
+        self.queue_draw()
+
+    def _geometria(self):
+        return (self.get_allocated_width() - 3 * 10) / 16     # 4 grupos de 4, 10 px entre grupos
+
+    def apertou(self, _w, ev):
+        cel = self._geometria()
+        linha = int(ev.y // 30)
+        for grupo in range(4):
+            ini = grupo * (4 * cel + 10)
+            if ini <= ev.x < ini + 4 * cel:
+                col = int((ev.x - ini) // cel)
+                break
+        else:
+            return True
+        linhas = max(1, self.bits // 16)
+        if not 0 <= linha < linhas:
+            return True
+        bit = (linhas - 1 - linha) * 16 + (15 - (grupo * 4 + col))
+        self.ao_clicar(bit)
+        return True
+
+    def desenhar(self, _w, cr):
+        ctx = self.get_style_context()
+        ok, t = ctx.lookup_color("m_texto")
+        ok2, d = ctx.lookup_color("m_destaque")
+        texto = (t.red, t.green, t.blue) if ok else (0.9, 0.9, 0.95)
+        dest = (d.red, d.green, d.blue) if ok2 else (0.96, 0.72, 0)
+        cel = self._geometria()
+        linhas = max(1, self.bits // 16)
+        fonte = Pango.FontDescription.from_string("JetBrains Mono 10")
+        peq = Pango.FontDescription.from_string("JetBrains Mono 6.5")
+        for li in range(linhas):
+            y = li * 30
+            for k in range(16):
+                g, c = divmod(k, 4)
+                x = g * (4 * cel + 10) + c * cel
+                bit = (linhas - 1 - li) * 16 + (15 - k)
+                ligado = (self.valor >> bit) & 1
+                lay = PangoCairo.create_layout(cr)
+                lay.set_font_description(fonte)
+                lay.set_text("1" if ligado else "0", -1)
+                tw, _th = lay.get_pixel_size()
+                if ligado:
+                    cr.set_source_rgb(*dest)
+                else:
+                    cr.set_source_rgba(*texto, 0.35)
+                cr.move_to(x + (cel - tw) / 2, y + 1)
+                PangoCairo.show_layout(cr, lay)
+                if c == 0:
+                    lay2 = PangoCairo.create_layout(cr)
+                    lay2.set_font_description(peq)
+                    lay2.set_text(str(bit), -1)
+                    cr.set_source_rgba(*texto, 0.40)
+                    cr.move_to(x + 1, y + 17)
+                    PangoCairo.show_layout(cr, lay2)
+        return False
+
+
+# ------------------------------------------------------------------ janela
+class Calculadora(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title=NOME)
+        self.estado = ler_json(ESTADO, {})
+        if not isinstance(self.estado.get("tamanhos"), dict):
+            self.estado["tamanhos"] = {}
+        A.definir_precisao(int(self.estado.get("precisao", 15)))
+        self.fracoes = bool(self.estado.get("fracoes", True))
+        self.desfazer, self.refazer = [], []     # Ctrl+Z / Ctrl+Shift+Z no visor
+        self._sem_desfazer = False
+        self._lote = False
+        self._texto_anterior = ""
+        self.set_icon_name("gurim-calculadora")
+        classe(self, "gc")
+        M.aplicar(self, CSS)
+        tela = self.get_screen()
+        if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and tela.get_rgba_visual() is not None \
+                and tela.is_composited():
+            self.set_visual(tela.get_rgba_visual())
+            self.set_app_paintable(True)
+        else:
+            classe(self, "opaco")
+
+        self.av = A.Avaliador("decimal", angulo=self.estado.get("angulo", "graus"))
+        self.avp = A.Avaliador("inteiro", base=int(self.estado.get("base", 10)),
+                               bits=int(self.estado.get("bits", 64)), sinal=bool(self.estado.get("sinal", True)))
+        try:
+            self.av.variaveis["mem"] = Decimal(str(self.estado.get("memoria", "0")))
+        except ArithmeticError:
+            pass
+        self.historico = ler_json(HISTORICO, [])
+        if not isinstance(self.historico, list):
+            self.historico = []
+        self.recem = False            # acabou de apertar "=": número novo começa outra conta
+        self.ultimo_valor = None      # (Decimal, inexato) do último resultado
+        self.ultimo_campo = None
+        self.moedas = CV.Moedas()
+
+        barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+        self.btn_hist = Gtk.ToggleButton(image=Gtk.Image.new_from_icon_name("document-open-recent-symbolic",
+                                                                             Gtk.IconSize.BUTTON),
+                                         tooltip_text="Histórico (Ctrl+H)")
+        self.btn_hist.set_can_focus(False)
+        classe(self.btn_hist, "gc-plano")
+        barra.pack_end(self._menu())
+        barra.pack_end(self.btn_hist)
+        # menu suspenso de modos: botão com o nome do modo atual e a setinha
+        self.btn_modos = self._menu_modos()
+        barra.set_custom_title(self.btn_modos)      # no centro da barra, no lugar do título
+        self.barra = barra
+        barra.show_all()
+        AP.preparar(self, barra, "gc", menus="motor")
+
+        corpo = Gtk.Box()
+        AP.adicionar(self, corpo)
+        principal = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=14, margin_top=4)
+        corpo.pack_start(principal, True, True, 0)
+
+        self.paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+        self.paginas.set_homogeneous(False)
+        principal.pack_start(self.paginas, True, True, 0)
+        self.paginas.add_named(self._pagina_calc(), "calc")
+        self.paginas.add_named(self._pagina_programador(), "programador")
+        self.paginas.add_named(self._pagina_conversoes(), "conversoes")
+        self.paginas.add_named(self._pagina_financeira(), "financeira")
+        self.paginas.add_named(self._pagina_grafico(), "grafico")
+        self.paginas.add_named(self._pagina_datas(), "datas")
+        self.paginas.add_named(self._pagina_estatistica(), "estatistica")
+        self.extras = {"equacoes": PG.Equacoes(self.av), "matrizes": PG.Matrizes(self.av),
+                       "probabilidade": PG.Probabilidade(self.av), "fracoes": PG.Fracoes(self.av),
+                       "geometria": PG.Geometria(self.av)}
+        self.c_grafico = Grafico()
+        self.c_grafico.escuro = M.escuro()
+        self.c_grafico.set_size_request(300, 260)
+        self.extras["calculo"] = PG.Calculo(self.av, self.c_grafico)
+        for k, pg in self.extras.items():
+            self.paginas.add_named(pg, k)
+
+        self.painel_hist = self._painel_historico()
+        self.painel_hist.set_no_show_all(True)
+        corpo.pack_start(self.painel_hist, False, False, 0)
+        mostrar = False                 # o histórico abre escondido; Ctrl+H ou o botão do relógio mostram
+        self.btn_hist.set_active(mostrar)
+        self.btn_hist.connect("toggled", self._hist_alternado)
+
+        self.connect("size-allocate", self._alocou)
+        self.connect("key-press-event", self._tecla)
+        self.connect("set-focus", self._foco)
+        self.connect("delete-event", self._fechando)
+        M.ao_mudar(self._tema_mudou)
+        corpo.show_all()
+        self._mostrar_historico(mostrar)
+        self.modo = None
+        self.set_default_size(*self._tamanho_do_modo("basica"))
+        self.mudar_modo("basica")           # abre sempre no Padrão
+        self._mostrar_memoria()
+
+    # -------------------------------------------------------------- tamanho por modo
+    def _maximizada(self):
+        j = self.get_window()
+        return bool(j and j.get_state() & (Gdk.WindowState.MAXIMIZED | Gdk.WindowState.FULLSCREEN
+                                           | Gdk.WindowState.TILED))
+
+    def _tamanho_do_modo(self, modo):
+        padrao = TAMANHOS.get(modo.split(":")[0], TAMANHOS["basica"])
+        t = self.estado["tamanhos"].get(modo) or padrao
+        try:
+            w, h = max(300, int(t[0])), max(420, int(t[1]))
+        except (TypeError, ValueError, IndexError):
+            w, h = padrao
+        if self.btn_hist.get_active():
+            w += LARGURA_HISTORICO
+        return w, h
+
+    def _guardar_tamanho(self):
+        if not self.modo or not self.get_realized() or self._maximizada():
+            return
+        w, h = self.get_size()
+        if self.btn_hist.get_active():
+            w -= LARGURA_HISTORICO
+        self.estado["tamanhos"][self.modo] = [w, h]
+
+    def _hist_alternado(self, b):
+        if self.get_realized() and not self._maximizada():
+            w, h = self.get_size()
+            self.resize(max(1, w + (LARGURA_HISTORICO if b.get_active() else -LARGURA_HISTORICO)), h)
+        self._mostrar_historico(b.get_active())
+
+    # -------------------------------------------------------------- barra e menu
+    def _menu_modos(self):
+        """Botão "Padrão ▾" na barra: menu com calculadoras, conversores (submenu) e avançados."""
+        menu = Gtk.Menu()
+        self.itens_modo = {}
+        atalho = 1
+
+        def item(chave, nome, onde):
+            nonlocal atalho
+            it = Gtk.CheckMenuItem(label=nome, draw_as_radio=True)
+            if atalho <= 9 and onde is menu and chave in ("basica", "cientifica", "programador", "datas"):
+                it.get_child().set_text(f"{nome}")
+                it.set_tooltip_text(f"Ctrl+{atalho}")
+                atalho += 1
+            it.connect("toggled", lambda i, c=chave: i.get_active() and not getattr(i, "_travado", False)
+                       and self.mudar_modo(c))
+            onde.append(it)
+            self.itens_modo[chave] = it
+
+        def titulo(texto, onde):
+            t = Gtk.MenuItem(label=texto)
+            t.set_sensitive(False)
+            classe(t.get_child(), "gc-rotulo")
+            onde.append(t)
+        for g, nome_g in GRUPOS:
+            if g == "conv":
+                menu.append(Gtk.SeparatorMenuItem())
+                sub = Gtk.Menu()
+                for c, n, gg in MODOS:
+                    if gg == g:
+                        item(c, n, sub)
+                conv = Gtk.MenuItem(label="Conversores")
+                conv.set_submenu(sub)
+                menu.append(conv)
+                menu.append(Gtk.SeparatorMenuItem())
+                continue
+            titulo(nome_g, menu)
+            for c, n, gg in MODOS:
+                if gg == g:
+                    item(c, n, menu)
+        menu.show_all()
+        caixa = Gtk.Box(spacing=6)
+        self.rotulo_btn_modo = rotulo("Padrão", "gc-modo-nome")
+        caixa.pack_start(Gtk.Image.new_from_icon_name("accessories-calculator-symbolic", Gtk.IconSize.MENU),
+                         False, False, 0)
+        caixa.pack_start(self.rotulo_btn_modo, False, False, 0)
+        caixa.pack_start(Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.MENU), False, False, 0)
+        b = Gtk.MenuButton(popup=menu, tooltip_text="Trocar o modo da calculadora (F2)")
+        b.add(caixa)
+        b.set_can_focus(False)
+        classe(b, "gc-modo")
+        return b
+
+    def _alocou(self, *_a):
+        w = self.resultado.get_allocated_width()
+        if w != getattr(self, "_largura_resultado", None):
+            self._largura_resultado = w
+            GLib.idle_add(self._caber_resultado)
+
+    def _menu(self):
+        menu = Gtk.Menu()
+        for texto, acao in (("Copiar resultado", self.copiar_resultado),
+                            ("Limpar histórico", self.limpar_historico), (None, None),
+                            ("precisao", None), ("fracoes", None), (None, None),
+                            ("Atalhos de teclado   F1", self.atalhos),
+                            ("Aparência da janela…", lambda: AP.dialogo(self)),
+                            ("Sobre a Calculadora", self.sobre)):
+            if texto is None:
+                menu.append(Gtk.SeparatorMenuItem())
+                continue
+            if texto == "precisao":
+                sub, grupo = Gtk.Menu(), None
+                for d, nome in ((15, "15 algarismos (padrão)"), (32, "32 algarismos"), (100, "100 algarismos")):
+                    it = Gtk.RadioMenuItem.new_with_label_from_widget(grupo, nome)
+                    grupo = grupo or it
+                    it.set_active(d == A.DIGITOS_EXIBIDOS)
+                    it.connect("toggled", lambda i, dd=d: i.get_active() and self.mudar_precisao(dd))
+                    sub.append(it)
+                item = Gtk.MenuItem(label="Precisão")
+                item.set_submenu(sub)
+                menu.append(item)
+                continue
+            if texto == "fracoes":
+                item = Gtk.CheckMenuItem(label="Mostrar frações (1/3)", active=self.fracoes)
+                item.connect("toggled", lambda i: self.mudar_fracoes(i.get_active()))
+                menu.append(item)
+                continue
+            item = Gtk.MenuItem(label=texto)
+            item.connect("activate", lambda _i, a=acao: a())
+            menu.append(item)
+        menu.show_all()
+        b = Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.BUTTON))
+        b.set_can_focus(False)
+        classe(b, "gc-plano")
+        return b
+
+    def mudar_precisao(self, digitos):
+        A.definir_precisao(digitos)
+        self.recem = False
+        self._expr_mudou(self.expr)
+
+    def mudar_fracoes(self, sim):
+        self.fracoes = sim
+        self._mostrar_fracao(self.ultimo_valor[0] if self.ultimo_valor and self.recem else None)
+
+    def _mostrar_fracao(self, v):
+        txt = TX.texto_fracao(v) if (self.fracoes and v is not None) else ""
+        self.rotulo_fracao.set_text(("FRAÇÃO " + txt) if txt else "")
+        self.rotulo_fracao.set_tooltip_text(txt or None)
+
+    def atalhos(self):
+        d = Gtk.Dialog(title="Atalhos de teclado", transient_for=self, modal=True)
+        d.set_default_size(460, -1)
+        classe(d, "gc")
+        M.aplicar(d, CSS)
+        grade = Gtk.Grid(column_spacing=18, row_spacing=5, margin=16)
+        linhas = [("CALCULAR", None)] + [
+            ("Enter  ou  =", "Calcular"), ("Esc  ou  Ctrl+L", "Limpar"), ("Backspace", "Apagar"),
+            ("Ctrl+Z  /  Ctrl+Shift+Z", "Desfazer / refazer no visor"), ("F9", "Trocar o sinal"),
+            ("Ctrl+V", "Colar (limpa R$, milhares, colunas de planilha somam)"),
+            ("Ctrl+C  /  Ctrl+Shift+C", "Copiar o resultado"), ("* / -", "Viram × ÷ −"),
+            ("^  ou  **", "Potência"), ("%", "Porcentagem (200 + 10% = 220)"),
+            ("Ctrl+D", "Graus / radianos"),
+            ("Ctrl+M  /  Ctrl+R", "Guardar na memória / usar a memória"),
+            ("Ctrl+P  /  Ctrl+Shift+P", "Somar / subtrair da memória"),
+        ] + [("MODOS", None), ("F2", "Abrir o menu de modos")] + \
+            [(f"Ctrl+{i}", n) for i, (_c, n, _g) in enumerate(MODOS[:4], 1)] + [
+            ("Ctrl+PgDown  /  Ctrl+PgUp", "Próximo / modo anterior"),
+            ("HISTÓRICO E JANELA", None), ("Ctrl+H", "Mostrar o histórico"),
+            ("Ctrl+F", "Procurar no histórico"), ("Ctrl+E", "Editar a última conta"),
+            ("F1", "Esta lista"), ("Ctrl+Q  ou  Ctrl+W", "Fechar")]
+        for r, (tecla, desc) in enumerate(linhas):
+            if desc is None:
+                grade.attach(rotulo(tecla, "gc-rotulo"), 0, r, 2, 1)
+                continue
+            grade.attach(rotulo(tecla, "gc-mono"), 0, r, 1, 1)
+            grade.attach(rotulo(desc, "gc-sub"), 1, r, 1, 1)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                                 max_content_height=560)
+        rol.add(grade)
+        d.get_content_area().add(rol)
+        d.show_all()
+        d.connect("response", lambda *_: d.destroy())
+        d.connect("key-press-event", lambda _d, ev: ev.keyval in (Gdk.KEY_Escape, Gdk.KEY_F1) and d.destroy())
+
+    def sobre(self):
+        d = Gtk.AboutDialog(transient_for=self, modal=True, program_name="Gurim Calculadora", version=VERSAO,
+                            logo_icon_name="gurim-calculadora", license_type=Gtk.License.GPL_3_0,
+                            comments="Básica, científica, programador, conversões de unidades e moedas, "
+                                     "financeira, gráfico, datas e estatística, com histórico editável, "
+                                     "frações e até 100 algarismos.")
+        d.set_website("https://gurimos.cloud")
+        d.run()
+        d.destroy()
+
+    def mudar_modo(self, modo):
+        if modo == "conversoes":
+            modo = "conv:" + getattr(self, "cv_cat", "comprimento")
+        if modo not in NOMES:
+            modo = "basica"
+        if modo != self.modo:
+            self._guardar_tamanho()
+            if self.modo is not None and self.get_realized() and not self._maximizada():
+                self.resize(*self._tamanho_do_modo(modo))     # a janela cresce só quando o modo pede
+        self.modo = modo
+        for chave, it in getattr(self, "itens_modo", {}).items():
+            if it.get_active() != (chave == modo):
+                it._travado = True
+                it.set_active(chave == modo)
+                it._travado = False
+        if getattr(self, "rotulo_btn_modo", None) is not None:
+            self.rotulo_btn_modo.set_text(NOMES[modo])
+            self.set_title(f"{NOME} · {NOMES[modo]}")
+        if modo in ("basica", "cientifica"):
+            self.paginas.set_visible_child_name("calc")
+            cient = modo == "cientifica"
+            self.teclado_cient.set_visible(cient)
+            self.linha_cient.set_visible(cient)
+            self.rotulo_modo.set_text("CIENTÍFICA" if cient else "PADRÃO")
+            self.expr.grab_focus_without_selecting()
+            return
+        if modo.startswith("conv:"):
+            cat = modo[5:]
+            self.paginas.set_visible_child_name("conversoes")
+            if cat != self.cv_cat:
+                marcar_chip(self.cv_chips, cat)
+                self._cv_categoria(cat)
+            self.cv_titulo.set_text(NOMES[modo].upper())
+            self.cv_valor.grab_focus()
+            return
+        if modo in ("financeira", "emprestimos"):
+            self.paginas.set_visible_child_name("financeira")
+            emp = modo == "emprestimos"
+            self.fin_fluxo_chips.set_visible(not emp)
+            if emp:
+                self.fin_paginas.set_visible_child_name("parcelas")
+            elif self.fin_paginas.get_visible_child_name() == "parcelas":
+                marcar_chip(self.fin_chips, "juros")
+                self.fin_paginas.set_visible_child_name("juros")
+            return
+        self.paginas.set_visible_child_name(modo)
+        if modo == "programador":
+            self.p_expr.grab_focus_without_selecting()
+        elif modo == "grafico":
+            self.g_campos[0].grab_focus_without_selecting()
+        elif modo == "datas":
+            self.dt_de.grab_focus_without_selecting()
+        elif modo == "estatistica":
+            self.es_texto.grab_focus()
+
+    # -------------------------------------------------------------- básica e científica
+    def _pagina_calc(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        visor = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), "gc-visor destaque")
+        topo = Gtk.Box(spacing=8)
+        self.rotulo_modo = rotulo("PADRÃO", "gc-rotulo")
+        topo.pack_start(self.rotulo_modo, False, False, 0)
+        self.rotulo_mem = rotulo("", "gc-rotulo")
+        topo.pack_start(self.rotulo_mem, False, False, 0)
+        self.rotulo_fracao = rotulo("", "gc-fracao")
+        self.rotulo_fracao.set_selectable(True)
+        self.rotulo_fracao.set_can_focus(False)
+        self.rotulo_fracao.set_ellipsize(Pango.EllipsizeMode.END)
+        topo.pack_start(self.rotulo_fracao, True, True, 0)
+        self.linha_cient = Gtk.Box(spacing=10)
+        mem = Gtk.Box(spacing=4)
+        for txt, acao, dica in (("MC", "MC", "Apagar a memória"), ("MR", "MR", "Usar o valor da memória"),
+                                ("M+", "M+", "Somar à memória"), ("M−", "M-", "Subtrair da memória"),
+                                ("MS", "MS", "Guardar na memória")):
+            b = Gtk.Button(label=txt, tooltip_text=dica)
+            b.set_can_focus(False)
+            classe(b, "gc-chip")
+            b.connect("clicked", lambda _b, a=acao: self.memoria(a))
+            mem.pack_start(b, False, False, 0)
+        self.linha_cient.pack_start(mem, False, False, 0)
+        angulos, self.chips_angulo = chips((("graus", "GRAUS"), ("rad", "RAD"), ("grad", "GRAD")),
+                                           self.av.angulo, self._angulo,
+                                           {"graus": "Graus (360 por volta)", "rad": "Radianos",
+                                            "grad": "Grados (400 por volta)"})
+        self.linha_cient.pack_start(angulos, False, False, 0)
+        topo.pack_end(self.linha_cient, False, False, 0)
+        visor.pack_start(topo, False, False, 0)
+
+        self.expr = classe(Gtk.Entry(xalign=1, placeholder_text="0"), "gc-expr")
+        self.expr.connect("changed", self._expr_mudou)
+        self.expr.connect("activate", lambda *_: self.calcular())
+        self.expr.connect("paste-clipboard", self._colar)
+        self.expr.connect("changed", self._antes_de_mudar)
+        visor.pack_start(self.expr, False, False, 0)
+        linha = Gtk.Box(spacing=6)
+        copiar = Gtk.Button(image=Gtk.Image.new_from_icon_name("edit-copy-symbolic", Gtk.IconSize.BUTTON),
+                            tooltip_text="Copiar o resultado (Ctrl+Shift+C)", valign=Gtk.Align.CENTER)
+        copiar.set_can_focus(False)
+        classe(copiar, "gc-plano")
+        copiar.connect("clicked", lambda *_: self.copiar_resultado())
+        linha.pack_start(copiar, False, False, 0)
+        self.resultado = rotulo("0", "gc-resultado", xalign=1)
+        self.resultado.set_selectable(True)
+        self.resultado.set_can_focus(False)
+        self.resultado.set_ellipsize(Pango.EllipsizeMode.START)
+        linha.pack_start(self.resultado, True, True, 0)
+        visor.pack_start(linha, False, False, 0)
+        caixa.pack_start(visor, False, False, 0)
+
+        teclas = Gtk.Box(spacing=10, homogeneous=False)
+        self.teclado_cient = self._grade([
+            [("sin", "f:sin(", "fn"), ("cos", "f:cos(", "fn"), ("tan", "f:tan(", "fn"), ("π", "i:π", "fn"),
+             ("e", "i:e", "fn")],
+            [("sin⁻¹", "f:asin(", "fn"), ("cos⁻¹", "f:acos(", "fn"), ("tan⁻¹", "f:atan(", "fn"),
+             ("x!", "o:!", "fn"), ("|x|", "f:abs(", "fn")],
+            [("sinh", "f:sinh(", "fn"), ("cosh", "f:cosh(", "fn"), ("tanh", "f:tanh(", "fn"),
+             ("nCr", "f:nCr(", "fn", "Combinações: nCr(n; r)"), ("nPr", "f:nPr(", "fn", "Arranjos: nPr(n; r)")],
+            [("x²", "o:²", "fn"), ("x³", "o:³", "fn"), ("xʸ", "o:^", "fn"), ("eˣ", "f:e^", "fn"),
+             ("10ˣ", "f:10^", "fn")],
+            [("√", "f:√(", "fn"), ("∛", "f:∛(", "fn"), ("ʸ√x", "f:raiz(", "fn", "Raiz enésima: raiz(x; n)"),
+             ("ln", "f:ln(", "fn"), ("log", "f:log(", "fn", "log(x) na base 10; log(x; b) na base b")],
+            [("1/x", "o:⁻¹", "fn"), ("mod", "o: mod ", "fn", "Resto da divisão"),
+             ("×10ˣ", "o:×10^", "fn", "Notação científica"), ("ans", "i:ans", "fn", "Último resultado"),
+             ("mais", "mais", "fn", "Constantes e mais funções")],
+        ], 5)
+        self.teclado_cient.set_size_request(330, -1)
+        teclas.pack_start(self.teclado_cient, False, True, 0)
+        self.teclado_basico = self._grade([
+            [("C", "C", "limpar", "Limpar (Esc)"), ("⌫", "⌫", "fn", "Apagar (Backspace)"), ("(", "i:(", "fn"),
+             (")", "i:)", "fn")],
+            [("√", "f:√(", "fn"), ("x²", "o:²", "fn"), ("%", "o:%", "op", "Porcentagem: 200 + 10% = 220"),
+             ("÷", "o:÷", "op")],
+            [("7", "i:7", "num"), ("8", "i:8", "num"), ("9", "i:9", "num"), ("×", "o:×", "op")],
+            [("4", "i:4", "num"), ("5", "i:5", "num"), ("6", "i:6", "num"), ("−", "o:−", "op")],
+            [("1", "i:1", "num"), ("2", "i:2", "num"), ("3", "i:3", "num"), ("+", "o:+", "op")],
+            [("±", "±", "num", "Trocar o sinal"), ("0", "i:0", "num"), (",", "i:,", "num"),
+             ("=", "=", "igual", "Calcular (Enter)")],
+        ], 4)
+        teclas.pack_start(self.teclado_basico, True, True, 0)
+        caixa.pack_start(teclas, True, True, 0)
+        self._popover_mais()
+        return caixa
+
+    def _grade(self, linhas, colunas):
+        g = Gtk.Grid(row_spacing=6, column_spacing=6, row_homogeneous=True, column_homogeneous=True)
+        for r, linha in enumerate(linhas):
+            c = 0
+            for item in linha:
+                texto, acao, tipo = item[:3]
+                dica = item[3] if len(item) > 3 else None
+                largura = 1
+                if isinstance(acao, tuple):
+                    acao, largura = acao
+                t = Tecla(texto, acao, tipo, dica)
+                t.connect("clicked", self._tecla_clicada)
+                g.attach(t, c, r, largura, 1)
+                c += largura
+                if acao == "mais":
+                    self.btn_mais = t
+        g.set_vexpand(True)
+        return g
+
+    def _popover_mais(self):
+        pop = classe(Gtk.Popover(relative_to=self.btn_mais, position=Gtk.PositionType.TOP), "gc-pop")
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=6)
+        caixa.pack_start(rotulo("CONSTANTES", "gc-rotulo"), False, False, 2)
+        grade = Gtk.Grid(column_spacing=4, row_spacing=0)
+        itens = [("φ", "φ", "razão áurea"), ("τ", "τ", "2π")] + \
+            [(k, k, d) for k, (_v, d) in A.CONSTANTES_FISICAS.items()]
+        for n, (nome, ins, desc) in enumerate(itens):
+            b = Gtk.Button()
+            h = Gtk.Box(spacing=8)
+            h.pack_start(rotulo(nome, "gc-mono", xalign=0), False, False, 0)
+            h.pack_start(rotulo(desc, "gc-fraco", xalign=0), False, False, 0)
+            b.add(h)
+            b.connect("clicked", lambda _b, t=ins: (pop.popdown(), self.inserir(t, "i")))
+            grade.attach(b, n % 2, n // 2, 1, 1)
+        caixa.pack_start(grade, False, False, 0)
+        caixa.pack_start(rotulo("FUNÇÕES", "gc-rotulo"), False, False, 6)
+        grade2 = Gtk.Grid(column_spacing=4)
+        funcoes = [("log₂", "log2(", "logaritmo na base 2"), ("exp", "exp(", "e elevado a x"),
+                   ("piso", "piso(", "arredonda para baixo"), ("teto", "teto(", "arredonda para cima"),
+                   ("arred", "arred(", "arred(x; casas)"), ("mdc", "mdc(", "mdc(a; b)"),
+                   ("mmc", "mmc(", "mmc(a; b)"), ("média", "média(", "média(a; b; …)"),
+                   ("máx", "max(", "max(a; b; …)"), ("mín", "min(", "min(a; b; …)"),
+                   ("asinh", "asinh(", "seno hiperbólico inverso"), ("gama", "gama(", "função gama")]
+        for n, (nome, ins, desc) in enumerate(funcoes):
+            b = Gtk.Button()
+            h = Gtk.Box(spacing=8)
+            h.pack_start(rotulo(nome, "gc-mono", xalign=0), False, False, 0)
+            h.pack_start(rotulo(desc, "gc-fraco", xalign=0), False, False, 0)
+            b.add(h)
+            b.connect("clicked", lambda _b, t=ins: (pop.popdown(), self.inserir(t, "f")))
+            grade2.attach(b, n % 2, n // 2, 1, 1)
+        caixa.pack_start(grade2, False, False, 0)
+        caixa.show_all()
+        pop.add(caixa)
+        self.pop_mais = pop
+
+    def _tecla_clicada(self, t):
+        a = t.acao
+        if a == "mais":
+            self.pop_mais.popup()
+        elif a == "=":
+            self.calcular()
+        elif a == "C":
+            self.limpar()
+        elif a == "⌫":
+            self.apagar()
+        elif a == "±":
+            self.trocar_sinal()
+        else:
+            tipo, _p, txt = a.partition(":")
+            self.inserir(txt, tipo)
+
+    def inserir(self, txt, tipo="i", campo=None):
+        """tipo: i (número/constante: começa conta nova depois do =), o (operador: continua do
+        resultado), f (função: começa conta nova)."""
+        e = campo or self.expr
+        if e is self.expr:
+            if self.recem and tipo in ("i", "f"):
+                e.set_text("")
+            self.recem = False
+        limites = e.get_selection_bounds()
+        if limites:
+            e.delete_text(*limites)
+        pos = e.get_position()
+        e.insert_text(txt, pos)
+        e.set_position(pos + len(txt))
+        e.grab_focus_without_selecting()
+
+    def limpar(self):
+        self.expr.set_text("")
+        self.recem = False
+        self._resultado("0", "")
+        self._mostrar_fracao(None)
+        self.expr.grab_focus_without_selecting()
+
+    # desfazer: um passo por volta do laço principal (set_text = apagar + inserir vira um passo só)
+    def _antes_de_mudar(self, e, *_a):
+        anterior, self._texto_anterior = self._texto_anterior, e.get_text()
+        if self._sem_desfazer or self._lote:
+            return
+        if not self.desfazer or self.desfazer[-1] != anterior:
+            self.desfazer.append(anterior)
+            del self.desfazer[:-200]
+        self.refazer.clear()
+        self._lote = True
+        GLib.idle_add(self._fim_lote)
+
+    def _fim_lote(self):
+        self._lote = False
+        return False
+
+    def desfazer_expr(self, refazer=False):
+        de, para = (self.refazer, self.desfazer) if refazer else (self.desfazer, self.refazer)
+        if not de:
+            return
+        para.append(self.expr.get_text())
+        txt = de.pop()
+        self._sem_desfazer = True
+        self.recem = False
+        self.expr.set_text(txt)
+        self.expr.set_position(-1)
+        self._sem_desfazer = False
+        self._mostrar_fracao(None)
+
+    def _colar(self, e):
+        """Colar inteligente: R$, milhares com espaço, '=' no fim e colunas de planilha (somadas)."""
+        e.stop_emission_by_name("paste-clipboard")
+
+        def recebeu(_c, texto):
+            limpo = TX.colar(texto or "")
+            if limpo:
+                self.inserir(limpo, "i")
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_text(recebeu)
+
+    def apagar(self):
+        e = self.expr
+        self.recem = False
+        limites = e.get_selection_bounds()
+        if limites:
+            e.delete_text(*limites)
+        else:
+            pos = e.get_position()
+            if pos > 0:
+                e.delete_text(pos - 1, pos)
+        e.grab_focus_without_selecting()
+
+    def trocar_sinal(self):
+        e = self.expr
+        txt = e.get_text()
+        if self.recem or not txt:
+            if self.ultimo_valor and txt:
+                v, inex = self.ultimo_valor
+                self.ultimo_valor = (-v, inex)
+                e.set_text(A.para_expressao(-v, inex))
+                e.set_position(-1)
+                self.recem = True
+            return
+        pos = e.get_position()
+        ini = pos
+        while ini > 0 and (txt[ini - 1].isdigit() or txt[ini - 1] in ",."):
+            ini -= 1
+        fim = pos
+        while fim < len(txt) and (txt[fim].isdigit() or txt[fim] in ",."):
+            fim += 1
+        if ini == fim:
+            self.inserir("−", "o")
+            return
+        antes = txt[ini - 1] if ini > 0 else ""
+        if antes in ("−", "-") and (ini == 1 or txt[ini - 2] in "(+−-×*÷/^ "):
+            e.delete_text(ini - 1, ini)          # já é negativo: tira o sinal
+            e.set_position(fim - 1)
+        elif not antes or antes == "(":
+            e.insert_text("−", ini)
+            e.set_position(fim + 1)
+        else:                                    # depois de operador: 5 − 3 vira 5 − (−3)
+            e.insert_text(")", fim)
+            e.insert_text("(−", ini)
+            e.set_position(fim + 3)
+        e.grab_focus_without_selecting()
+
+    def _resultado(self, texto, tipo):
+        """tipo: '' (resultado), 'previa' (enquanto digita) ou 'erro'. Texto longo usa fonte menor
+        (a janela compacta mostra o número inteiro em vez de cortar)."""
+        self.resultado.set_text(texto)
+        ctx = self.resultado.get_style_context()
+        self.resultado.set_attributes(None)
+        for c in ("previa", "erro"):
+            (ctx.add_class if c == tipo else ctx.remove_class)(c)
+        self.resultado.set_tooltip_text(texto if tipo != "previa" else None)
+        GLib.idle_add(self._caber_resultado)
+
+    def _caber_resultado(self, *_a):
+        """Diminui a fonte do resultado até o número caber inteiro (mínimo 12 pt; depois disso corta)."""
+        lab = self.resultado
+        largura = lab.get_allocated_width()
+        texto = lab.get_text()
+        if largura <= 1 or not texto:
+            return False
+        base = lab.get_style_context().get_property("font", Gtk.StateFlags.NORMAL)
+        pt = base.get_size() / Pango.SCALE or 28
+        lay = lab.create_pango_layout(texto)
+        lay.set_font_description(base)
+        w = lay.get_pixel_size()[0]
+        attrs = None
+        if w > largura:
+            novo = max(12.0, pt * largura / w * 0.96)
+            attrs = Pango.AttrList()
+            attrs.insert(Pango.attr_size_new(int(novo * Pango.SCALE)))
+        atual = lab.get_attributes()
+        if (atual is None) != (attrs is None) or attrs is not None:
+            lab.set_attributes(attrs)
+        return False
+
+    def _expr_mudou(self, e):
+        txt = e.get_text().strip()
+        if self.recem:
+            return
+        self._mostrar_fracao(None)
+        if not txt:
+            self._resultado("0", "previa")
+            return
+        try:
+            v = self.av.calcular(txt)
+            self._resultado("= " + A.formatar(v, self.av.inexato), "previa")
+        except A.ErroCalculo:
+            self._resultado("", "previa")
+        except (ArithmeticError, ValueError, RecursionError, OverflowError, MemoryError):
+            self._resultado("", "previa")
+
+    def calcular(self):
+        txt = self.expr.get_text().strip()
+        if not txt:
+            return
+        if self.recem and self.ultimo_valor:
+            return
+        try:
+            v = self.av.calcular(txt)
+        except A.ErroCalculo as erro:
+            self._resultado(str(erro), "erro")
+            return
+        except RecursionError:
+            self._resultado("Expressão longa demais", "erro")
+            return
+        except (ArithmeticError, ValueError, OverflowError, MemoryError):
+            self._resultado("Não deu para calcular", "erro")
+            return
+        inex = self.av.inexato
+        res = A.formatar(v, inex)
+        self.av.variaveis["ans"] = v
+        self.ultimo_valor = (v, inex)
+        self.adicionar_historico(txt, res, A.para_expressao(v, inex), "calc")
+        self.recem = True
+        self.expr.set_text(A.para_expressao(v, inex))
+        self.expr.set_position(-1)
+        self._resultado(res, "")
+        self._mostrar_fracao(v)
+
+    def _angulo(self, valor):
+        self.av.angulo = valor
+        self._expr_mudou(self.expr)
+
+    def memoria(self, acao):
+        mem = self.av.variaveis.get("mem", Decimal(0))
+        if acao == "MC":
+            mem = Decimal(0)
+        elif acao == "MR":
+            self.inserir(A.para_expressao(mem), "i")
+            return
+        else:
+            txt = self.expr.get_text().strip()
+            try:
+                v = self.av.calcular(txt) if txt else (self.ultimo_valor or (Decimal(0), False))[0]
+            except A.ErroCalculo as e:
+                self._resultado(str(e), "erro")
+                return
+            mem = v if acao == "MS" else (mem + v if acao == "M+" else mem - v)
+        self.av.variaveis["mem"] = mem
+        self._mostrar_memoria()
+
+    def _mostrar_memoria(self):
+        mem = self.av.variaveis.get("mem", Decimal(0))
+        self.rotulo_mem.set_text("" if mem.is_zero() else "· M = " + A.formatar(mem, True))
+
+    def copiar_resultado(self):
+        if self.modo == "programador":
+            texto = self.p_resultado.get_text()
+        elif self.modo.startswith("conv:"):
+            texto = self.cv_resultado.get_text()
+        elif self.ultimo_valor and self.recem:
+            texto = A.para_expressao(*self.ultimo_valor)
+        else:
+            texto = self.resultado.get_text().lstrip("= ")
+        if texto:
+            texto = texto.replace(".", "") if self.modo not in ("programador",) else texto
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(texto, -1)
+
+    # -------------------------------------------------------------- programador
+    def _pagina_programador(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        visor = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), "gc-visor destaque")
+        topo = Gtk.Box(spacing=8)
+        topo.pack_start(rotulo("PROGRAMADOR", "gc-rotulo"), False, False, 0)
+        opcoes = Gtk.Box(spacing=10)
+        tam, self.chips_bits = chips(((8, "8"), (16, "16"), (32, "32"), (64, "64")), self.avp.bits, self._bits,
+                                     {8: "Byte", 16: "Palavra (16 bits)", 32: "32 bits", 64: "64 bits"})
+        opcoes.pack_start(rotulo("BITS", "gc-rotulo"), False, False, 0)
+        opcoes.pack_start(tam, False, False, 0)
+        self.chk_sinal = Gtk.ToggleButton(label="COM SINAL", active=self.avp.sinal,
+                                          tooltip_text="Complemento de dois: o bit mais alto é o sinal")
+        self.chk_sinal.set_can_focus(False)
+        classe(self.chk_sinal, "gc-chip")
+        self.chk_sinal.connect("toggled", self._sinal)
+        opcoes.pack_start(self.chk_sinal, False, False, 0)
+        topo.pack_end(opcoes, False, False, 0)
+        visor.pack_start(topo, False, False, 0)
+        self.p_expr = classe(Gtk.Entry(xalign=1, placeholder_text="0"), "gc-expr")
+        self.p_expr.connect("changed", lambda *_: self._p_atualizar())
+        self.p_expr.connect("activate", lambda *_: self.p_calcular())
+        visor.pack_start(self.p_expr, False, False, 0)
+        self.p_resultado = rotulo("0", "gc-resultado gc-mono", xalign=1)
+        self.p_resultado.set_selectable(True)
+        self.p_resultado.set_can_focus(False)
+        self.p_resultado.set_ellipsize(Pango.EllipsizeMode.START)
+        visor.pack_start(self.p_resultado, False, False, 0)
+        caixa.pack_start(visor, False, False, 0)
+
+        meio = Gtk.Box(spacing=10)
+        bases = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0), "gc-card")
+        bases.set_size_request(330, -1)
+        self.p_bases = {}
+        for b, nome in ((16, "HEX"), (10, "DEC"), (8, "OCT"), (2, "BIN")):
+            bt = Gtk.Button()
+            bt.set_can_focus(False)
+            classe(bt, "gc-base")
+            h = Gtk.Box(spacing=10)
+            h.pack_start(rotulo(nome, "gc-rotulo"), False, False, 0)
+            v = rotulo("0", "gc-valor", xalign=1)
+            v.set_ellipsize(Pango.EllipsizeMode.START)
+            h.pack_start(v, True, True, 0)
+            bt.add(h)
+            bt.set_tooltip_text(f"Digitar na base {b}")
+            bt.connect("clicked", lambda _b, base=b: self.mudar_base(base))
+            bases.pack_start(bt, False, False, 0)
+            self.p_bases[b] = (bt, v)
+        meio.pack_start(bases, True, True, 0)
+        cbits = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "gc-card")
+        cbits.pack_start(rotulo("BITS · CLIQUE PARA INVERTER", "gc-rotulo"), False, False, 0)
+        self.p_bits = Bits(self._inverter_bit)
+        cbits.pack_start(self.p_bits, True, True, 0)
+        meio.pack_start(cbits, True, True, 0)
+        caixa.pack_start(meio, False, False, 0)
+
+        self.p_teclas = {}
+        g = Gtk.Grid(row_spacing=6, column_spacing=6, row_homogeneous=True, column_homogeneous=True)
+        linhas = [
+            [("AND", "o: and ", "fn", "E bit a bit (&)"), ("OR", "o: or ", "fn", "Ou bit a bit (|)"),
+             ("XOR", "o: xor ", "fn", "Ou exclusivo"), ("NOT", "i:~", "fn", "Inverte os bits (~)"),
+             ("≪", "o:<<", "fn", "Desloca à esquerda"), ("≫", "o:>>", "fn", "Desloca à direita")],
+            [("A", "i:A", "num"), ("B", "i:B", "num"), ("7", "i:7", "num"), ("8", "i:8", "num"), ("9", "i:9", "num"),
+             ("÷", "o:÷", "op", "Divisão inteira")],
+            [("C", "i:C", "num"), ("D", "i:D", "num"), ("4", "i:4", "num"), ("5", "i:5", "num"), ("6", "i:6", "num"),
+             ("×", "o:×", "op")],
+            [("E", "i:E", "num"), ("F", "i:F", "num"), ("1", "i:1", "num"), ("2", "i:2", "num"), ("3", "i:3", "num"),
+             ("−", "o:−", "op")],
+            [("(", "i:(", "fn"), (")", "i:)", "fn"), ("0", "i:0", "num"), ("mod", "o: mod ", "fn", "Resto"),
+             ("xʸ", "o:^", "fn", "Potência"), ("+", "o:+", "op")],
+            [("CE", "C", "limpar", "Limpar (Esc)"), ("⌫", "⌫", "fn", "Apagar"), ("±", "o:−", "fn", "Negativo"),
+             ("=", "=", "igual", "Calcular (Enter)")],
+        ]
+        for r, linha in enumerate(linhas):
+            c = 0
+            for texto, acao, tipo, *dica in linha:
+                t = Tecla(texto, acao, tipo, dica[0] if dica else None)
+                t.connect("clicked", self._p_tecla)
+                largura = 3 if acao == "=" else 1
+                g.attach(t, c, r, largura, 1)
+                c += largura
+                self.p_teclas[texto] = t
+        g.set_vexpand(True)
+        caixa.pack_start(g, True, True, 0)
+        self._p_marcar_base()
+        self.p_bits.definir(0, self.avp.bits)
+        return caixa
+
+    def _p_tecla(self, t):
+        a = t.acao
+        e = self.p_expr
+        if a == "=":
+            self.p_calcular()
+        elif a == "C":
+            e.set_text("")
+        elif a == "⌫":
+            limites = e.get_selection_bounds()
+            if limites:
+                e.delete_text(*limites)
+            elif e.get_position() > 0:
+                p = e.get_position()
+                e.delete_text(p - 1, p)
+        else:
+            tipo, _p, txt = a.partition(":")
+            self.inserir(txt, tipo, campo=e)
+        e.grab_focus_without_selecting()
+
+    def _p_valor(self):
+        txt = self.p_expr.get_text().strip()
+        if not txt:
+            return 0, ""
+        try:
+            return self.avp.calcular(txt), ""
+        except A.ErroCalculo as e:
+            return None, str(e)
+        except (ArithmeticError, ValueError, RecursionError, MemoryError):
+            return None, "Não deu para calcular"
+
+    def _p_atualizar(self, valor=None):
+        v, erro = (valor, "") if valor is not None else self._p_valor()
+        ctx = self.p_resultado.get_style_context()
+        if v is None:
+            self.p_resultado.set_text(erro)
+            ctx.add_class("erro")
+            return
+        ctx.remove_class("erro")
+        b = self.avp.base
+        self.p_resultado.set_text(A.formatar_base(v, b, self.avp.bits))
+        for base, (_bt, lab) in self.p_bases.items():
+            lab.set_text(A.formatar_base(v, base, self.avp.bits))
+        self.p_bits.definir(v, self.avp.bits)
+
+    def p_calcular(self):
+        txt = self.p_expr.get_text().strip()
+        v, erro = self._p_valor()
+        if v is None or not txt:
+            self._p_atualizar()
+            return
+        self.avp.variaveis["ans"] = v
+        b = self.avp.base
+        res = A.formatar_base(v, b, self.avp.bits)
+        nome = {16: "hex", 10: "dec", 8: "oct", 2: "bin"}[b]
+        self.adicionar_historico(f"{txt}  ({nome})", res, str(v), "prog")
+        self.p_expr.set_text(A.formatar_base(v, b, self.avp.bits, agrupar=False))
+        self.p_expr.set_position(-1)
+
+    def mudar_base(self, base):
+        v, _erro = self._p_valor()
+        self.avp.base = base
+        if v is not None and self.p_expr.get_text().strip():
+            self.p_expr.set_text(A.formatar_base(v, base, self.avp.bits, agrupar=False))
+            self.p_expr.set_position(-1)
+        elif v is None:
+            self.p_expr.set_text("")
+        self._p_marcar_base()
+        self._p_atualizar()
+
+    def _p_marcar_base(self):
+        b = self.avp.base
+        for base, (bt, _l) in self.p_bases.items():
+            (bt.get_style_context().add_class if base == b else bt.get_style_context().remove_class)("sel")
+        validos = "0123456789ABCDEF"[:b]
+        for texto, t in self.p_teclas.items():
+            if len(texto) == 1 and texto in "0123456789ABCDEF" and t.acao.startswith("i:"):
+                t.set_sensitive(texto in validos)
+
+    def _bits(self, bits):
+        self.avp.bits = bits
+        self._p_atualizar()
+
+    def _sinal(self, b):
+        self.avp.sinal = b.get_active()
+        self._p_atualizar()
+
+    def _inverter_bit(self, bit):
+        if bit >= self.avp.bits:
+            return
+        v, _e = self._p_valor()
+        if v is None:
+            v = 0
+        v = self.avp.ajustar_palavra(v ^ (1 << bit))
+        self.p_expr.set_text(A.formatar_base(v, self.avp.base, self.avp.bits, agrupar=False))
+        self.p_expr.set_position(-1)
+
+    # -------------------------------------------------------------- conversões
+    def _pagina_conversoes(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        cats = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=4, row_spacing=4,
+                           max_children_per_line=12, homogeneous=False)
+        opcoes = [(c, CV.CATEGORIAS[c][0].upper()) for c in CV.ORDEM] + [("moedas", "MOEDAS")]
+        self.cv_cat = self.estado.get("conversao", "comprimento")
+        if self.cv_cat not in dict(opcoes):
+            self.cv_cat = "comprimento"
+        caixa_chips, self.cv_chips = chips(opcoes, self.cv_cat, self._cv_categoria)
+        for b in list(caixa_chips.get_children()):
+            caixa_chips.remove(b)
+            cats.add(b)
+        cats.set_no_show_all(True)            # a categoria vem do modo escolhido no menu
+        self.cv_titulo = rotulo("", "gc-rotulo")      # o nome da categoria já está no botão de modo
+
+        card = classe(Gtk.Grid(column_spacing=12, row_spacing=8), "gc-visor destaque")
+        card.attach(rotulo("DE", "gc-rotulo"), 0, 0, 1, 1)
+        self.cv_valor = classe(Gtk.Entry(text="1", xalign=1), "gc-expr")
+        self.cv_valor.set_hexpand(True)
+        self.cv_valor.connect("changed", lambda *_: self._cv_calcular())
+        card.attach(self.cv_valor, 0, 1, 1, 1)
+        self.cv_de = Gtk.ComboBoxText()
+        self.cv_de.set_size_request(240, -1)
+        self.cv_de.connect("changed", lambda *_: self._cv_calcular())
+        card.attach(self.cv_de, 1, 1, 1, 1)
+        trocar = Gtk.Button(label="⇅  TROCAR", tooltip_text="Inverter as unidades", halign=Gtk.Align.END)
+        trocar.set_can_focus(False)
+        classe(trocar, "gc-contorno")
+        trocar.connect("clicked", lambda *_: self._cv_trocar())
+        card.attach(trocar, 1, 2, 1, 1)
+        card.attach(rotulo("PARA", "gc-rotulo"), 0, 2, 1, 1)
+        self.cv_resultado = rotulo("", "gc-resultado", xalign=1)
+        self.cv_resultado.set_selectable(True)
+        self.cv_resultado.set_can_focus(False)
+        self.cv_resultado.set_ellipsize(Pango.EllipsizeMode.START)
+        card.attach(self.cv_resultado, 0, 3, 1, 1)
+        self.cv_para = Gtk.ComboBoxText()
+        self.cv_para.connect("changed", lambda *_: self._cv_calcular())
+        card.attach(self.cv_para, 1, 3, 1, 1)
+        self.cv_status = rotulo("", "gc-sub", wrap=True)
+        card.attach(self.cv_status, 0, 4, 1, 1)
+        self.cv_atualizar = Gtk.Button(label="ATUALIZAR COTAÇÕES", halign=Gtk.Align.END,
+                                       tooltip_text="Baixa as cotações do dia (precisa de internet)")
+        self.cv_atualizar.set_can_focus(False)
+        classe(self.cv_atualizar, "gc-contorno")
+        self.cv_atualizar.connect("clicked", lambda *_: self._cv_carregar_moedas(atualizar=True))
+        card.attach(self.cv_atualizar, 1, 4, 1, 1)
+        caixa.pack_start(card, False, False, 0)
+
+        caixa.pack_start(rotulo("TODAS AS UNIDADES · CLIQUE PARA ESCOLHER", "gc-rotulo"), False, False, 0)
+        rolagem = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        rolagem.set_vexpand(True)
+        self.cv_lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        classe(self.cv_lista, "gc-card")
+        self.cv_lista.connect("row-activated", self._cv_escolher_linha)
+        rolagem.add(self.cv_lista)
+        caixa.pack_start(rolagem, True, True, 0)
+        self._cv_preencher()
+        return caixa
+
+    def _cv_unidades(self):
+        if self.cv_cat == "moedas":
+            return [(c, f"{c} · {n}") for c, n in CV.MOEDAS]
+        return [(i, n) for i, n, _f in CV.unidades(self.cv_cat)]
+
+    def _cv_preencher(self):
+        self._cv_travar = True
+        for combo in (self.cv_de, self.cv_para):
+            combo.remove_all()
+            for i, n in self._cv_unidades():
+                combo.append(i, n)
+        de, para = self.estado.get("conv_" + self.cv_cat, CV.PADROES[self.cv_cat])
+        if not self.cv_de.set_active_id(de):
+            self.cv_de.set_active(0)
+        if not self.cv_para.set_active_id(para):
+            self.cv_para.set_active(1)
+        self._cv_travar = False
+        moedas = self.cv_cat == "moedas"
+        self.cv_atualizar.set_no_show_all(True)
+        self.cv_atualizar.set_visible(moedas and self.moedas.disponivel())
+        self.cv_status.set_no_show_all(True)
+        self.cv_status.set_visible(moedas)
+        self.cv_lista.foreach(lambda w: self.cv_lista.remove(w))
+        self.cv_linhas = {}
+        for i, n in self._cv_unidades():
+            linha = Gtk.ListBoxRow()
+            linha.uid = i
+            h = Gtk.Box(spacing=12, margin=4)
+            h.pack_start(rotulo(n, "gc-sub"), True, True, 0)
+            v = rotulo("", "gc-mono", xalign=1)
+            v.set_selectable(False)
+            h.pack_start(v, False, False, 0)
+            linha.add(h)
+            self.cv_lista.add(linha)
+            self.cv_linhas[i] = v
+        self.cv_lista.show_all()
+        if moedas and not self.moedas.taxas:
+            self._cv_carregar_moedas()
+        self._cv_calcular()
+
+    def _cv_categoria(self, cat):
+        self.cv_cat = cat
+        self._cv_preencher()
+
+    def _cv_trocar(self):
+        de, para = self.cv_de.get_active_id(), self.cv_para.get_active_id()
+        self._cv_travar = True
+        self.cv_de.set_active_id(para)
+        self._cv_travar = False
+        self.cv_para.set_active_id(de)
+
+    def _cv_escolher_linha(self, _l, linha):
+        self.cv_para.set_active_id(linha.uid)
+
+    def _cv_carregar_moedas(self, atualizar=False):
+        if not self.moedas.disponivel():
+            self.cv_status.set_text("Para converter moedas, instale o pacote qalc (Qalculate).")
+            return
+        self.cv_status.set_text("Atualizando as cotações…" if atualizar else "Lendo as cotações…")
+        self.cv_atualizar.set_sensitive(False)
+
+        def pronto(ok, msg):
+            self.cv_atualizar.set_sensitive(True)
+            data = self.moedas.data_cotacoes()
+            if ok:
+                self.cv_status.set_text(f"Cotações do Banco Central Europeu de {data}. Funciona sem internet "
+                                        "com as últimas cotações baixadas." if data else
+                                        "Cotações carregadas.")
+            else:
+                self.cv_status.set_text(msg)
+            if atualizar and ok and data:
+                self.cv_status.set_text(f"Cotações atualizadas (BCE, {data}).")
+            self._cv_calcular()
+        self.moedas.carregar(pronto, atualizar)
+
+    def _cv_calcular(self):
+        if getattr(self, "_cv_travar", False):
+            return
+        de, para = self.cv_de.get_active_id(), self.cv_para.get_active_id()
+        if not de or not para:
+            return
+        self.estado["conv_" + self.cv_cat] = [de, para]
+        txt = self.cv_valor.get_text().strip()
+        if not txt:
+            self.cv_resultado.set_text("")
+            for lab in self.cv_linhas.values():
+                lab.set_text("")
+            return
+        try:
+            valor = self.av.calcular(txt)
+            if self.cv_cat == "moedas":
+                if not self.moedas.taxas:
+                    self.cv_resultado.set_text("…")
+                    return
+                r = self.moedas.converter(valor, de, para)
+                self.cv_resultado.set_text(self._fmt_moeda(r, para))
+                for i, lab in self.cv_linhas.items():
+                    try:
+                        lab.set_text(self._fmt_moeda(self.moedas.converter(valor, de, i), i))
+                    except A.ErroCalculo:
+                        lab.set_text("—")
+                return
+            r, inex = CV.converter(valor, self.cv_cat, de, para)
+            self.cv_resultado.set_text(A.formatar(r, inex, digitos=12 if inex else None))
+            for i, lab in self.cv_linhas.items():
+                v, ie = CV.converter(valor, self.cv_cat, de, i)
+                lab.set_text(A.formatar(v, ie, digitos=12 if ie else None))
+        except A.ErroCalculo as e:
+            self.cv_resultado.set_text(str(e))
+        except (ArithmeticError, ValueError, ZeroDivisionError):
+            self.cv_resultado.set_text("—")
+
+    @staticmethod
+    def _fmt_moeda(v, cod):
+        if cod == "BTC":
+            return A.formatar(v, True, digitos=8) + " BTC"
+        q = v.quantize(Decimal("0.01") if abs(v) >= 1 else Decimal("0.0001"))
+        inteiro, _p, frac = format(abs(q), "f").partition(".")
+        return ("−" if q < 0 else "") + A._agrupar(inteiro) + "," + frac + " " + cod
+
+    # -------------------------------------------------------------- financeira
+    def _campo(self, texto="", dica=None, largura=12):
+        e = classe(Gtk.Entry(text=texto, width_chars=largura, xalign=1), "gc-campo")
+        if dica:
+            e.set_placeholder_text(dica)
+        e.connect("changed", lambda *_: self._fin_calcular())
+        return e
+
+    def _combo(self, opcoes, ativo):
+        c = Gtk.ComboBoxText()
+        for k, t in opcoes:
+            c.append(k, t)
+        c.set_active_id(ativo)
+        c.connect("changed", lambda *_: self._fin_calcular())
+        return c
+
+    def _resultado_fin(self, titulo, grande=False):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        caixa.pack_start(rotulo(titulo.upper(), "gc-rotulo"), False, False, 0)
+        v = rotulo("—", "gc-grande" if grande else "gc-medio", wrap=True)
+        v.set_selectable(True)
+        v.set_can_focus(False)
+        caixa.pack_start(v, False, False, 0)
+        return caixa, v
+
+    def _pagina_financeira(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.fin_paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=100)
+        sub, self.fin_chips = chips((("juros", "JUROS"), ("parcelas", "PARCELAS"), ("porcentagem", "PORCENTAGEM"),
+                                     ("taxas", "TAXAS"), ("fluxo", "VPL · TIR"), ("meta", "META"),
+                                     ("inflacao", "INFLAÇÃO")), "juros",
+                                    lambda v: self.fin_paginas.set_visible_child_name(v))
+        fluxo_chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=4, row_spacing=4,
+                                  max_children_per_line=8, homogeneous=False)
+        for b in list(sub.get_children()):
+            sub.remove(b)
+            if b is not self.fin_chips["parcelas"]:       # parcelas é o modo Empréstimos
+                fluxo_chips.add(b)
+        fluxo_chips.set_no_show_all(True)
+        fluxo_chips.show_all()
+        self.fin_fluxo_chips = fluxo_chips
+        caixa.pack_start(fluxo_chips, False, False, 0)
+        caixa.pack_start(self.fin_paginas, True, True, 0)
+        meses_anos = (("mes", "ao mês"), ("ano", "ao ano"))
+        per = (("mes", "meses"), ("ano", "anos"))
+
+        # juros
+        j = Gtk.Box(spacing=14)
+        form = classe(Gtk.Grid(column_spacing=10, row_spacing=10), "gc-card")
+        form.attach(rotulo("JUROS", "gc-rotulo"), 0, 0, 3, 1)
+        tipo = Gtk.Box(spacing=14)
+        self.fj_composto = Gtk.RadioButton.new_with_label(None, "Compostos")
+        self.fj_simples = Gtk.RadioButton.new_with_label_from_widget(self.fj_composto, "Simples")
+        for r in (self.fj_composto, self.fj_simples):
+            r.connect("toggled", lambda *_: self._fin_calcular())
+            tipo.pack_start(r, False, False, 0)
+        form.attach(tipo, 0, 1, 3, 1)
+        self.fj_capital = self._campo("1000")
+        self.fj_taxa = self._campo("1")
+        self.fj_taxa_un = self._combo(meses_anos, "mes")
+        self.fj_periodo = self._campo("12")
+        self.fj_periodo_un = self._combo(per, "mes")
+        self.fj_aporte = self._campo("0")
+        for n, (t, w, extra) in enumerate((("Capital inicial (R$)", self.fj_capital, None),
+                                           ("Taxa de juros (%)", self.fj_taxa, self.fj_taxa_un),
+                                           ("Período", self.fj_periodo, self.fj_periodo_un),
+                                           ("Aporte por período (R$)", self.fj_aporte, None)), start=2):
+            form.attach(rotulo(t, "gc-sub"), 0, n, 1, 1)
+            form.attach(w, 1, n, 1, 1)
+            if extra:
+                form.attach(extra, 2, n, 1, 1)
+        j.pack_start(form, False, False, 0)
+        res = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14), "gc-visor destaque")
+        c1, self.fj_montante = self._resultado_fin("Montante final", True)
+        c2, self.fj_juros = self._resultado_fin("Juros ganhos")
+        c3, self.fj_investido = self._resultado_fin("Total investido")
+        for c in (c1, c2, c3):
+            res.pack_start(c, False, False, 0)
+        self.fj_nota = rotulo("", "gc-fraco", wrap=True)
+        res.pack_start(self.fj_nota, False, False, 0)
+        j.pack_start(res, True, True, 0)
+        self.fin_paginas.add_named(j, "juros")
+
+        # parcelas
+        p = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        cima = Gtk.Box(spacing=14)
+        form = classe(Gtk.Grid(column_spacing=10, row_spacing=10), "gc-card")
+        form.attach(rotulo("FINANCIAMENTO", "gc-rotulo"), 0, 0, 3, 1)
+        tipo = Gtk.Box(spacing=14)
+        self.fp_price = Gtk.RadioButton.new_with_label(None, "Price (parcelas iguais)")
+        self.fp_sac = Gtk.RadioButton.new_with_label_from_widget(self.fp_price, "SAC")
+        for r in (self.fp_price, self.fp_sac):
+            r.connect("toggled", lambda *_: self._fin_calcular())
+            tipo.pack_start(r, False, False, 0)
+        form.attach(tipo, 0, 1, 3, 1)
+        self.fp_valor = self._campo("10000")
+        self.fp_taxa = self._campo("1,99")
+        self.fp_taxa_un = self._combo(meses_anos, "mes")
+        self.fp_n = self._campo("24")
+        for n, (t, w, extra) in enumerate((("Valor financiado (R$)", self.fp_valor, None),
+                                           ("Taxa de juros (%)", self.fp_taxa, self.fp_taxa_un),
+                                           ("Parcelas (meses)", self.fp_n, None)), start=2):
+            form.attach(rotulo(t, "gc-sub"), 0, n, 1, 1)
+            form.attach(w, 1, n, 1, 1)
+            if extra:
+                form.attach(extra, 2, n, 1, 1)
+        cima.pack_start(form, False, False, 0)
+        res = classe(Gtk.Grid(column_spacing=24, row_spacing=12), "gc-visor destaque")
+        c1, self.fp_parcela = self._resultado_fin("Parcela", True)
+        self.fp_parcela_tit = c1.get_children()[0]
+        c2, self.fp_total = self._resultado_fin("Total pago")
+        c3, self.fp_juros = self._resultado_fin("Juros pagos")
+        res.attach(c1, 0, 0, 2, 1)
+        res.attach(c2, 0, 1, 1, 1)
+        res.attach(c3, 1, 1, 1, 1)
+        res.set_hexpand(True)
+        cima.pack_start(res, True, True, 0)
+        p.pack_start(cima, False, False, 0)
+        self.fp_tabela = Gtk.ListStore(str, str, str, str, str)
+        tv = Gtk.TreeView(model=self.fp_tabela)
+        for i, t in enumerate(("Nº", "PARCELA", "JUROS", "AMORTIZAÇÃO", "SALDO")):
+            cel = Gtk.CellRendererText(xalign=1)
+            col = Gtk.TreeViewColumn(t, cel, text=i)
+            col.set_expand(i > 0)
+            col.set_alignment(1)
+            tv.append_column(col)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        rol.set_vexpand(True)
+        rol.add(tv)
+        p.pack_start(rol, True, True, 0)
+        self.fin_paginas.add_named(p, "parcelas")
+
+        # porcentagem
+        pc = Gtk.Grid(column_spacing=12, row_spacing=12, column_homogeneous=True)
+
+        def bloco(titulo, campos, saida):
+            c = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "gc-card")
+            c.pack_start(rotulo(titulo.upper(), "gc-rotulo"), False, False, 0)
+            h = Gtk.Box(spacing=8)
+            for item in campos:
+                if isinstance(item, str):
+                    h.pack_start(rotulo(item, "gc-sub"), False, False, 0)
+                else:
+                    item.set_width_chars(8)
+                    h.pack_start(item, False, False, 0)
+            c.pack_start(h, False, False, 0)
+            c.pack_start(saida, False, False, 0)
+            return c
+        self.pp_p, self.pp_x = self._campo("15"), self._campo("200")
+        self.pp_r1 = rotulo("—", "gc-medio")
+        self.pq_a, self.pq_b = self._campo("30"), self._campo("120")
+        self.pq_r = rotulo("—", "gc-medio")
+        self.pv_a, self.pv_b = self._campo("80"), self._campo("100")
+        self.pv_r = rotulo("—", "gc-medio")
+        self.pd_preco, self.pd_pct = self._campo("250"), self._campo("20")
+        self.pd_r = rotulo("—", "gc-medio", wrap=True)
+        pc.attach(bloco("Quanto é", [self.pp_p, "% de", self.pp_x], self.pp_r1), 0, 0, 1, 1)
+        pc.attach(bloco("Quantos por cento", [self.pq_a, "é quanto % de", self.pq_b], self.pq_r), 1, 0, 1, 1)
+        pc.attach(bloco("Variação", ["de", self.pv_a, "para", self.pv_b], self.pv_r), 0, 1, 1, 1)
+        pc.attach(bloco("Desconto e acréscimo", ["preço", self.pd_preco, "com", self.pd_pct, "%"], self.pd_r),
+                  1, 1, 1, 1)
+        self.fin_paginas.add_named(pc, "porcentagem")
+
+        # taxas equivalentes
+        tx = classe(Gtk.Grid(column_spacing=10, row_spacing=10), "gc-card")
+        tx.set_halign(Gtk.Align.START)
+        tx.set_valign(Gtk.Align.START)
+        tx.attach(rotulo("TAXA EQUIVALENTE (JUROS COMPOSTOS)", "gc-rotulo"), 0, 0, 3, 1)
+        self.ft_taxa = self._campo("1")
+        self.ft_un = self._combo(meses_anos, "mes")
+        tx.attach(rotulo("Taxa (%)", "gc-sub"), 0, 1, 1, 1)
+        tx.attach(self.ft_taxa, 1, 1, 1, 1)
+        tx.attach(self.ft_un, 2, 1, 1, 1)
+        self.ft_r = rotulo("—", "gc-grande")
+        self.ft_r.set_selectable(True)
+        tx.attach(self.ft_r, 0, 2, 3, 1)
+        self.ft_nota = rotulo("", "gc-fraco", wrap=True)
+        tx.attach(self.ft_nota, 0, 3, 3, 1)
+        self.fin_paginas.add_named(tx, "taxas")
+
+        # VPL e TIR
+        fx = Gtk.Box(spacing=14)
+        form = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "gc-card")
+        form.pack_start(rotulo("FLUXO DE CAIXA", "gc-rotulo"), False, False, 0)
+        nota = rotulo("Um valor por período; o primeiro é o investimento (negativo).", "gc-fraco", wrap=True)
+        nota.set_max_width_chars(28)
+        form.pack_start(nota, False, False, 0)
+        quadro, self.fx_lista = self._lista("−10000\n3000\n4000\n5000\n2000", self._fin_calcular)
+        quadro.set_size_request(200, 170)
+        form.pack_start(quadro, True, True, 0)
+        h = Gtk.Box(spacing=8)
+        h.pack_start(rotulo("Taxa (% ao período)", "gc-sub"), False, False, 0)
+        self.fx_taxa = self._campo("10", largura=7)
+        h.pack_end(self.fx_taxa, False, False, 0)
+        form.pack_start(h, False, False, 0)
+        fx.pack_start(form, False, False, 0)
+        res = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14), "gc-visor destaque")
+        c1, self.fx_vpl = self._resultado_fin("VPL · valor presente", True)
+        c2, self.fx_tir = self._resultado_fin("TIR · taxa de retorno")
+        c3, self.fx_payback = self._resultado_fin("Payback")
+        for c in (c1, c2, c3):
+            res.pack_start(c, False, False, 0)
+        self.fx_nota = rotulo("", "gc-fraco", wrap=True)
+        res.pack_start(self.fx_nota, False, False, 0)
+        fx.pack_start(res, True, True, 0)
+        self.fin_paginas.add_named(fx, "fluxo")
+
+        # meta de investimento
+        mt = Gtk.Box(spacing=14)
+        form = classe(Gtk.Grid(column_spacing=10, row_spacing=10), "gc-card")
+        form.attach(rotulo("META DE INVESTIMENTO", "gc-rotulo"), 0, 0, 3, 1)
+        self.fm_meta = self._campo("100000", largura=10)
+        self.fm_inicial = self._campo("0", largura=10)
+        self.fm_taxa = self._campo("0,8", largura=10)
+        self.fm_taxa_un = self._combo(meses_anos, "mes")
+        self.fm_prazo = self._campo("120", largura=10)
+        self.fm_aporte = self._campo("500", largura=10)
+        for n, (t, w, extra) in enumerate((("Quero juntar (R$)", self.fm_meta, None),
+                                           ("Já tenho (R$)", self.fm_inicial, None),
+                                           ("Rendimento (%)", self.fm_taxa, self.fm_taxa_un),
+                                           ("Em quantos meses", self.fm_prazo, None),
+                                           ("Ou aportando (R$/mês)", self.fm_aporte, None)), start=1):
+            form.attach(rotulo(t, "gc-sub"), 0, n, 1, 1)
+            form.attach(w, 1, n, 1, 1)
+            if extra:
+                form.attach(extra, 2, n, 1, 1)
+        mt.pack_start(form, False, False, 0)
+        res = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14), "gc-visor destaque")
+        c1, self.fm_r_aporte = self._resultado_fin("Aporte por mês", True)
+        c2, self.fm_r_tempo = self._resultado_fin("Tempo com esse aporte")
+        c3, self.fm_r_juros = self._resultado_fin("Vem dos juros")
+        for c in (c1, c2, c3):
+            res.pack_start(c, False, False, 0)
+        mt.pack_start(res, True, True, 0)
+        self.fin_paginas.add_named(mt, "meta")
+
+        # inflação
+        inf = Gtk.Box(spacing=14)
+        form = classe(Gtk.Grid(column_spacing=10, row_spacing=10), "gc-card")
+        form.attach(rotulo("INFLAÇÃO E PODER DE COMPRA", "gc-rotulo"), 0, 0, 2, 1)
+        self.fi_valor = self._campo("1000")
+        self.fi_taxa = self._campo("4,5")
+        self.fi_anos = self._campo("10")
+        for n, (t, w) in enumerate((("Valor (R$)", self.fi_valor), ("Inflação (% ao ano)", self.fi_taxa),
+                                    ("Anos", self.fi_anos)), start=1):
+            form.attach(rotulo(t, "gc-sub"), 0, n, 1, 1)
+            form.attach(w, 1, n, 1, 1)
+        inf.pack_start(form, False, False, 0)
+        res = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14), "gc-visor destaque")
+        c1, self.fi_r_futuro = self._resultado_fin("Preço corrigido no futuro", True)
+        c2, self.fi_r_hoje = self._resultado_fin("Esse valor, em dinheiro de hoje")
+        c3, self.fi_r_perda = self._resultado_fin("Poder de compra perdido")
+        for c in (c1, c2, c3):
+            res.pack_start(c, False, False, 0)
+        inf.pack_start(res, True, True, 0)
+        self.fin_paginas.add_named(inf, "inflacao")
+        GLib.idle_add(self._fin_calcular)
+        return caixa
+
+    def _lista(self, texto, ao_mudar):
+        """Caixa de texto de várias linhas (listas de valores), com a borda do motor."""
+        tv = classe(Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, left_margin=8, right_margin=8, top_margin=6,
+                                 bottom_margin=6, accepts_tab=False), "gc-lista")
+        tv.get_buffer().set_text(texto)
+        tv.get_buffer().connect("changed", lambda *_: ao_mudar())
+        rol = classe(Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC), "gc-lista-borda")
+        rol.add(tv)
+        return rol, tv
+
+    def _fluxos(self):
+        txt = self.fx_lista.get_buffer().props.text
+        vals, _p = ES.ler(txt, self.av)
+        return vals
+
+    def _num(self, campo, padrao=None):
+        txt = campo.get_text().strip()
+        if not txt:
+            if padrao is not None:
+                return padrao
+            raise A.ErroCalculo("Preencha os campos")
+        return self.av.calcular(txt)
+
+    def _fin_calcular(self):
+        if not hasattr(self, "ft_nota"):
+            return False
+        d = FN.dinheiro
+        # juros
+        try:
+            cap, taxa, n = self._num(self.fj_capital), self._num(self.fj_taxa), self._num(self.fj_periodo)
+            tu, pu = self.fj_taxa_un.get_active_id(), self.fj_periodo_un.get_active_id()
+            composto = self.fj_composto.get_active()
+            self.fj_aporte.set_sensitive(composto)
+            if composto:
+                r = FN.juros_compostos(cap, taxa, n, self._num(self.fj_aporte, Decimal(0)), tu, pu)
+                self.fj_investido.set_text(d(r["investido"]))
+            else:
+                r = FN.juros_simples(cap, taxa, n, tu, pu)
+                self.fj_investido.set_text(d(cap))
+            self.fj_montante.set_text(d(r["montante"]))
+            self.fj_juros.set_text(d(r["juros"]))
+            nota = ""
+            if tu != pu:
+                i = FN.taxa_no_periodo(taxa, tu, pu, composto) * 100
+                nota = f"Taxa usada: {FN.pct(i)} {'ao mês' if pu == 'mes' else 'ao ano'}" + \
+                       (" (equivalente)" if composto else " (proporcional)")
+            self.fj_nota.set_text(nota)
+        except (A.ErroCalculo, ArithmeticError) as e:
+            self.fj_montante.set_text("—")
+            self.fj_juros.set_text("")
+            self.fj_investido.set_text("")
+            self.fj_nota.set_text(str(e) if isinstance(e, A.ErroCalculo) else "Valores fora do alcance")
+        # parcelas
+        try:
+            pv, taxa, n = self._num(self.fp_valor), self._num(self.fp_taxa), self._num(self.fp_n)
+            if n != n.to_integral_value():
+                raise A.ErroCalculo("Parcelas: número inteiro")
+            sac = self.fp_sac.get_active()
+            r = (FN.sac if sac else FN.price)(pv, taxa, n, self.fp_taxa_un.get_active_id())
+            if sac:
+                self.fp_parcela_tit.set_text("PRIMEIRA → ÚLTIMA PARCELA")
+                self.fp_parcela.set_text(f"{d(r['parcela'])} → {d(r['ultima'])}")
+            else:
+                self.fp_parcela_tit.set_text(f"{int(n)} PARCELAS DE")
+                self.fp_parcela.set_text(d(r["parcela"]))
+            self.fp_total.set_text(d(r["total"]))
+            self.fp_juros.set_text(d(r["juros"]))
+            self.fp_tabela.clear()
+            for k, parc, jur, amort, saldo in r["tabela"]:
+                self.fp_tabela.append([str(k), d(parc), d(jur), d(amort), d(saldo)])
+        except (A.ErroCalculo, ArithmeticError) as e:
+            self.fp_parcela.set_text(str(e) if isinstance(e, A.ErroCalculo) else "—")
+            self.fp_total.set_text("—")
+            self.fp_juros.set_text("—")
+            self.fp_tabela.clear()
+        # porcentagem
+        f = A.formatar
+
+        def tentar(rot, fn):
+            try:
+                rot.set_text(fn())
+            except (A.ErroCalculo, ArithmeticError) as e:
+                rot.set_text(str(e) if isinstance(e, A.ErroCalculo) else "—")
+        tentar(self.pp_r1, lambda: f(FN.porcentagem_de(self._num(self.pp_p), self._num(self.pp_x)), True))
+        tentar(self.pq_r, lambda: FN.pct(FN.quanto_porcento(self._num(self.pq_a), self._num(self.pq_b))))
+
+        def var():
+            v = FN.variacao(self._num(self.pv_a), self._num(self.pv_b))
+            return ("+" if v > 0 else "") + FN.pct(v, 2) + (" (aumento)" if v > 0 else " (queda)" if v < 0 else "")
+        tentar(self.pv_r, var)
+
+        def desc():
+            preco, p_ = self._num(self.pd_preco), self._num(self.pd_pct)
+            dsc, acr = FN.desconto(preco, p_), FN.acrescimo(preco, p_)
+            return f"Com desconto: {d(dsc['final'])}  (−{d(dsc['economia'])})\n" \
+                   f"Com acréscimo: {d(acr['final'])}  (+{d(acr['extra'])})"
+        tentar(self.pd_r, desc)
+
+        def taxa_eq():
+            de = self.ft_un.get_active_id()
+            v = FN.taxa_equivalente(self._num(self.ft_taxa), de)
+            self.ft_nota.set_text("Mesma rentabilidade, contada " + ("por ano." if de == "mes" else "por mês."))
+            return FN.pct(v) + (" ao ano" if de == "mes" else " ao mês")
+        tentar(self.ft_r, taxa_eq)
+
+        # VPL e TIR
+        if hasattr(self, "fx_lista"):
+            try:
+                fl = self._fluxos()
+                v = FN.vpl(self._num(self.fx_taxa), fl)
+                self.fx_vpl.set_text(d(v))
+                self.fx_nota.set_text("VPL positivo: o investimento rende mais que a taxa de desconto." if v > 0
+                                      else "VPL negativo: rende menos que a taxa de desconto." if v < 0 else "")
+                try:
+                    self.fx_tir.set_text(FN.pct(FN.tir(fl), 2) + " ao período")
+                except A.ErroCalculo as e:
+                    self.fx_tir.set_text(str(e))
+                soma, pb = Decimal(0), None
+                for k, f_ in enumerate(fl):
+                    soma += f_
+                    if k and soma >= 0:
+                        pb = k
+                        break
+                self.fx_payback.set_text(f"no período {pb}" if pb else "não se paga no prazo")
+            except (A.ErroCalculo, ArithmeticError) as e:
+                self.fx_vpl.set_text("—")
+                self.fx_tir.set_text("—")
+                self.fx_payback.set_text("—")
+                self.fx_nota.set_text(str(e) if isinstance(e, A.ErroCalculo) else "")
+        # meta
+        if hasattr(self, "fm_meta"):
+            try:
+                meta, ini, tx_ = self._num(self.fm_meta), self._num(self.fm_inicial, Decimal(0)), \
+                    self._num(self.fm_taxa)
+                un = self.fm_taxa_un.get_active_id()
+                prazo = self._num(self.fm_prazo)
+                ap = FN.aporte_para_meta(meta, tx_, prazo, ini, un)
+                self.fm_r_aporte.set_text(d(ap) if ap else "nenhum: o que você tem já chega lá")
+                juros = meta - ini - ap * int(prazo)
+                self.fm_r_juros.set_text(d(max(juros, Decimal(0))) if ap else "—")
+                aporte = self._num(self.fm_aporte, Decimal(0))
+                n = FN.meses_para_meta(meta, tx_, aporte, ini, un)
+                if n is None:
+                    self.fm_r_tempo.set_text("nunca, com esse aporte")
+                else:
+                    self.fm_r_tempo.set_text(DT.plural(n, "mês", "meses") +
+                                             (f"  ({DT.texto_periodo(n // 12, n % 12, 0)})" if n >= 12 else ""))
+            except (A.ErroCalculo, ArithmeticError) as e:
+                self.fm_r_aporte.set_text(str(e) if isinstance(e, A.ErroCalculo) else "—")
+                self.fm_r_tempo.set_text("—")
+                self.fm_r_juros.set_text("—")
+        # inflação
+        if hasattr(self, "fi_valor"):
+            try:
+                val, tx_, anos = self._num(self.fi_valor), self._num(self.fi_taxa), self._num(self.fi_anos)
+                hoje = FN.valor_real(val, tx_, anos)
+                self.fi_r_futuro.set_text(d(val * val / hoje) if not hoje.is_zero() else "—")
+                self.fi_r_hoje.set_text(d(hoje))
+                self.fi_r_perda.set_text(FN.pct((1 - hoje / val) * 100, 2) if not val.is_zero() else "—")
+            except (A.ErroCalculo, ArithmeticError) as e:
+                self.fi_r_futuro.set_text(str(e) if isinstance(e, A.ErroCalculo) else "—")
+                self.fi_r_hoje.set_text("—")
+                self.fi_r_perda.set_text("—")
+        return False
+
+    # -------------------------------------------------------------- gráfico
+    def _pagina_grafico(self):
+        caixa = Gtk.Box(spacing=12)
+        lado = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        lado.set_size_request(270, -1)
+        lado.pack_start(rotulo("FUNÇÕES · y = f(x)", "gc-rotulo"), False, False, 0)
+        self.grafico = Grafico()
+        self.grafico.escuro = M.escuro()
+        self.g_campos, self.g_erros, self.g_pontos = [], [], []
+        exemplos = self.estado.get("funcoes", ["sin(x)", "x^2/4 − 1", ""])
+        for i in range(3):
+            h = Gtk.Box(spacing=8)
+            ponto = Gtk.DrawingArea()
+            ponto.set_size_request(12, 12)
+            ponto.set_valign(Gtk.Align.CENTER)
+            ponto.connect("draw", self._desenhar_ponto, i)
+            self.g_pontos.append(ponto)
+            h.pack_start(ponto, False, False, 0)
+            h.pack_start(rotulo(f"f{'₁₂₃'[i]}(x) =", "gc-mono gc-sub"), False, False, 0)
+            e = classe(Gtk.Entry(placeholder_text=("ex.: 1/x", "ex.: ln(x)", "ex.: 2sin(3x)")[i]), "gc-campo")
+            e.set_text(exemplos[i] if i < len(exemplos) else "")
+            e.connect("changed", self._g_mudou, i)
+            h.pack_start(e, True, True, 0)
+            lado.pack_start(h, False, False, 0)
+            erro = rotulo("", "gc-erro", wrap=True)
+            erro.set_no_show_all(True)
+            lado.pack_start(erro, False, False, 0)
+            self.g_campos.append(e)
+            self.g_erros.append(erro)
+            self._g_mudou(e, i)
+        botoes = Gtk.Box(spacing=6)
+        for txt, acao, dica in (("−", lambda: self.grafico.zoom(1 / 1.5), "Afastar"),
+                                ("+", lambda: self.grafico.zoom(1.5), "Aproximar"),
+                                ("CENTRALIZAR", self.grafico.centralizar, "Volta para a origem")):
+            b = Gtk.Button(label=txt, tooltip_text=dica)
+            b.set_can_focus(False)
+            classe(b, "gc-contorno")
+            b.connect("clicked", lambda _b, a=acao: a())
+            botoes.pack_start(b, False, False, 0)
+        lado.pack_start(botoes, False, False, 6)
+        lado.pack_start(rotulo("Arraste para mover, use a roda do mouse para aproximar e dê dois cliques para "
+                               "centralizar. Ângulos em radianos. Use x como variável.", "gc-fraco", wrap=True),
+                        False, False, 0)
+        caixa.pack_start(lado, False, False, 0)
+        card = classe(Gtk.Box(), "gc-card")
+        card.pack_start(self.grafico, True, True, 0)
+        caixa.pack_start(card, True, True, 0)
+        return caixa
+
+    def _desenhar_ponto(self, w, cr, i):
+        cores = CORES_ESCURO if M.escuro() else CORES_CLARO
+        if i == 0:
+            ok, c = w.get_style_context().lookup_color("m_destaque")
+            rgb = (c.red, c.green, c.blue) if ok else (0.96, 0.72, 0)
+        else:
+            c = Gdk.RGBA()
+            c.parse(cores[i])
+            rgb = (c.red, c.green, c.blue)
+        cr.set_source_rgb(*rgb)
+        cr.arc(6, 6, 5, 0, 6.2832)
+        cr.fill()
+        return False
+
+    def _g_mudou(self, e, i):
+        erro = self.grafico.definir(i, e.get_text())
+        self.g_erros[i].set_text(erro)
+        self.g_erros[i].set_visible(bool(erro))
+
+    # -------------------------------------------------------------- datas
+    def _campo_data(self, texto, ao_mudar):
+        h = Gtk.Box(spacing=4)
+        e = classe(Gtk.Entry(text=texto, width_chars=11, xalign=0, placeholder_text="dd/mm/aaaa"), "gc-campo")
+        e.connect("changed", lambda *_: ao_mudar())
+        h.pack_start(e, True, True, 0)
+        b = Gtk.MenuButton(image=Gtk.Image.new_from_icon_name("x-office-calendar-symbolic", Gtk.IconSize.BUTTON),
+                           tooltip_text="Escolher no calendário")
+        b.set_can_focus(False)
+        classe(b, "gc-plano")
+        pop = classe(Gtk.Popover(), "gc-pop")
+        cal = Gtk.Calendar()
+        pop.add(cal)
+        cal.show()
+        b.set_popover(pop)
+
+        def abrir(*_):
+            try:
+                d = DT.ler(e.get_text())
+                cal.select_month(d.month - 1, d.year)
+                cal.select_day(d.day)
+            except A.ErroCalculo:
+                pass
+        pop.connect("show", abrir)
+
+        def escolheu(*_):
+            a, m, d = cal.get_date()
+            e.set_text(DT.escrever(date(a, m + 1, d)))
+        cal.connect("day-selected-double-click", lambda *_: (escolheu(), pop.popdown()))
+        cal.connect("day-selected", lambda *_: pop.get_visible() and escolheu())
+        h.pack_start(b, False, False, 0)
+        return h, e
+
+    def _linha_medida(self, grade, r, nome):
+        n = rotulo(nome, "gc-sub")
+        grade.attach(n, 0, r, 1, 1)
+        v = rotulo("—", "gc-medida", xalign=1)
+        v.nome = n
+        v.set_selectable(True)
+        v.set_can_focus(False)
+        v.set_hexpand(True)
+        grade.attach(v, 1, r, 1, 1)
+        return v
+
+    def _pagina_datas(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.dt_paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=100)
+        self.dt_paginas.set_homogeneous(False)
+        sub, self.dt_chips = chips((("diferenca", "DIFERENÇA"), ("somar", "SOMAR PRAZO"), ("idade", "IDADE")),
+                                   "diferenca", lambda v: (self.dt_paginas.set_visible_child_name(v),
+                                                           self._dt_calcular()))
+        caixa.pack_start(sub, False, False, 0)
+        caixa.pack_start(self.dt_paginas, True, True, 0)
+        hoje = date.today()
+        calc = self._dt_calcular
+
+        # diferença
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        form = classe(Gtk.Grid(column_spacing=10, row_spacing=8), "gc-card")
+        h1, self.dt_de = self._campo_data(DT.escrever(date(hoje.year, 1, 1)), calc)
+        h2, self.dt_ate = self._campo_data(DT.escrever(hoje), calc)
+        hoje_b = Gtk.Button(label="HOJE", tooltip_text="Até hoje")
+        hoje_b.set_can_focus(False)
+        classe(hoje_b, "gc-chip")
+        hoje_b.connect("clicked", lambda *_: self.dt_ate.set_text(DT.escrever(date.today())))
+        trocar = Gtk.Button(label="⇅", tooltip_text="Trocar as datas")
+        trocar.set_can_focus(False)
+        classe(trocar, "gc-chip")
+        trocar.connect("clicked", lambda *_: self._dt_trocar())
+        form.attach(rotulo("DE", "gc-rotulo"), 0, 0, 1, 1)
+        form.attach(h1, 1, 0, 1, 1)
+        form.attach(trocar, 2, 0, 1, 1)
+        form.attach(rotulo("ATÉ", "gc-rotulo"), 0, 1, 1, 1)
+        form.attach(h2, 1, 1, 1, 1)
+        form.attach(hoje_b, 2, 1, 1, 1)
+        h1.set_hexpand(True)
+        self.dt_feriados = Gtk.CheckButton(label="Dias úteis sem os feriados nacionais",
+                                           active=bool(self.estado.get("datas_uteis_feriados", True)))
+        self.dt_feriados.set_can_focus(False)
+        self.dt_feriados.connect("toggled", lambda *_: calc())
+        form.attach(self.dt_feriados, 0, 2, 3, 1)
+        v.pack_start(form, False, False, 0)
+        res = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "gc-visor destaque")
+        self.dt_total = rotulo("—", "gc-grande")
+        self.dt_total.set_selectable(True)
+        self.dt_total.set_can_focus(False)
+        res.pack_start(self.dt_total, False, False, 0)
+        self.dt_periodo = rotulo("", "gc-sub", wrap=True)
+        res.pack_start(self.dt_periodo, False, False, 0)
+        g = Gtk.Grid(column_spacing=12, row_spacing=4)
+        self.dt_m = {k: self._linha_medida(g, r, n) for r, (k, n) in enumerate((
+            ("semanas", "Semanas"), ("uteis", "Dias úteis"), ("fds", "Dias de fim de semana"),
+            ("meses", "Meses completos"), ("horas", "Horas"), ("semana", "Dias da semana")))}
+        res.pack_start(g, False, False, 4)
+        res.pack_start(rotulo("FERIADOS NO PERÍODO", "gc-rotulo"), False, False, 0)
+        self.dt_lista_feriados = rotulo("", "gc-feriado", wrap=True)
+        self.dt_lista_feriados.set_selectable(True)
+        self.dt_lista_feriados.set_can_focus(False)
+        res.pack_start(self.dt_lista_feriados, False, False, 0)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        rol.add(res)
+        rol.set_vexpand(True)
+        v.pack_start(rol, True, True, 0)
+        self.dt_paginas.add_named(v, "diferenca")
+
+        # somar prazo
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        form = classe(Gtk.Grid(column_spacing=10, row_spacing=8), "gc-card")
+        h, self.ds_data = self._campo_data(DT.escrever(hoje), calc)
+        form.attach(rotulo("A PARTIR DE", "gc-rotulo"), 0, 0, 1, 1)
+        form.attach(h, 1, 0, 3, 1)
+        sinal, self.ds_sinal = chips((("+", "+ SOMAR"), ("-", "− SUBTRAIR")), "+", lambda _v: calc())
+        form.attach(sinal, 0, 1, 4, 1)
+        self.ds = {}
+        for i, (k, n, ini) in enumerate((("anos", "Anos", "0"), ("meses", "Meses", "0"),
+                                         ("semanas", "Semanas", "0"), ("dias", "Dias", "30"))):
+            e = classe(Gtk.Entry(text=ini, width_chars=5, xalign=1), "gc-campo")
+            e.connect("changed", lambda *_: calc())
+            form.attach(rotulo(n, "gc-sub"), (i % 2) * 2, 2 + i // 2, 1, 1)
+            form.attach(e, (i % 2) * 2 + 1, 2 + i // 2, 1, 1)
+            self.ds[k] = e
+        self.ds_uteis = Gtk.CheckButton(label="Contar os dias como dias úteis (pula fins de semana e feriados)")
+        self.ds_uteis.set_can_focus(False)
+        self.ds_uteis.connect("toggled", lambda *_: calc())
+        form.attach(self.ds_uteis, 0, 4, 4, 1)
+        v.pack_start(form, False, False, 0)
+        res = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "gc-visor destaque")
+        res.pack_start(rotulo("RESULTADO", "gc-rotulo"), False, False, 0)
+        self.ds_r = rotulo("—", "gc-grande")
+        self.ds_r.set_selectable(True)
+        self.ds_r.set_can_focus(False)
+        res.pack_start(self.ds_r, False, False, 0)
+        self.ds_ext = rotulo("", "gc-sub", wrap=True)
+        res.pack_start(self.ds_ext, False, False, 0)
+        v.pack_start(res, False, False, 0)
+        self.dt_paginas.add_named(v, "somar")
+
+        # idade
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        form = classe(Gtk.Grid(column_spacing=10, row_spacing=8), "gc-card")
+        h, self.di_nasc = self._campo_data("", calc)
+        self.di_nasc.set_placeholder_text("data de nascimento")
+        form.attach(rotulo("NASCIMENTO", "gc-rotulo"), 0, 0, 1, 1)
+        form.attach(h, 1, 0, 1, 1)
+        h.set_hexpand(True)
+        v.pack_start(form, False, False, 0)
+        res = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "gc-visor destaque")
+        res.pack_start(rotulo("IDADE", "gc-rotulo"), False, False, 0)
+        self.di_r = rotulo("—", "gc-medio", wrap=True)
+        self.di_r.set_selectable(True)
+        self.di_r.set_can_focus(False)
+        res.pack_start(self.di_r, False, False, 0)
+        g = Gtk.Grid(column_spacing=12, row_spacing=4)
+        self.di_m = {k: self._linha_medida(g, r, n) for r, (k, n) in enumerate((
+            ("vividos", "Dias vividos"), ("prox", "Próximo aniversário"), ("faltam", "Faltam"),
+            ("nasceu", "Nasceu numa")))}
+        res.pack_start(g, False, False, 4)
+        v.pack_start(res, False, False, 0)
+        self.dt_paginas.add_named(v, "idade")
+        GLib.idle_add(calc)
+        return caixa
+
+    def _dt_trocar(self):
+        a, b = self.dt_de.get_text(), self.dt_ate.get_text()
+        self.dt_de.set_text(b)
+        self.dt_ate.set_text(a)
+
+    def _dt_calcular(self):
+        if not hasattr(self, "di_m"):
+            return False
+        n = lambda x: A._agrupar(str(x))  # noqa: E731
+        # diferença
+        try:
+            d1, d2 = DT.ler(self.dt_de.get_text()), DT.ler(self.dt_ate.get_text())
+            r = DT.diferenca(d1, d2, self.dt_feriados.get_active())
+            dias = abs(r["dias"])
+            self.dt_total.set_text(DT.plural(dias, "dia", "dias"))
+            self.dt_periodo.set_text(DT.texto_periodo(r["anos"], r["meses"], r["resto_dias"]) +
+                                     ("  (a segunda data vem antes)" if r["sinal"] < 0 else ""))
+            sem, resto = r["semanas"]
+            self.dt_m["semanas"].set_text(f"{n(sem)}" + (f" e {DT.plural(resto, 'dia', 'dias')}" if resto else ""))
+            self.dt_m["uteis"].set_text(n(r["uteis"]))
+            self.dt_m["fds"].set_text(n(r["fins_de_semana"]))
+            self.dt_m["meses"].set_text(n(r["meses_total"]))
+            self.dt_m["horas"].set_text(n(r["horas"]))
+            self.dt_m["semana"].set_text(f"{DT.DIAS_SEMANA[d1.weekday()][:3]} → {DT.DIAS_SEMANA[d2.weekday()][:3]}")
+            fer = [f"{DT.escrever(f)[:5]}  {DT.DIAS_SEMANA[f.weekday()][:3]}  {nome}" for f, nome in r["feriados"]]
+            self.dt_lista_feriados.set_text("\n".join(fer[:40]) + (f"\n… e mais {len(fer) - 40}" if len(fer) > 40
+                                                                   else "") if fer else "nenhum")
+        except A.ErroCalculo as e:
+            self.dt_total.set_text("—")
+            self.dt_periodo.set_text(str(e))
+            for lab in self.dt_m.values():
+                lab.set_text("—")
+            self.dt_lista_feriados.set_text("")
+        # somar prazo
+        try:
+            base = DT.ler(self.ds_data.get_text())
+            sinal = -1 if self.ds_sinal["-"].get_active() else 1
+            vals = {}
+            for k, e in self.ds.items():
+                t = e.get_text().strip() or "0"
+                x = self.av.calcular(t)
+                if x != x.to_integral_value() or abs(x) > 100000:
+                    raise A.ErroCalculo(f"{k.capitalize()}: número inteiro")
+                vals[k] = int(x) * sinal
+            res = DT.somar(base, vals["anos"], vals["meses"], vals["semanas"], vals["dias"],
+                           uteis=self.ds_uteis.get_active(), com_feriados=True)
+            self.ds_r.set_text(DT.escrever(res))
+            fer = DT.eh_feriado(res)
+            self.ds_ext.set_text(DT.por_extenso(res).capitalize() + (f"\nFeriado: {fer}" if fer else "") +
+                                 ("\nCai no fim de semana" if res.weekday() >= 5 else ""))
+        except A.ErroCalculo as e:
+            self.ds_r.set_text("—")
+            self.ds_ext.set_text(str(e))
+        except (ArithmeticError, ValueError, OverflowError):
+            self.ds_r.set_text("—")
+            self.ds_ext.set_text("Data fora do calendário")
+        # idade
+        txt = self.di_nasc.get_text().strip()
+        try:
+            if not txt:
+                raise A.ErroCalculo("Digite a data de nascimento")
+            r = DT.idade(DT.ler(txt))
+            self.di_r.set_text(DT.texto_periodo(r["anos"], r["meses"], r["dias"]))
+            self.di_m["vividos"].set_text(n(r["dias_vividos"]))
+            self.di_m["prox"].set_text(DT.escrever(r["proximo_aniversario"]))
+            self.di_m["faltam"].set_text("é hoje!" if r["faltam"] in (0, 365, 366) and
+                                         r["meses"] == 0 and r["dias"] == 0 else DT.plural(r["faltam"], "dia", "dias"))
+            self.di_m["nasceu"].set_text(r["dia_da_semana"])
+        except A.ErroCalculo as e:
+            self.di_r.set_text(str(e))
+            for lab in self.di_m.values():
+                lab.set_text("—")
+        return False
+
+    # -------------------------------------------------------------- estatística
+    def _pagina_estatistica(self):
+        caixa = Gtk.Box(spacing=12)
+        esq = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "gc-card")
+        esq.set_size_request(210, -1)
+        esq.pack_start(rotulo("VALORES", "gc-rotulo"), False, False, 0)
+        quadro, self.es_texto = self._lista(self.estado.get("estatistica", "7\n8,5\n6\n9\n7\n10\n5,5"),
+                                            self._es_calcular)
+        esq.pack_start(quadro, True, True, 0)
+        esq.pack_start(rotulo("Um por linha ou separados por ; (vírgula é decimal). 7x3 repete o 7 três vezes. "
+                              "Dois valores por linha (x; y) fazem a regressão linear.", "gc-fraco", wrap=True),
+                       False, False, 0)
+        caixa.pack_start(esq, False, True, 0)
+        dir_ = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "gc-visor destaque")
+        topo = Gtk.Box(spacing=8)
+        topo.pack_start(rotulo("MEDIDAS", "gc-rotulo"), False, False, 0)
+        tipo, self.es_tipo = chips((("amostra", "AMOSTRA"), ("pop", "POPULAÇÃO")),
+                                   self.estado.get("estatistica_tipo", "amostra"), lambda _v: self._es_calcular(),
+                                   {"amostra": "Desvio e variância com n − 1 (os valores são uma amostra)",
+                                    "pop": "Desvio e variância com n (são todos os valores)"})
+        topo.pack_end(tipo, False, False, 0)
+        dir_.pack_start(topo, False, False, 0)
+        self.es_media = rotulo("—", "gc-grande")
+        self.es_media.set_selectable(True)
+        self.es_media.set_can_focus(False)
+        dir_.pack_start(self.es_media, False, False, 0)
+        self.es_erro = rotulo("", "gc-erro", wrap=True)
+        dir_.pack_start(self.es_erro, False, False, 0)
+        g = Gtk.Grid(column_spacing=12, row_spacing=4)
+        self.es_reg_titulo = rotulo("REGRESSÃO LINEAR · y = a·x + b", "gc-rotulo")
+        g.attach(self.es_reg_titulo, 0, 0, 2, 1)
+        self.es_reg = {k: self._linha_medida(g, 1 + r, n) for r, (k, n) in enumerate((
+            ("a", "Inclinação (a)"), ("b", "Intercepto (b)"), ("r", "Correlação (r)"), ("r2", "R²")))}
+        self.es_med_titulo = rotulo("MEDIDAS DE y", "gc-rotulo")
+        g.attach(self.es_med_titulo, 0, 5, 2, 1)
+        self.es_m = {k: self._linha_medida(g, 6 + r, n) for r, (k, n) in enumerate((
+            ("n", "Quantidade (n)"), ("soma", "Soma"), ("mediana", "Mediana"), ("moda", "Moda"),
+            ("desvio", "Desvio padrão"), ("var", "Variância"), ("cv", "Coeficiente de variação"),
+            ("minimo", "Mínimo"), ("maximo", "Máximo"), ("amplitude", "Amplitude"),
+            ("q1", "1º quartil"), ("q3", "3º quartil"), ("iqr", "Intervalo interquartil"),
+            ("media_geo", "Média geométrica"), ("media_harm", "Média harmônica"),
+            ("soma_quadrados", "Soma dos quadrados")))}
+        self.es_reg_widgets = [self.es_reg_titulo, self.es_med_titulo] + [w for lab in self.es_reg.values() for w in (lab, lab.nome)]
+        for w in self.es_reg_widgets:
+            w.set_no_show_all(True)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
+        rol.add(g)
+        rol.set_vexpand(True)
+        dir_.pack_start(rol, True, True, 0)
+        caixa.pack_start(dir_, True, True, 0)
+        GLib.idle_add(self._es_calcular)
+        return caixa
+
+    def _es_calcular(self):
+        if not hasattr(self, "es_reg"):
+            return False
+        f = lambda v: "—" if v is None else A.formatar(v, True)  # noqa: E731
+        amostra = self.es_tipo["amostra"].get_active()
+        self.estado["estatistica_tipo"] = "amostra" if amostra else "pop"
+        try:
+            vals, pares = ES.ler(self.es_texto.get_buffer().props.text, self.av)
+            r = ES.resumo([y for _x, y in pares] if pares else vals)
+            self.es_erro.set_text("")
+            self.es_media.set_text("média " + f(r["media"]))
+            for k in ("n", "soma", "mediana", "minimo", "maximo", "amplitude", "q1", "q3", "iqr", "media_geo",
+                      "media_harm", "soma_quadrados"):
+                self.es_m[k].set_text(f(r[k]))
+            self.es_m["moda"].set_text("; ".join(f(x) for x in r["moda"][:6]) +
+                                       (" …" if len(r["moda"]) > 6 else "") if r["moda"] else "sem repetição")
+            self.es_m["desvio"].set_text(f(r["desvio_am" if amostra else "desvio_pop"]))
+            self.es_m["var"].set_text(f(r["var_am" if amostra else "var_pop"]))
+            self.es_m["cv"].set_text(f(r["cv"]) + " %" if r["cv"] is not None else "—")
+        except A.ErroCalculo as e:
+            self.es_media.set_text("—")
+            self.es_erro.set_text(str(e))
+            for lab in self.es_m.values():
+                lab.set_text("—")
+            pares = None
+        except (ArithmeticError, ValueError):
+            self.es_media.set_text("—")
+            self.es_erro.set_text("Valores fora do alcance")
+            pares = None
+        mostrar = bool(pares)
+        for w in self.es_reg_widgets:
+            w.set_visible(mostrar)
+        if mostrar:
+            try:
+                rg = ES.regressao(pares)
+                for k in ("a", "b", "r", "r2"):
+                    self.es_reg[k].set_text(f(rg[k]))
+            except A.ErroCalculo as e:
+                self.es_reg["a"].set_text(str(e))
+        return False
+
+    # -------------------------------------------------------------- histórico
+    def _painel_historico(self):
+        caixa = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0), "gc-historico")
+        caixa.set_size_request(LARGURA_HISTORICO, -1)
+        topo = Gtk.Box(spacing=6, margin=10, margin_start=14)
+        topo.pack_start(rotulo("HISTÓRICO", "gc-rotulo"), True, True, 0)
+        limpar = Gtk.Button(image=Gtk.Image.new_from_icon_name("edit-clear-all-symbolic", Gtk.IconSize.BUTTON),
+                            tooltip_text="Limpar histórico")
+        limpar.set_can_focus(False)
+        classe(limpar, "gc-plano")
+        limpar.connect("clicked", lambda *_: self.limpar_historico())
+        topo.pack_end(limpar, False, False, 0)
+        caixa.pack_start(topo, False, False, 0)
+        self.h_busca = classe(Gtk.SearchEntry(placeholder_text="Procurar (Ctrl+F)", width_chars=8, margin_start=12,
+                                              margin_end=12, margin_bottom=8), "gc-busca")
+        self.h_busca.connect("search-changed", lambda *_: self.h_lista.invalidate_filter())
+        self.h_busca.connect("stop-search", lambda *_: (self.h_busca.set_text(""),
+                                                        self.expr.grab_focus_without_selecting()))
+        caixa.pack_start(self.h_busca, False, False, 0)
+        self.h_pilha = Gtk.Stack()
+        vazio = rotulo("As contas aparecem aqui.\nClique para usar o resultado; o lápis volta a conta para "
+                       "o visor para editar.", "gc-fraco", xalign=0.5, wrap=True)
+        vazio.set_max_width_chars(20)         # sem isso o texto alarga o painel
+        vazio.set_justify(Gtk.Justification.CENTER)
+        vazio.set_margin_start(16)
+        vazio.set_margin_end(16)
+        self.h_pilha.add_named(vazio, "vazio")
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.h_lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.h_lista.connect("row-activated", self._h_usar)
+        self.h_lista.set_filter_func(self._h_filtro)
+        rol.add(self.h_lista)
+        self.h_pilha.add_named(rol, "lista")
+        caixa.pack_start(self.h_pilha, True, True, 0)
+        for item in self.historico[-MAX_HISTORICO:]:
+            self._h_linha(item)
+        self._h_mostrar()
+        return caixa
+
+    def _mostrar_historico(self, sim):
+        if sim:
+            self.painel_hist.set_no_show_all(False)
+            self.painel_hist.show_all()
+            self._h_mostrar()          # o Stack ignora set_visible_child em filho que ainda estava escondido
+        else:
+            self.painel_hist.hide()
+
+    def _h_linha(self, item):
+        linha = Gtk.ListBoxRow()
+        linha.item = item
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        cima = Gtk.Box(spacing=4)
+        if item.get("modo") == "calc":
+            ed = Gtk.Button(image=Gtk.Image.new_from_icon_name("document-edit-symbolic", Gtk.IconSize.MENU),
+                            tooltip_text="Editar esta conta no visor")
+            ed.set_can_focus(False)
+            classe(ed, "gc-h-acao")
+            ed.connect("clicked", lambda _b: self.editar_item(item))
+            cima.pack_start(ed, False, False, 0)
+        e = rotulo(item.get("expr", ""), "gc-h-expr", xalign=1)
+        e.set_ellipsize(Pango.EllipsizeMode.START)
+        e.set_max_width_chars(16)
+        cima.pack_start(e, True, True, 0)
+        r = rotulo("= " + item.get("res", ""), "gc-h-res", xalign=1)
+        r.set_ellipsize(Pango.EllipsizeMode.START)
+        r.set_max_width_chars(14)
+        v.pack_start(cima, False, False, 0)
+        v.pack_start(r, False, False, 0)
+        caixa_ev = Gtk.EventBox()
+        caixa_ev.add(v)
+        caixa_ev.connect("button-press-event", self._h_clique, linha)
+        linha.add(caixa_ev)
+        linha.set_tooltip_text(f"{item.get('expr', '')}\n= {item.get('res', '')}\n"
+                               "Clique: usar o resultado · botão direito: mais opções")
+        linha.show_all()
+        self.h_lista.insert(linha, 0)
+
+    def _h_filtro(self, linha):
+        busca = self.h_busca.get_text().strip().lower() if hasattr(self, "h_busca") else ""
+        if not busca:
+            return True
+        it = linha.item
+        return busca in (it.get("expr", "") + " " + it.get("res", "")).lower()
+
+    def _h_clique(self, _w, ev, linha):
+        if ev.button != 3:
+            return False
+        item = linha.item
+        menu = Gtk.Menu()
+        acoes = [("Usar o resultado", lambda: self._h_usar(None, linha))]
+        if item.get("modo") == "calc":
+            acoes.append(("Editar a conta", lambda: self.editar_item(item)))
+        acoes += [("Copiar o resultado", lambda: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(
+                       item.get("res", "").replace(".", "") if item.get("modo") != "prog" else item.get("res", ""),
+                       -1)),
+                  ("Copiar a conta", lambda: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(
+                       item.get("expr", ""), -1)),
+                  ("Apagar do histórico", lambda: self.apagar_item(linha))]
+        for texto, acao in acoes:
+            mi = Gtk.MenuItem(label=texto)
+            mi.connect("activate", lambda _i, a=acao: a())
+            menu.append(mi)
+        menu.show_all()
+        menu.attach_to_widget(linha, None)
+        menu.popup_at_pointer(ev)
+        return True
+
+    def editar_item(self, item):
+        """Volta a conta para o visor, editável; Enter calcula de novo."""
+        if self.modo not in ("basica", "cientifica"):
+            self.mudar_modo("basica")
+        self.recem = False
+        self.expr.set_text(item.get("expr", ""))
+        self.expr.grab_focus_without_selecting()
+        self.expr.set_position(-1)
+
+    def apagar_item(self, linha):
+        try:
+            self.historico.remove(linha.item)
+        except ValueError:
+            pass
+        self.h_lista.remove(linha)
+        self._h_mostrar()
+        gravar_json(HISTORICO, self.historico)
+
+    def _h_mostrar(self):
+        self.h_pilha.set_visible_child_name("lista" if self.historico else "vazio")
+
+    def adicionar_historico(self, expr, res, valor, modo):
+        if self.historico and self.historico[-1].get("expr") == expr and self.historico[-1].get("res") == res:
+            return
+        item = {"expr": expr, "res": res, "valor": valor, "modo": modo, "quando": int(time.time())}
+        self.historico.append(item)
+        if len(self.historico) > MAX_HISTORICO:
+            del self.historico[: len(self.historico) - MAX_HISTORICO]
+            ultimas = self.h_lista.get_children()
+            if ultimas:
+                self.h_lista.remove(ultimas[-1])
+        self._h_linha(item)
+        self._h_mostrar()
+        gravar_json(HISTORICO, self.historico)
+
+    def limpar_historico(self):
+        self.historico = []
+        for l in self.h_lista.get_children():
+            self.h_lista.remove(l)
+        self._h_mostrar()
+        gravar_json(HISTORICO, self.historico)
+
+    def _h_usar(self, _l, linha):
+        item = linha.item
+        valor = item.get("valor", "")
+        if self.modo == "programador":
+            try:
+                n = int(Decimal(valor.replace(",", ".")))
+            except (ArithmeticError, ValueError):
+                return
+            self.inserir(A.formatar_base(n, self.avp.base, self.avp.bits, agrupar=False), "i", campo=self.p_expr)
+            return
+        if item.get("modo") == "prog":
+            valor = valor.replace("-", "−")
+        campo = self.ultimo_campo if self.ultimo_campo and self.ultimo_campo.get_mapped() else None
+        if self.modo in ("basica", "cientifica") or campo is None:
+            if self.modo not in ("basica", "cientifica"):
+                self.mudar_modo("basica")
+            self.inserir(valor, "i")
+        else:
+            self.inserir(valor, "i", campo=campo)
+
+    # -------------------------------------------------------------- teclado e janela
+    def _foco(self, _j, w):
+        if isinstance(w, Gtk.Entry):
+            self.ultimo_campo = w
+
+    def _tecla(self, _w, ev):
+        ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+        shift = ev.state & Gdk.ModifierType.SHIFT_MASK
+        nome = Gdk.keyval_name(ev.keyval) or ""
+        if nome == "F1":
+            self.atalhos()
+            return True
+        if nome == "F2":
+            self.btn_modos.get_popup().popup_at_widget(self.btn_modos, Gdk.Gravity.SOUTH_WEST,
+                                                       Gdk.Gravity.NORTH_WEST, None)
+            return True
+        calc = self.modo in ("basica", "cientifica")
+        if ctrl:
+            k = nome.lower()
+            if k == "h":
+                self.btn_hist.set_active(not self.btn_hist.get_active())
+                return True
+            if k == "f":
+                self.btn_hist.set_active(True)
+                self.h_busca.grab_focus()
+                return True
+            if k == "c" and (shift or not self._tem_selecao()):
+                self.copiar_resultado()
+                return True
+            if k in ("q", "w"):
+                self.close()
+                return True
+            if nome.isdigit() and 1 <= int(nome) <= 4:
+                self.mudar_modo(MODOS[int(nome) - 1][0])
+                return True
+            if k in ("page_down", "page_up", "next", "prior"):
+                chaves = [c for c, _n, _g in MODOS]
+                passo = 1 if k in ("page_down", "next") else -1
+                self.mudar_modo(chaves[(chaves.index(self.modo) + passo) % len(chaves)])
+                return True
+            if not calc:
+                return False
+            if k == "z" and self.get_focus() is self.expr:
+                self.desfazer_expr(refazer=bool(shift))
+                return True
+            if k == "y" and self.get_focus() is self.expr:
+                self.desfazer_expr(refazer=True)
+                return True
+            if k == "l":
+                self.limpar()
+                return True
+            if k == "d":
+                ordem = ["graus", "rad", "grad"]
+                novo = ordem[(ordem.index(self.av.angulo) + 1) % 3]
+                marcar_chip(self.chips_angulo, novo)
+                self._angulo(novo)
+                return True
+            if k == "e":
+                calcs = [i for i in self.historico if i.get("modo") == "calc"]
+                if calcs:
+                    self.editar_item(calcs[-1])
+                return True
+            memorias = {"m": "MS", "r": "MR", "p": "M-" if shift else "M+"}
+            if k in memorias:
+                self.memoria(memorias[k])
+                return True
+            return False
+        if calc and nome == "F9":
+            self.trocar_sinal()
+            return True
+        if not calc or self.get_focus() is not self.expr:
+            if self.modo == "programador" and nome == "Escape":
+                self.p_expr.set_text("")
+                return True
+            return False
+        if nome == "Escape":
+            self.limpar()
+            return True
+        if nome in ("KP_Enter",) or ev.string == "=":
+            self.calcular()
+            return True
+        trocas = {"*": "×", "/": "÷", "-": "−"}
+        ch = ev.string or ""
+        pos = self.expr.get_position()
+        if ch == "*" and pos > 0 and self.expr.get_text()[pos - 1:pos] == "×" \
+                and not self.expr.get_selection_bounds():
+            self.expr.delete_text(pos - 1, pos)        # ** = potência
+            self.inserir("^", "o")
+            return True
+        if ch in trocas:
+            self.inserir(trocas[ch], "o")
+            return True
+        if self.recem and ch:
+            if ch in OPERADORES:
+                self.recem = False
+                self.expr.set_position(-1)
+            elif ch.isalnum() or ch in "(,.π√":
+                self.expr.set_text("")
+                self.recem = False
+        elif self.recem and nome == "BackSpace":
+            self.recem = False
+        return False
+
+    def _tem_selecao(self):
+        w = self.get_focus()
+        if isinstance(w, Gtk.Editable):
+            return bool(w.get_selection_bounds())
+        if isinstance(w, Gtk.Label):
+            return bool(w.get_selection_bounds()[0])
+        return False
+
+    def _tema_mudou(self, escuro):
+        self.grafico.escuro = escuro
+        self.grafico.queue_draw()
+        self.c_grafico.escuro = escuro
+        self.c_grafico.queue_draw()
+        for p in self.g_pontos:
+            p.queue_draw()
+        self.p_bits.queue_draw()
+
+    def _fechando(self, *_):
+        self._guardar_tamanho()
+        self.estado.pop("tamanho", None)
+        self.estado.update({
+            "precisao": A.DIGITOS_EXIBIDOS, "fracoes": self.fracoes, "modo": self.modo,
+            "angulo": self.av.angulo, "base": self.avp.base,
+            "bits": self.avp.bits, "sinal": self.avp.sinal, "historico": self.btn_hist.get_active(),
+            "memoria": str(self.av.variaveis.get("mem", 0)), "conversao": self.cv_cat,
+            "funcoes": [e.get_text() for e in self.g_campos],
+            "estatistica": self.es_texto.get_buffer().props.text[:20000],
+            "datas_uteis_feriados": self.dt_feriados.get_active(),
+        })
+        gravar_json(ESTADO, self.estado)
+        return False
+
+
+class Aplicacao(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+        self.janela = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        GLib.set_application_name(NOME)
+        Gtk.Window.set_default_icon_name("gurim-calculadora")
+
+    def do_activate(self):
+        if not self.janela:
+            self.janela = Calculadora(self)
+        self.janela.present()
+
+
+if __name__ == "__main__":
+    sys.exit(Aplicacao().run(sys.argv))

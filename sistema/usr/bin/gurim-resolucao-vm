@@ -1,0 +1,31 @@
+#!/bin/bash
+# Gurim OS — em máquina virtual, entra em 1366x768 (ou a mais próxima disponível)
+# no primeiro login. Em máquina real não faz nada: o monitor já fica na nativa.
+# Depois da primeira vez, a escolha em Configurações > Telas é respeitada.
+systemd-detect-virt -q --vm 2>/dev/null || exit 0
+marca=${XDG_CONFIG_HOME:-$HOME/.config}/gurim/resolucao-vm
+[[ -e $marca ]] && exit 0
+mkdir -p "${marca%/*}"; touch "$marca"
+sleep 3   # deixa o KWin terminar de configurar as telas
+command -v kscreen-doctor >/dev/null || exit 0
+alvo=$(kscreen-doctor -j 2>/dev/null | python3 -c '
+import json, sys
+try:
+    saidas = [o for o in json.load(sys.stdin).get("outputs", []) if o.get("enabled")]
+except ValueError:
+    sys.exit()
+if not saidas:
+    sys.exit()
+o = saidas[0]
+modos = {m["id"]: m for m in o.get("modes", [])}
+atual = modos.get(str(o.get("currentModeId"))) or modos.get(o.get("currentModeId"))
+if atual and atual["size"]["width"] <= 1366:
+    sys.exit()   # janela da VM já é pequena: fica como está
+for w, h in ((1366, 768), (1280, 720), (1280, 800), (1360, 768)):
+    for m in modos.values():
+        if m["size"]["width"] == w and m["size"]["height"] == h:
+            print("output.%s.mode.%s" % (o["name"], m["id"]))
+            sys.exit()
+')
+[[ -n $alvo ]] && kscreen-doctor "$alvo" >/dev/null 2>&1
+exit 0

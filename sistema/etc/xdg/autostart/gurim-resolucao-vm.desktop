@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim — resolução em máquina virtual
+Exec=/usr/bin/gurim-resolucao-vm
+OnlyShowIn=KDE;
+NoDisplay=true

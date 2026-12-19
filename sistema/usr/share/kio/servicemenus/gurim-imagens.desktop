@@ -1,0 +1,32 @@
+[Desktop Entry]
+Type=Service
+MimeType=image/png;image/jpeg;image/webp;image/avif;image/heif;image/bmp;image/tiff;image/gif;
+Actions=png;jpg;webp;avif;pdf;
+X-KDE-Submenu=Converter imagem
+X-KDE-Submenu[en]=Convert image
+Icon=image-x-generic
+
+[Desktop Action png]
+Name=Para PNG
+Icon=image-png
+Exec=gurim-converter png %F
+
+[Desktop Action jpg]
+Name=Para JPG
+Icon=image-jpeg
+Exec=gurim-converter jpg %F
+
+[Desktop Action webp]
+Name=Para WebP (menor)
+Icon=image-x-generic
+Exec=gurim-converter webp %F
+
+[Desktop Action avif]
+Name=Para AVIF (bem menor)
+Icon=image-x-generic
+Exec=gurim-converter avif %F
+
+[Desktop Action pdf]
+Name=Juntar em um PDF
+Icon=application-pdf
+Exec=gurim-converter pdf %F

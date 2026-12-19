@@ -1,0 +1,22 @@
+[Unit]
+Description=Gurim OS: otimizador de memória (limpa o que os apps deixam em segundo plano)
+Documentation=https://gurimos.cloud
+PartOf=graphical-session.target
+After=graphical-session.target plasma-kwin_wayland.service
+
+[Service]
+Type=dbus
+BusName=org.gurim.Otimizador
+ExecStart=/usr/lib/gurim/gurim-otimizador
+# fica fora de app.slice (o otimizador só mexe em app.slice/app-*) e com prioridade baixa
+Slice=session.slice
+Nice=5
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryHigh=64M
+MemoryMax=128M
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=graphical-session.target

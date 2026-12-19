@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Multitarefas
+Name[en]=Overview
+Comment=Mostra todas as janelas e áreas de trabalho (Visão geral do KWin)
+Comment[en]=Show all windows and desktops (KWin Overview)
+Icon=multitasking-symbolic
+Exec=qdbus6 org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component.invokeShortcut Overview
+NoDisplay=true
+StartupNotify=false

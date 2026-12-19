@@ -1,0 +1,196 @@
+#!/usr/bin/python3 -I
+"""Gurim Segurança — muda o firewall (ufw), como root pelo pkexec (polkit: io.github.gurim.seguranca.firewall).
+
+  gurim-seguranca-firewall lote <arquivo.json>
+
+Operações, feitas em ordem com uma senha só:
+  {"op": "ligar", "valor": true|false}
+  {"op": "politica", "entrada": "allow|deny|reject", "saida": "allow|deny|reject"}
+  {"op": "log", "nivel": "off|low|medium|high|full"}
+  {"op": "regra", "acao": "allow|deny|reject|limit", "direcao": "in|out", "proto": "any|tcp|udp",
+   "de": "any|IP|rede/CIDR", "de_porta": "", "para": "any|IP|rede", "para_porta": "",
+   "interface": "", "app": "<perfil do ufw app list>", "registrar": false, "comentario": "", "topo": false}
+  {"op": "apagar", "regra": "<texto exatamente como o `ufw show added` mostra, sem o 'ufw '>"}
+
+Tudo é validado aqui (o app do usuário não é confiável) e montado como lista de argumentos (sem
+shell). Antes de aplicar, o lote inteiro passa pelo `ufw --dry-run`: se uma regra não passa, nada
+muda. Autocontido: não importa nada de fora.
+"""
+import ipaddress
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+ACOES = ("allow", "deny", "reject", "limit")
+POLITICAS = ("allow", "deny", "reject")
+NIVEIS = ("off", "low", "medium", "high", "full")
+
+
+class Recusa(Exception):
+    pass
+
+
+def ufw(*args, seco=False):
+    r = subprocess.run(["ufw", *(["--dry-run"] if seco else []), *args], capture_output=True, text=True,
+                       env=ENV, timeout=60, stdin=subprocess.DEVNULL)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def endereco(v):
+    v = (v or "any").strip()
+    if v == "any":
+        return v
+    try:
+        return str(ipaddress.ip_network(v, strict=False)) if "/" in v else str(ipaddress.ip_address(v))
+    except ValueError:
+        raise Recusa(f"endereço inválido: {v}")
+
+
+def porta(v, proto):
+    v = (v or "").strip()
+    if not v:
+        return ""
+    if not re.fullmatch(r"\d{1,5}(:\d{1,5})?(,\d{1,5}(:\d{1,5})?){0,14}", v):
+        raise Recusa(f"porta inválida: {v} (ex.: 80, 80,443 ou 6000:6007)")
+    if any(not 1 <= int(x) <= 65535 for x in re.split(r"[:,]", v)):
+        raise Recusa(f"porta fora do intervalo: {v}")
+    if re.search(r"[:,]", v) and proto not in ("tcp", "udp"):
+        raise Recusa("lista ou intervalo de portas precisa de TCP ou UDP")
+    return v
+
+
+def apps():
+    _c, saida = ufw("app", "list")
+    return {l.strip() for l in saida.splitlines()[1:] if l.startswith("  ")}
+
+
+def regras_atuais():
+    _c, saida = ufw("show", "added")
+    return [l[4:] for l in saida.splitlines() if l.startswith("ufw ")]
+
+
+def args_regra(op):
+    acao, direcao = op.get("acao"), op.get("direcao", "in")
+    proto = op.get("proto", "any")
+    if acao not in ACOES or direcao not in ("in", "out") or proto not in ("any", "tcp", "udp"):
+        raise Recusa("ação, direção ou protocolo inválido")
+    if acao == "limit" and direcao != "in":
+        raise Recusa("“Limitar” só vale para conexões de entrada")
+    a = [acao, direcao]
+    if op.get("registrar"):
+        a.append("log")
+    iface = (op.get("interface") or "").strip()
+    if iface:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", iface) or not os.path.exists(f"/sys/class/net/{iface}"):
+            raise Recusa(f"interface inválida: {iface}")
+        a += ["on", iface]
+    app = (op.get("app") or "").strip()
+    if app:
+        if app not in apps():
+            raise Recusa(f"perfil de programa desconhecido: {app}")
+        if op.get("de_porta") or op.get("para_porta"):
+            raise Recusa("use um perfil de programa OU portas, não os dois")
+    elif proto != "any":
+        a += ["proto", proto]
+    a += ["from", endereco(op.get("de"))]
+    p = porta(op.get("de_porta"), proto)
+    if p:
+        a += ["port", p]
+    a += ["to", endereco(op.get("para"))]
+    p = porta(op.get("para_porta"), proto)
+    if app:
+        a += ["app", app]
+    elif p:
+        a += ["port", p]
+    if not app and not p and not op.get("de_porta") and op.get("de", "any") == "any" \
+            and op.get("para", "any") == "any" and not iface:
+        raise Recusa("a regra precisa de uma porta, um programa, um endereço ou uma interface")
+    com = (op.get("comentario") or "").strip()
+    if com:
+        if len(com) > 80 or not com.isprintable() or "'" in com:
+            raise Recusa("comentário inválido (até 80 letras, sem aspas simples)")
+        a += ["comment", com]
+    if op.get("topo") and regras_atuais():
+        a = ["insert", "1"] + a
+    return a
+
+
+def montar(op):
+    """Operação → lista de argumentos do ufw (validada)."""
+    tipo = op.get("op")
+    if tipo == "ligar":
+        return ["--force", "enable"] if op.get("valor") else ["disable"]
+    if tipo == "politica":
+        cmds = []
+        for chave, alvo in (("entrada", "incoming"), ("saida", "outgoing")):
+            v = op.get(chave)
+            if v is None:
+                continue
+            if v not in POLITICAS:
+                raise Recusa(f"política inválida: {v}")
+            cmds.append(["default", v, alvo])
+        if not cmds:
+            raise Recusa("política vazia")
+        return cmds
+    if tipo == "log":
+        if op.get("nivel") not in NIVEIS:
+            raise Recusa("nível de registro inválido")
+        return ["logging", op["nivel"]]
+    if tipo == "regra":
+        return args_regra(op)
+    if tipo == "apagar":
+        texto = op.get("regra", "")
+        if not isinstance(texto, str) or texto not in regras_atuais():
+            raise Recusa("essa regra não existe mais (leia de novo)")
+        partes = shlex.split(texto)
+        if not partes or partes[0] not in ACOES + ("route",):
+            raise Recusa("regra inválida")
+        return ["delete", *partes]
+    raise Recusa(f"operação desconhecida: {tipo!r:.40}")
+
+
+def main(args):
+    if os.geteuid() != 0:
+        print("erro: precisa rodar como root (pkexec)", file=sys.stderr)
+        return 2
+    if len(args) != 2 or args[0] != "lote":
+        print("erro: uso: gurim-seguranca-firewall lote <arquivo.json>", file=sys.stderr)
+        return 2
+    try:
+        with open(args[1], encoding="utf-8") as f:
+            lote = json.load(f)
+        if not isinstance(lote, list) or not 0 < len(lote) <= 30 or not all(isinstance(o, dict) for o in lote):
+            raise Recusa("lote inválido")
+        cmds = []
+        for op in lote:
+            m = montar(op)
+            cmds += m if m and isinstance(m[0], list) else [m]
+        for c in cmds:   # simulação: o ufw confere tudo sem aplicar
+            if c[0] in ("delete",) or c[:2] == ["--force", "enable"] or c == ["disable"]:
+                continue   # o dry-run do delete/enable pergunta ou mexe no estado; já foram conferidos acima
+            codigo, saida = ufw(*c, seco=True)
+            if codigo:
+                raise Recusa(f"o ufw recusou “{' '.join(c)}”: {saida.splitlines()[-1] if saida else codigo}")
+    except (OSError, ValueError) as e:
+        print(f"erro: lote ilegível: {e}", file=sys.stderr)
+        return 2
+    except Recusa as e:
+        print(f"erro: {e}", file=sys.stderr)
+        return 2
+    for c in cmds:
+        print("$ ufw " + " ".join(shlex.quote(x) for x in c), flush=True)
+        codigo, saida = ufw(*c)
+        if saida:
+            print(saida, flush=True)
+        if codigo:
+            print(f"erro: o ufw terminou com erro ({codigo})", file=sys.stderr, flush=True)
+            return codigo
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

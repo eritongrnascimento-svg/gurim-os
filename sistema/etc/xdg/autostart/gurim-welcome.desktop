@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Boas-vindas do Gurim OS
+Exec=gurim-welcome --autostart
+Icon=gurim-logo
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-AutostartDelay=4

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Recovery
+GenericName=Recuperação do sistema
+GenericName[en]=System Recovery
+Comment=Partição de recuperação, cópia do boot e conserto da inicialização
+Comment[en]=Recovery partition, boot backup and startup repair
+Icon=gurim-recovery
+Exec=gurim-recovery
+TryExec=gurim-recovery
+Terminal=false
+StartupWMClass=io.github.gurim.Recovery
+Categories=System;
+Keywords=recuperação;recovery;restaurar;boot;inicialização;grub;efi;uefi;consertar;reparar;backup;cópia;partição;nexus;
+StartupNotify=true

@@ -1,0 +1,2135 @@
+#!/usr/bin/python3
+"""Gurim PDF — leitor e editor de PDF do Gurim OS (no lugar do Okular).
+
+Leitor: vários PDFs em abas, miniaturas, sumário, busca com destaque, zoom (ajustar largura/página),
+rolagem contínua, apresentação, tela cheia, modo noturno, impressão, última página lembrada por
+arquivo e PDF protegido por senha.
+
+Edição (tudo com desfazer/refazer, gravado só ao salvar): realce, sublinhado, tachado, nota, texto
+livre, desenho à mão, retângulo, elipse e seta; formulários; assinatura desenhada ou por imagem; texto
+e imagem carimbados na página; páginas (arrastar miniaturas para reordenar, girar, excluir, extrair,
+inserir de outro PDF, página em branco); juntar, dividir, exportar como imagem, comprimir, OCR,
+marca d'água, numeração de páginas e metadados.
+
+  gurim-pdf [arquivos.pdf...]
+"""
+import json
+import os
+import sys
+import threading
+
+for _p in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "../lib/gurim"), "/usr/lib/gurim"):
+    if os.path.isfile(os.path.join(_p, "gurim_pdf_doc.py")):
+        sys.path.insert(0, os.path.abspath(_p))
+        break
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("Pango", "1.0")
+gi.require_version("Poppler", "0.18")
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango, Poppler  # noqa: E402
+
+import gurim_aparencia as AP  # noqa: E402
+import gurim_motor as M  # noqa: E402
+import gurim_pdf_doc as D  # noqa: E402
+import gurim_pdf_vista as V  # noqa: E402
+
+APP_ID = "io.github.gurim.PDF"
+NOME = "Gurim PDF"
+VERSAO = "1.0.0"
+
+_CFG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gurim")
+CONFIG = os.path.join(_CFG_DIR, "pdf.json")
+ASSINATURA = os.path.join(_CFG_DIR, "pdf-assinatura.json")
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "gurim-pdf")
+
+CORES_PADRAO = {"realce": "#FFD84A", "sublinhado": "#2E6BD6", "tachado": "#D0312D", "nota": "#F6B800",
+                "texto_livre": "#0C1A42", "tinta": "#D0312D", "retangulo": "#D0312D", "elipse": "#D0312D",
+                "seta": "#D0312D", "assinatura": "#0C1A42", "texto": "#0C1A42", "imagem": "#0C1A42",
+                "selecionar": "#2E6BD6"}
+
+# (id, ícone, dica, atalho)
+FERRAMENTAS = [
+    ("selecionar", "edit-select-text-symbolic", "Selecionar texto, links e formulários", "Escape"),
+    ("realce", "draw-highlight-symbolic", "Realçar texto", "h"),
+    ("sublinhado", "format-text-underline-symbolic", "Sublinhar texto", "u"),
+    ("tachado", "format-text-strikethrough-symbolic", "Tachar texto", "s"),
+    ("nota", "note-symbolic", "Nota (clique onde ela fica)", "n"),
+    ("texto_livre", "draw-text-symbolic", "Caixa de texto (anotação)", "t"),
+    ("tinta", "draw-freehand-symbolic", "Desenho à mão livre", "d"),
+    ("retangulo", "draw-rectangle-symbolic", "Retângulo", "r"),
+    ("elipse", "draw-ellipse-symbolic", "Elipse", "e"),
+    ("seta", "draw-arrow-symbolic", "Seta", "a"),
+]
+CARIMBOS = [
+    ("assinatura", "document-edit-sign-symbolic", "Assinar: arraste onde a assinatura fica"),
+    ("texto", "insert-text-symbolic", "Adicionar texto na página (fica no conteúdo)"),
+    ("imagem", "insert-image-symbolic", "Adicionar imagem na página"),
+]
+COM_ESPESSURA = ("tinta", "retangulo", "elipse", "seta")
+
+CSS = """
+.gpdf { background-color: @m_pagina; color: @m_texto; }
+.gpdf.opaco { background-color: @m_opaco; }
+.gpdf headerbar { background: transparent; border: none; box-shadow: none; min-height: 40px; padding: 0 6px; }
+.gpdf.opaco headerbar { background-color: @m_opaco; background-image: none; }
+.gpdf headerbar .title { color: @m_texto; font-weight: 700; }
+.gpdf headerbar .subtitle { color: @m_fraco; font-family: "JetBrains Mono", monospace; font-size: 8pt;
+    letter-spacing: 1px; }
+.gpdf headerbar button, .gpdf headerbar label { color: @m_texto; }
+.gpdf .mono { font-family: "IBM Plex Mono", "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 2px;
+    color: @m_fraco; font-feature-settings: "tnum"; }
+.gpdf .titulo-grande { font-family: "Inter Display", Inter, sans-serif; font-size: 24pt; font-weight: 800;
+    letter-spacing: -0.3px; color: @m_texto; }
+.gpdf .suave { color: @m_suave; }
+.gpdf .ferramentas { border-top: 1px solid @m_linha; border-bottom: 1px solid @m_linha; padding: 3px 8px;
+    background-color: @m_card; }
+.gpdf .separador { background-color: @m_linha; min-width: 1px; margin: 6px 5px; }
+.gpdf button { border-radius: 4px; }
+.gpdf button.plano { background: none; border: 1px solid transparent; box-shadow: none; color: @m_texto;
+    padding: 3px 5px; min-height: 22px; min-width: 22px; }
+.gpdf button.plano:hover { background-color: @m_card2; border-color: @m_linha; }
+.gpdf button.plano:checked { background-color: alpha(@m_destaque, 0.14); border-color: alpha(@m_destaque, 0.55);
+    box-shadow: inset 0 -2px @m_destaque; }
+.gpdf button.plano:disabled { color: @m_fraco; }
+.gpdf button.plano:disabled image { opacity: 0.45; }
+.gpdf button:focus { outline: 2px solid alpha(@m_destaque, 0.8); outline-offset: 1px; }
+.gpdf button.primario { background-image: none; background-color: @m_destaque; color: @m_sobre_destaque;
+    border: none; font-weight: 700; padding: 6px 16px; box-shadow: none; }
+.gpdf button.primario label { color: @m_sobre_destaque; }
+.gpdf button.secundario { background-image: none; background-color: @m_card2; border: 1px solid @m_linha2;
+    color: @m_texto; padding: 6px 14px; box-shadow: none; }
+.gpdf button.secundario label { color: @m_texto; }
+.gpdf button.zoom { font-family: "JetBrains Mono", monospace; font-size: 9pt; min-width: 58px; }
+.gpdf button.cor-ferramenta { padding: 2px; min-width: 22px; }
+.gpdf entry, .gpdf spinbutton { background-image: none; background-color: @m_campo; color: @m_texto;
+    border: 1px solid @m_linha2; border-radius: 4px; box-shadow: none; }
+.gpdf entry:focus, .gpdf spinbutton:focus { border-color: @m_destaque; box-shadow: 0 0 0 2px alpha(@m_destaque, 0.25); }
+.gpdf entry.pagina { font-family: "JetBrains Mono", monospace; font-size: 9pt; min-height: 22px; padding: 0 4px; }
+.gpdf spinbutton entry { border: none; box-shadow: none; background: transparent; }
+.gpdf spinbutton button { border: none; background: none; box-shadow: none; color: @m_suave; }
+.gpdf-vista { background-color: alpha(@m_texto, 0.07); }
+.gpdf .lateral { border-right: 1px solid @m_linha; background-color: @m_card; }
+.gpdf iconview, .gpdf iconview.view { background-color: transparent; color: @m_suave;
+    font-family: "JetBrains Mono", monospace; font-size: 8pt; }
+.gpdf iconview:selected, .gpdf iconview.view:selected { background-color: alpha(@m_destaque, 0.22);
+    color: @m_texto; border-radius: 4px; }
+.gpdf treeview, .gpdf treeview.view { background-color: transparent; color: @m_texto; }
+.gpdf treeview:selected, .gpdf treeview.view:selected { background-color: alpha(@m_destaque, 0.18); color: @m_texto; }
+.gpdf treeview:hover { background-color: @m_card2; }
+.gpdf scrolledwindow, .gpdf viewport { background: transparent; border: none; }
+.gpdf notebook, .gpdf notebook stack { background: transparent; border: none; }
+.gpdf notebook header { background: transparent; border: none; box-shadow: none; }
+.gpdf notebook header.top { border-bottom: 1px solid @m_linha; }
+.gpdf notebook tab { padding: 3px 6px 3px 12px; border: none; background: transparent; background-image: none;
+    box-shadow: none; min-height: 0; color: @m_suave; }
+.gpdf notebook tab label { color: @m_suave; }
+.gpdf notebook tab:checked { box-shadow: inset 0 -2px @m_destaque; }
+.gpdf notebook tab:checked label { color: @m_texto; }
+.gpdf notebook tab button { padding: 0; min-width: 18px; min-height: 18px; }
+.gpdf stackswitcher button { font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 2px;
+    border: none; background: none; box-shadow: none; border-radius: 0; color: @m_fraco;
+    border-bottom: 2px solid transparent; padding: 6px 10px; }
+.gpdf stackswitcher button:checked { color: @m_texto; border-bottom-color: @m_destaque; }
+.gpdf stackswitcher button label { color: inherit; }
+.gpdf searchbar, .gpdf searchbar > revealer > box { background-color: @m_card; border-bottom: 1px solid @m_linha;
+    background-image: none; box-shadow: none; }
+.gpdf .aviso { background-color: @m_opaco; border: 1px solid @m_linha2; border-radius: 4px; padding: 8px 10px 8px 14px;
+    box-shadow: 0 6px 22px alpha(black, 0.28); color: @m_texto; }
+.gpdf .aviso.erro { border-color: alpha(@m_perigo, 0.7); }
+.gpdf .aviso label { color: @m_texto; }
+.gpdf .cartao { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 14px 16px; }
+.gpdf .cartao:hover { border-color: @m_linha2; background-color: @m_card2; }
+.gpdf .cartao.destaque { border-top: 2px solid @m_destaque; }
+.gpdf button.recente { background-image: none; background-color: @m_card; border: 1px solid @m_linha;
+    border-radius: 4px; padding: 10px 14px; box-shadow: none; }
+.gpdf button.recente:hover { border-color: alpha(@m_destaque, 0.55); background-color: @m_card2; }
+.gpdf button.recente label { color: @m_texto; }
+.gpdf button.recente label.mono, .gpdf button.recente label.caminho { color: @m_fraco; }
+.gpdf .caminho { font-family: "JetBrains Mono", monospace; font-size: 8pt; color: @m_fraco; }
+.gpdf progressbar progress { background-color: @m_marca; background-image: none; border: none; border-radius: 4px; }
+.gpdf progressbar trough { background-color: @m_linha; border: none; background-image: none; border-radius: 4px;
+    min-height: 4px; }
+.gpdf check, .gpdf radio { background-image: none; border: 1px solid @m_linha2; background-color: @m_campo; }
+.gpdf check:checked, .gpdf radio:checked { background-color: @m_destaque; border-color: @m_destaque;
+    color: @m_sobre_destaque; }
+.gpdf .assinatura-quadro { background-color: white; border: 1px solid @m_linha2; border-radius: 4px; }
+.gpdf dialog .dialog-action-area button { padding: 6px 16px; }
+"""
+
+
+# ------------------------------------------------------------------ configuração
+def ler_cfg():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            c = json.load(f)
+    except (OSError, ValueError):
+        c = {}
+    c.setdefault("recentes", [])
+    c.setdefault("paginas", {})
+    c.setdefault("cores", {})
+    c.setdefault("noturno", False)
+    c.setdefault("lateral", True)
+    c.setdefault("espessura", 2)
+    return c
+
+
+def gravar_cfg(c):
+    os.makedirs(_CFG_DIR, exist_ok=True)
+    # só as últimas 300 posições e 12 recentes
+    pags = c.get("paginas", {})
+    if len(pags) > 300:
+        c["paginas"] = dict(list(pags.items())[-300:])
+    c["recentes"] = c.get("recentes", [])[:12]
+    tmp = CONFIG + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(c, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, CONFIG)
+
+
+# ------------------------------------------------------------------ peças da interface
+def rotulo(texto="", classe="", xalign=0.0, wrap=False, elipse=False):
+    l = Gtk.Label(label=texto, xalign=xalign)
+    if wrap:
+        l.set_line_wrap(True)
+        l.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if elipse:
+        l.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+    for c in classe.split():
+        l.get_style_context().add_class(c)
+    if "mono" in classe.split():
+        attrs = Pango.AttrList()
+        attrs.insert(Pango.attr_text_transform_new(Pango.TextTransform.UPPERCASE))
+        l.set_attributes(attrs)
+    return l
+
+
+def botao(icone, dica, funcao=None, classe="plano", alternar=False):
+    b = (Gtk.ToggleButton if alternar else Gtk.Button)()
+    b.set_image(Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.BUTTON))
+    b.set_tooltip_text(dica)
+    b.set_valign(Gtk.Align.CENTER)
+    for c in classe.split():
+        b.get_style_context().add_class(c)
+    if funcao:
+        b.connect("toggled" if alternar else "clicked", lambda *_: funcao())
+    return b
+
+
+def separador():
+    s = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+    s.get_style_context().add_class("separador")
+    return s
+
+
+def menu_de(itens):
+    """[(texto, funcao) | None (separador) | (texto, [submenu])] -> Gtk.Menu"""
+    m = Gtk.Menu()
+    for it in itens:
+        if it is None:
+            m.append(Gtk.SeparatorMenuItem())
+            continue
+        texto, alvo = it[0], it[1]
+        mi = Gtk.MenuItem(label=texto, use_underline=False)
+        if isinstance(alvo, list):
+            mi.set_submenu(menu_de(alvo))
+        elif alvo is None:
+            mi.set_sensitive(False)
+        else:
+            mi.connect("activate", lambda _m, f=alvo: f())
+        m.append(mi)
+    m.show_all()
+    return m
+
+
+def estilizar(janela):
+    sc = janela.get_style_context()
+    sc.add_class("gpdf")
+    sc.add_class("opaco")
+
+
+def filtro_pdf():
+    f = Gtk.FileFilter()
+    f.set_name("Documentos PDF")
+    f.add_mime_type("application/pdf")
+    f.add_pattern("*.pdf")
+    f.add_pattern("*.PDF")
+    return f
+
+
+def escolher_arquivos(pai, titulo, varios=False, filtro=None, salvar=False, nome="", pasta=False, ok=None):
+    acao = (Gtk.FileChooserAction.SELECT_FOLDER if pasta else
+            Gtk.FileChooserAction.SAVE if salvar else Gtk.FileChooserAction.OPEN)
+    d = Gtk.FileChooserNative.new(titulo, pai, acao, ok or ("Salvar" if salvar else "Escolher" if pasta else "Abrir"),
+                                  "Cancelar")
+    d.set_select_multiple(varios)
+    if salvar:
+        d.set_do_overwrite_confirmation(True)
+        if nome:
+            d.set_current_name(nome)
+    if filtro is not None:
+        d.add_filter(filtro)
+    r = d.run()
+    saida = d.get_filenames() if r == Gtk.ResponseType.ACCEPT else []
+    d.destroy()
+    return saida if varios else (saida[0] if saida else None)
+
+
+class Formulario(Gtk.Dialog):
+    """Diálogo com campos. campos = [(chave, rótulo, tipo, padrão, extra)]; tipos: texto, senha, longo,
+    numero (extra = (min, max, passo)), escolha (extra = [(id, texto)]), cor, marcar."""
+
+    def __init__(self, pai, titulo, campos, ok="Aplicar", texto=None):
+        super().__init__(title=titulo, transient_for=pai, modal=True, use_header_bar=False)
+        estilizar(self)
+        self.set_default_size(420, -1)
+        self.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        b = self.add_button(ok, Gtk.ResponseType.OK)
+        b.get_style_context().add_class("primario")
+        self.set_default_response(Gtk.ResponseType.OK)
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=18)
+        self.get_content_area().add(caixa)
+        caixa.pack_start(rotulo(titulo, "titulo-grande"), False, False, 0)
+        if texto:
+            caixa.pack_start(rotulo(texto, "suave", wrap=True), False, False, 4)
+        self.campos = {}
+        for c in campos:
+            chave, nome, tipo, padrao = c[:4]
+            extra = c[4] if len(c) > 4 else None
+            if tipo != "marcar":
+                caixa.pack_start(rotulo(nome, "mono"), False, False, 6 if self.campos else 2)
+            if tipo in ("texto", "senha"):
+                w = Gtk.Entry(text=str(padrao or ""), activates_default=True, visibility=tipo != "senha")
+            elif tipo == "longo":
+                tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8, top_margin=6,
+                                  bottom_margin=6)
+                tv.get_buffer().set_text(str(padrao or ""))
+                w = Gtk.ScrolledWindow(min_content_height=96, shadow_type=Gtk.ShadowType.IN)
+                w.add(tv)
+                w.tv = tv
+            elif tipo == "numero":
+                mn, mx, passo = extra or (0, 100, 1)
+                w = Gtk.SpinButton.new_with_range(mn, mx, passo)
+                w.set_value(float(padrao))
+                w.set_activates_default(True)
+            elif tipo == "escolha":
+                w = Gtk.ComboBoxText()
+                for i, t in extra:
+                    w.append(i, t)
+                w.set_active_id(padrao)
+            elif tipo == "cor":
+                rgba = Gdk.RGBA()
+                rgba.parse(padrao)
+                w = Gtk.ColorButton.new_with_rgba(rgba)
+                w.set_halign(Gtk.Align.START)
+            elif tipo == "marcar":
+                w = Gtk.CheckButton(label=nome, active=bool(padrao))
+            else:
+                raise ValueError(tipo)
+            w._tipo = tipo
+            self.campos[chave] = w
+            caixa.pack_start(w, False, False, 0)
+        self.show_all()
+
+    def valores(self):
+        v = {}
+        for k, w in self.campos.items():
+            t = w._tipo
+            if t in ("texto", "senha"):
+                v[k] = w.get_text()
+            elif t == "longo":
+                b = w.tv.get_buffer()
+                v[k] = b.get_text(b.get_start_iter(), b.get_end_iter(), False)
+            elif t == "numero":
+                v[k] = w.get_value()
+            elif t == "escolha":
+                v[k] = w.get_active_id()
+            elif t == "cor":
+                c = w.get_rgba()
+                v[k] = "#%02X%02X%02X" % (round(c.red * 255), round(c.green * 255), round(c.blue * 255))
+            elif t == "marcar":
+                v[k] = w.get_active()
+        return v
+
+    def rodar(self):
+        r = self.run()
+        v = self.valores() if r == Gtk.ResponseType.OK else None
+        self.destroy()
+        return v
+
+
+def perguntar(pai, titulo, campos, ok="Aplicar", texto=None):
+    return Formulario(pai, titulo, campos, ok, texto).rodar()
+
+
+class DialogoAssinatura(Gtk.Dialog):
+    """Assinatura desenhada (vetorial) ou por imagem. Pode ficar guardada para as próximas vezes."""
+    LARG, ALT = 480, 170
+
+    def __init__(self, pai, guardada=None):
+        super().__init__(title="Assinatura", transient_for=pai, modal=True, use_header_bar=False)
+        estilizar(self)
+        self.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        b = self.add_button("Usar assinatura", Gtk.ResponseType.OK)
+        b.get_style_context().add_class("primario")
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=18)
+        self.get_content_area().add(caixa)
+        caixa.pack_start(rotulo("Assinatura", "titulo-grande"), False, False, 0)
+        caixa.pack_start(rotulo("Desenhe com o mouse ou a caneta, ou escolha uma imagem (PNG com fundo transparente "
+                                "fica melhor). Depois, arraste na página onde ela fica.", "suave", wrap=True),
+                         False, False, 0)
+        self.abas = Gtk.Stack()
+        troca = Gtk.StackSwitcher(stack=self.abas, halign=Gtk.Align.START)
+        caixa.pack_start(troca, False, False, 4)
+        caixa.pack_start(self.abas, False, False, 0)
+        self.tracos = [list(map(tuple, t)) for t in (guardada or {}).get("tracos", [])]
+        self.area = Gtk.DrawingArea()
+        self.area.set_size_request(self.LARG, self.ALT)
+        self.area.get_style_context().add_class("assinatura-quadro")
+        self.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_MOTION_MASK)
+        self.area.connect("draw", self._desenhar)
+        self.area.connect("button-press-event", lambda _w, e: (self.tracos.append([(e.x, e.y)]),
+                                                                 self.area.queue_draw()))
+        self.area.connect("motion-notify-event", self._mover)
+        pag1 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        pag1.pack_start(self.area, False, False, 0)
+        limpar = Gtk.Button(label="Limpar", halign=Gtk.Align.START)
+        limpar.get_style_context().add_class("secundario")
+        limpar.connect("clicked", lambda *_: (self.tracos.clear(), self.area.queue_draw()))
+        pag1.pack_start(limpar, False, False, 0)
+        self.abas.add_titled(pag1, "desenhar", "DESENHAR")
+        pag2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.escolha = Gtk.FileChooserButton(title="Imagem da assinatura")
+        fi = Gtk.FileFilter()
+        fi.set_name("Imagens")
+        fi.add_pixbuf_formats()
+        self.escolha.add_filter(fi)
+        if (guardada or {}).get("imagem") and os.path.exists(guardada["imagem"]):
+            self.escolha.set_filename(guardada["imagem"])
+        pag2.pack_start(self.escolha, False, False, 0)
+        self.abas.add_titled(pag2, "imagem", "IMAGEM")
+        self.lembrar = Gtk.CheckButton(label="Guardar esta assinatura para as próximas vezes", active=True)
+        caixa.pack_start(self.lembrar, False, False, 4)
+        self.show_all()
+        if (guardada or {}).get("imagem") and not self.tracos:
+            self.abas.set_visible_child_name("imagem")
+
+    def _mover(self, _w, e):
+        if self.tracos:
+            self.tracos[-1].append((max(0, min(self.LARG, e.x)), max(0, min(self.ALT, e.y))))
+            self.area.queue_draw()
+
+    def _desenhar(self, w, cr):
+        a = w.get_allocation()
+        cr.set_source_rgb(1, 1, 1)
+        cr.paint()
+        cr.set_source_rgba(0.05, 0.1, 0.26, 0.25)
+        cr.set_line_width(1)
+        cr.move_to(24, a.height - 36)
+        cr.line_to(a.width - 24, a.height - 36)
+        cr.stroke()
+        cr.set_source_rgb(0.05, 0.1, 0.26)
+        cr.set_line_width(2.2)
+        cr.set_line_cap(1)
+        cr.set_line_join(1)
+        for t in self.tracos:
+            cr.move_to(*t[0])
+            for p in t[1:]:
+                cr.line_to(*p)
+            if len(t) == 1:
+                cr.rel_line_to(0.1, 0)
+            cr.stroke()
+        return False
+
+    def rodar(self):
+        r = self.run()
+        saida = None
+        if r == Gtk.ResponseType.OK:
+            if self.abas.get_visible_child_name() == "imagem" and self.escolha.get_filename():
+                saida = {"imagem": self.escolha.get_filename()}
+            elif any(len(t) > 1 for t in self.tracos):
+                saida = {"tracos": [t for t in self.tracos if t], "caixa": None}
+            if saida and self.lembrar.get_active():
+                os.makedirs(_CFG_DIR, exist_ok=True)
+                with open(ASSINATURA, "w", encoding="utf-8") as f:
+                    json.dump(saida, f)
+        self.destroy()
+        return saida
+
+
+# ------------------------------------------------------------------ uma aba (um documento)
+class Aba(Gtk.Box):
+    def __init__(self, janela, caminho, senha=None, inicial=None, titulo=None):
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL)
+        self.janela = janela
+        self.sessao = D.Sessao(caminho, CACHE, senha=senha, inicial=inicial)
+        self.titulo_novo = titulo
+        self.doc = None
+        self.vista = V.Vista()
+        rolagem = Gtk.ScrolledWindow()
+        rolagem.add(self.vista)
+        self.miniaturas = V.Miniaturas()
+        self.modelo_sumario = Gtk.TreeStore(str, int, float)
+        self.arvore = Gtk.TreeView(model=self.modelo_sumario, headers_visible=False, enable_search=True,
+                                   activate_on_single_click=True, show_expanders=True)
+        cel = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
+        col = Gtk.TreeViewColumn("Título", cel, text=0)
+        col.set_expand(True)
+        self.arvore.append_column(col)
+        num = Gtk.CellRendererText(xalign=1.0, family="JetBrains Mono", size_points=8)
+        coln = Gtk.TreeViewColumn("Página", num)
+        coln.set_cell_data_func(num, lambda _c, cel, m, it, _d: cel.set_property(
+            "text", str(m[it][1] + 1) if m[it][1] >= 0 else ""))
+        self.arvore.append_column(coln)
+        self.arvore.connect("row-activated", self._sumario_ativado)
+        rol_sum = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        rol_sum.add(self.arvore)
+        self.sem_sumario = rotulo("Este PDF não tem sumário", "mono", xalign=0.5, wrap=True)
+        self.sem_sumario.set_margin_top(30)
+        pilha_sum = Gtk.Stack()
+        pilha_sum.add_named(rol_sum, "arvore")
+        pilha_sum.add_named(self.sem_sumario, "vazio")
+        self.pilha_sumario = pilha_sum
+        self.lateral_pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.lateral_pilha.add_titled(self.miniaturas, "paginas", "PÁGINAS")
+        self.lateral_pilha.add_titled(pilha_sum, "sumario", "SUMÁRIO")
+        self.lateral = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.lateral.get_style_context().add_class("lateral")
+        self.lateral.set_size_request(168, -1)
+        self.lateral.pack_start(Gtk.StackSwitcher(stack=self.lateral_pilha, halign=Gtk.Align.CENTER), False, False, 2)
+        self.lateral.pack_start(self.lateral_pilha, True, True, 0)
+        self.paned = Gtk.Paned()
+        self.paned.pack1(self.lateral, False, False)
+        self.paned.pack2(rolagem, True, False)
+        self.pack_start(self.paned, True, True, 0)
+        self.rotulo_aba = Gtk.Label()
+        self.rotulo_aba.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        self.rotulo_aba.set_max_width_chars(26)
+        fechar = botao("window-close-symbolic", "Fechar (Ctrl+W)", lambda: janela.fechar_aba(self))
+        self.cabeca = Gtk.Box(spacing=4)
+        self.cabeca.pack_start(self.rotulo_aba, True, True, 0)
+        self.cabeca.pack_start(fechar, False, False, 0)
+        self.cabeca.show_all()
+        self.vista.connect("pagina-mudou", lambda _v, p: janela.pagina_mudou(self, p))
+        self.vista.connect("zoom-mudou", lambda _v, z: janela.zoom_mudou(self, z))
+        self.vista.connect("editar", lambda _v, f, p, d: janela.ao_editar(self, f, p, d))
+        self.vista.connect("campo", lambda _v, p, c: janela.ao_campo(self, p, c))
+        self.vista.connect("menu", lambda _v, ev, p, x, y: janela.menu_da_pagina(self, ev, p, x, y))
+        self.miniaturas.connect("ir", lambda _m, p: self.vista.ir_para(p))
+        self.miniaturas.connect("reordenar", lambda _m, ordem: janela.operar(
+            self, "Páginas reordenadas", D.reordenar, ordem))
+        self.miniaturas.connect("menu", lambda _m, ev: janela.menu_das_miniaturas(self, ev))
+        self.show_all()
+        self.recarregar(manter=False)
+
+    def nome(self):
+        if self.sessao.original:
+            return os.path.basename(self.sessao.original)
+        return self.titulo_novo or "Sem título.pdf"
+
+    def recarregar(self, manter=True):
+        self.doc = D.abrir_poppler(self.sessao.caminho)
+        self.vista.definir_documento(self.doc, manter)
+        self.miniaturas.definir_documento(self.doc)
+        self._preencher_sumario()
+        self.miniaturas.selecionar(max(0, self.vista.pagina_atual()))
+        self.titulo_aba()
+        self.rotulo_aba.set_tooltip_text(self.sessao.original or self.nome())
+
+    def titulo_aba(self):
+        t = ("● " if self.sessao.modificado else "") + self.nome()
+        self.rotulo_aba.set_text(t)
+        self.rotulo_aba.set_width_chars(min(len(t), 22))   # sem isso a aba encolhe até "…"
+
+    def _preencher_sumario(self):
+        self.modelo_sumario.clear()
+        try:
+            it = Poppler.IndexIter.new(self.doc)
+        except TypeError:          # sem sumário o construtor devolve NULL
+            it = None
+
+        def andar(it, pai, fundo=0):
+            while True:
+                acao = it.get_action()
+                titulo = (acao.any.title if acao else "") or "—"
+                d = V.destino_do_link(self.doc, acao)
+                pagina, y = (d[1], d[2]) if d and d[0] == "pagina" else (-1, 0.0)
+                linha = self.modelo_sumario.append(pai, [titulo.strip(), pagina, y])
+                filho = it.get_child()
+                if filho is not None and fundo < 32:
+                    andar(filho, linha, fundo + 1)
+                if not it.next():
+                    break
+        if it is not None:
+            andar(it, None)
+        tem = len(self.modelo_sumario) > 0
+        self.pilha_sumario.set_visible_child_name("arvore" if tem else "vazio")
+        if tem:
+            self.arvore.expand_to_path(Gtk.TreePath.new_first())
+
+    def _sumario_ativado(self, _a, cam, _c):
+        _t, p, y = self.modelo_sumario[cam]
+        if p >= 0:
+            self.vista.ir_para(p, y)
+
+    def paginas_alvo(self):
+        """Páginas escolhidas nas miniaturas; sem escolha, a página atual."""
+        sel = self.miniaturas.selecionadas()
+        return sel or [max(0, self.vista.pagina_atual())]
+
+
+# ------------------------------------------------------------------ janela
+class Janela(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title=NOME)
+        self.cfg = ler_cfg()
+        self.set_default_size(1240, 820)
+        self.set_icon_name("gurim-pdf")
+        self.get_style_context().add_class("gpdf")
+        M.aplicar(self, CSS)
+        tela = self.get_screen()
+        if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and tela.get_rgba_visual() is not None \
+                and tela.is_composited():
+            self.set_visual(tela.get_rgba_visual())
+            self.set_app_paintable(True)
+        else:
+            self.get_style_context().add_class("opaco")
+        self.ferramenta = "selecionar"
+        self.assinatura = None
+        self.imagem_escolhida = None
+        self._aviso_id = 0
+        self._busca = None
+        self._ocupado = False
+        self._acoes()
+
+        # ---- barra de título
+        barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+        self.barra = barra
+        for nome, icone, dica in (("abrir", "document-open-symbolic", "Abrir PDF (Ctrl+O)"),
+                                  ("salvar", "document-save-symbolic", "Salvar (Ctrl+S)")):
+            b = botao(icone, dica)
+            b.set_action_name(f"win.{nome}")
+            barra.pack_start(b)
+        barra.pack_start(separador())
+        for nome, icone, dica in (("desfazer", "edit-undo-symbolic", "Desfazer (Ctrl+Z)"),
+                                  ("refazer", "edit-redo-symbolic", "Refazer (Ctrl+Shift+Z)")):
+            b = botao(icone, dica)
+            b.set_action_name(f"win.{nome}")
+            barra.pack_start(b)
+        self.btn_menu = Gtk.MenuButton(image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON),
+                                       tooltip_text="Menu", valign=Gtk.Align.CENTER)
+        self.btn_menu.get_style_context().add_class("plano")
+        self.btn_menu.set_popup(menu_de([
+            ("Abrir…", lambda: self.activate_action("abrir")),
+            ("Salvar", lambda: self.activate_action("salvar")),
+            ("Salvar como…", lambda: self.activate_action("salvar-como")),
+            ("Imprimir…", lambda: self.activate_action("imprimir")),
+            None,
+            ("Juntar PDFs…", self.juntar),
+            None,
+            ("Apresentação (F5)", lambda: self.activate_action("apresentacao")),
+            ("Tela cheia (F11)", lambda: self.activate_action("tela-cheia")),
+            ("Modo noturno (Ctrl+I)", lambda: self.activate_action("noturno")),
+            ("Painel lateral (F9)", lambda: self.activate_action("lateral")),
+            None,
+            ("Aparência da janela…", lambda: AP.dialogo(self)),
+            ("Atalhos de teclado", self.atalhos),
+            ("Sobre o Gurim PDF", self.sobre),
+        ]))
+        barra.pack_end(self.btn_menu)
+        self.btn_buscar = botao("edit-find-symbolic", "Buscar no documento (Ctrl+F)", alternar=True)
+        barra.pack_end(self.btn_buscar)
+        AP.preparar(self, barra, "gpdf", menus="motor")
+
+        # ---- barra de ferramentas
+        ferr = Gtk.Box(spacing=2)
+        ferr.get_style_context().add_class("ferramentas")
+        self.ferr = ferr
+        self.btn_lateral = botao("sidebar-show-symbolic", "Painel lateral: páginas e sumário (F9)", alternar=True)
+        self.btn_lateral.set_active(self.cfg["lateral"])
+        self.btn_lateral.connect("toggled", lambda b: self._mostrar_lateral(b.get_active()))
+        ferr.pack_start(self.btn_lateral, False, False, 0)
+        ferr.pack_start(separador(), False, False, 0)
+        self.entrada_pagina = Gtk.Entry(width_chars=4, max_width_chars=5, xalign=0.5)
+        self.entrada_pagina.get_style_context().add_class("pagina")
+        self.entrada_pagina.set_valign(Gtk.Align.CENTER)
+        self.entrada_pagina.connect("activate", self._ir_para_digitada)
+        ferr.pack_start(self.entrada_pagina, False, False, 2)
+        self.total_paginas = rotulo("de 0", "mono")
+        ferr.pack_start(self.total_paginas, False, False, 4)
+        ferr.pack_start(separador(), False, False, 0)
+        ferr.pack_start(botao("zoom-out-symbolic", "Diminuir (Ctrl+−)", lambda: self.activate_action("zoom-menos")),
+                        False, False, 0)
+        self.btn_zoom = Gtk.MenuButton(label="100%", valign=Gtk.Align.CENTER, tooltip_text="Zoom")
+        for c in ("plano", "zoom"):
+            self.btn_zoom.get_style_context().add_class(c)
+        self.btn_zoom.set_popup(menu_de(
+            [("Ajustar à largura", lambda: self._ajuste("largura")), ("Ajustar à página", lambda: self._ajuste("pagina")),
+             None] + [(f"{z}%", lambda z=z: self._aba_e(lambda a: a.vista.definir_zoom(z / 100)))
+                      for z in (50, 75, 100, 125, 150, 200, 300, 400)]))
+        ferr.pack_start(self.btn_zoom, False, False, 0)
+        ferr.pack_start(botao("zoom-in-symbolic", "Aumentar (Ctrl++)", lambda: self.activate_action("zoom-mais")),
+                        False, False, 0)
+        self.btn_largura = botao("zoom-fit-width-symbolic", "Ajustar à largura", alternar=True)
+        self.btn_pagina = botao("zoom-fit-page-symbolic", "Ajustar à página", alternar=True)
+        self.btn_largura.connect("toggled", lambda b: b.get_active() and self._ajuste("largura"))
+        self.btn_pagina.connect("toggled", lambda b: b.get_active() and self._ajuste("pagina"))
+        ferr.pack_start(self.btn_largura, False, False, 0)
+        ferr.pack_start(self.btn_pagina, False, False, 0)
+        ferr.pack_start(separador(), False, False, 0)
+        self.botoes_ferramenta = {}
+        for chave, icone, dica, tecla in FERRAMENTAS:
+            b = botao(icone, f"{dica} ({tecla if tecla != 'Escape' else 'Esc'})", alternar=True)
+            b.connect("toggled", self._ferramenta_clicada, chave)
+            self.botoes_ferramenta[chave] = b
+            ferr.pack_start(b, False, False, 0)
+        self.btn_cor = Gtk.ColorButton(valign=Gtk.Align.CENTER, tooltip_text="Cor da ferramenta")
+        self.btn_cor.get_style_context().add_class("cor-ferramenta")
+        self.btn_cor.connect("color-set", self._cor_escolhida)
+        ferr.pack_start(self.btn_cor, False, False, 2)
+        self.espessura = Gtk.SpinButton.new_with_range(0.5, 12, 0.5)
+        self.espessura.set_value(float(self.cfg["espessura"]))
+        self.espessura.set_tooltip_text("Espessura do traço (pontos)")
+        self.espessura.set_valign(Gtk.Align.CENTER)
+        self.espessura.set_no_show_all(True)
+        self.espessura.connect("value-changed", self._espessura_mudou)
+        ferr.pack_start(self.espessura, False, False, 2)
+        ferr.pack_start(separador(), False, False, 0)
+        for chave, icone, dica in CARIMBOS:
+            b = botao(icone, dica, alternar=True)
+            b.connect("toggled", self._ferramenta_clicada, chave)
+            self.botoes_ferramenta[chave] = b
+            ferr.pack_start(b, False, False, 0)
+        # à direita
+        self.btn_apresentar = botao("view-presentation-symbolic", "Apresentação (F5)",
+                                    lambda: self.activate_action("apresentacao"))
+        ferr.pack_end(self.btn_apresentar, False, False, 0)
+        self.btn_noturno = botao("weather-clear-night-symbolic", "Modo noturno (Ctrl+I)", alternar=True)
+        self.btn_noturno.set_active(self.cfg["noturno"])
+        self.btn_noturno.connect("toggled", lambda b: self._noturno(b.get_active()))
+        ferr.pack_end(self.btn_noturno, False, False, 0)
+        ferr.pack_end(separador(), False, False, 0)
+        self.btn_documento = Gtk.MenuButton(label="Documento", valign=Gtk.Align.CENTER,
+                                            tooltip_text="Juntar, dividir, comprimir, OCR, marca d'água…")
+        self.btn_documento.get_style_context().add_class("plano")
+        self.btn_documento.set_popup(menu_de([
+            ("Juntar com outros PDFs…", self.juntar),
+            ("Dividir em vários arquivos…", self.dividir),
+            ("Exportar páginas como imagem…", self.exportar_imagens),
+            None,
+            ("Comprimir (deixar menor)…", self.comprimir),
+            ("Tornar pesquisável (OCR)…", self.ocr),
+            None,
+            ("Marca d'água…", self.marca_dagua),
+            ("Numerar páginas…", self.numerar),
+            ("Propriedades (metadados)…", self.metadados),
+        ]))
+        ferr.pack_end(self.btn_documento, False, False, 0)
+        self.btn_paginas = Gtk.MenuButton(label="Páginas", valign=Gtk.Align.CENTER,
+                                          tooltip_text="Girar, excluir, extrair e inserir páginas")
+        self.btn_paginas.get_style_context().add_class("plano")
+        self.btn_paginas.set_popup(self._menu_paginas())
+        ferr.pack_end(self.btn_paginas, False, False, 0)
+
+        # ---- busca
+        self.busca_barra = Gtk.SearchBar(show_close_button=True)
+        caixa_b = Gtk.Box(spacing=6)
+        self.entrada_busca = Gtk.SearchEntry(width_chars=34, placeholder_text="Buscar no documento")
+        self.entrada_busca.connect("activate", lambda *_: self.busca_proxima(1))
+        self.entrada_busca.connect("search-changed", lambda *_: self.buscar())
+        self.entrada_busca.connect("next-match", lambda *_: self.busca_proxima(1))
+        self.entrada_busca.connect("previous-match", lambda *_: self.busca_proxima(-1))
+        self.entrada_busca.connect("stop-search", lambda *_: self.btn_buscar.set_active(False))
+        self.entrada_busca.connect("key-press-event", self._tecla_busca)
+        caixa_b.pack_start(self.entrada_busca, False, False, 0)
+        caixa_b.pack_start(botao("go-up-symbolic", "Anterior (Shift+Enter)", lambda: self.busca_proxima(-1)),
+                           False, False, 0)
+        caixa_b.pack_start(botao("go-down-symbolic", "Próxima (Enter)", lambda: self.busca_proxima(1)),
+                           False, False, 0)
+        self.busca_contagem = rotulo("", "mono")
+        caixa_b.pack_start(self.busca_contagem, False, False, 6)
+        self.busca_barra.add(caixa_b)
+        self.busca_barra.connect_entry(self.entrada_busca)
+        self.btn_buscar.bind_property("active", self.busca_barra, "search-mode-enabled",
+                                      GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+        self.busca_barra.connect("notify::search-mode-enabled", self._busca_ligada)
+
+        # ---- conteúdo
+        self.abas = Gtk.Notebook(scrollable=True, show_border=False)
+        self.abas.connect("switch-page", lambda _n, pag, _i: GLib.idle_add(self._aba_trocada, pag))
+        self.abas.connect("page-removed", lambda *_: self._atualizar_vazio())
+        self.vazio = self._tela_inicial()
+        self.pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.pilha.add_named(self.vazio, "vazio")
+        self.pilha.add_named(self.abas, "abas")
+        sobre = Gtk.Overlay()
+        sobre.add(self.pilha)
+        self.aviso = Gtk.Revealer(halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=22,
+                                  transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
+        caixa_a = Gtk.Box(spacing=10)
+        caixa_a.get_style_context().add_class("aviso")
+        self.caixa_aviso = caixa_a
+        self.aviso_texto = rotulo("", wrap=True)
+        self.aviso_texto.set_max_width_chars(70)
+        self.aviso_progresso = Gtk.ProgressBar(valign=Gtk.Align.CENTER, no_show_all=True)
+        self.aviso_progresso.set_size_request(160, -1)
+        self.aviso_botao = Gtk.Button(no_show_all=True)
+        self.aviso_botao.get_style_context().add_class("secundario")
+        self.aviso_botao.connect("clicked", self._aviso_clicado)
+        self._aviso_acao = None
+        caixa_a.pack_start(self.aviso_texto, True, True, 0)
+        caixa_a.pack_start(self.aviso_progresso, False, False, 0)
+        caixa_a.pack_start(self.aviso_botao, False, False, 0)
+        self.aviso.add(caixa_a)
+        sobre.add_overlay(self.aviso)
+        corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        corpo.pack_start(ferr, False, False, 0)
+        corpo.pack_start(self.busca_barra, False, False, 0)
+        corpo.pack_start(sobre, True, True, 0)
+        AP.adicionar(self, corpo)
+        # arrastar arquivos para a janela abre
+        self.drag_dest_set(Gtk.DestDefaults.ALL, [Gtk.TargetEntry.new("text/uri-list", 0, 0)], Gdk.DragAction.COPY)
+        self.connect("drag-data-received", self._soltou)
+        self.connect("delete-event", self._ao_fechar)
+        self.connect("key-press-event", self._tecla)
+        M.ao_mudar(lambda _e: self._cor_do_tema())
+        self.show_all()
+        self._cor_do_tema()
+        self._selecionar_ferramenta("selecionar")
+        self._atualizar_vazio()
+
+    # ---------------------------------------------------------------- ações e atalhos
+    def _acoes(self):
+        app = self.get_application()
+        lista = [
+            ("abrir", self.abrir_dialogo, ["<Ctrl>o"]),
+            ("salvar", lambda: self.salvar(), ["<Ctrl>s"]),
+            ("salvar-como", lambda: self.salvar(como=True), ["<Ctrl><Shift>s"]),
+            ("imprimir", self.imprimir, ["<Ctrl>p"]),
+            ("desfazer", self.desfazer, ["<Ctrl>z"]),
+            ("refazer", self.refazer, ["<Ctrl><Shift>z", "<Ctrl>y"]),
+            ("buscar", lambda: self.btn_buscar.set_active(True), ["<Ctrl>f"]),
+            ("fechar-aba", lambda: self._aba_e(self.fechar_aba), ["<Ctrl>w"]),
+            ("zoom-mais", lambda: self._aba_e(lambda a: a.vista.definir_zoom(a.vista.zoom * 1.2)),
+             ["<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"]),
+            ("zoom-menos", lambda: self._aba_e(lambda a: a.vista.definir_zoom(a.vista.zoom / 1.2)),
+             ["<Ctrl>minus", "<Ctrl>KP_Subtract"]),
+            ("zoom-100", lambda: self._aba_e(lambda a: a.vista.definir_zoom(1.0)), ["<Ctrl>0"]),
+            ("apresentacao", self.apresentar, ["F5"]),
+            ("tela-cheia", self.tela_cheia, ["F11"]),
+            ("noturno", lambda: self.btn_noturno.set_active(not self.btn_noturno.get_active()), ["<Ctrl>i"]),
+            ("lateral", lambda: self.btn_lateral.set_active(not self.btn_lateral.get_active()), ["F9"]),
+            ("copiar", self.copiar, ["<Ctrl>c"]),
+            ("busca-proxima", lambda: self.busca_proxima(1), ["F3", "<Ctrl>g"]),
+            ("busca-anterior", lambda: self.busca_proxima(-1), ["<Shift>F3", "<Ctrl><Shift>g"]),
+            ("girar-direita", lambda: self.girar(90), ["<Ctrl>bracketright"]),
+            ("girar-esquerda", lambda: self.girar(-90), ["<Ctrl>bracketleft"]),
+        ]
+        self._acoes_doc = []
+        for nome, f, teclas in lista:
+            a = Gio.SimpleAction.new(nome, None)
+            a.connect("activate", lambda *_a, f=f: f())
+            self.add_action(a)
+            if app is not None:
+                app.set_accels_for_action(f"win.{nome}", teclas)
+            if nome not in ("abrir", "lateral", "noturno"):
+                self._acoes_doc.append(a)
+
+    def _tecla(self, _w, ev):
+        """Letras das ferramentas (sem modificador, fora de campos de texto) e Esc."""
+        foco = self.get_focus()
+        if isinstance(foco, (Gtk.Entry, Gtk.TextView)):
+            return False
+        if ev.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK):
+            return False
+        nome = Gdk.keyval_name(ev.keyval)
+        if nome == "Escape":
+            if self.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
+                self.unfullscreen()
+            aba = self.aba()
+            if aba:
+                aba.vista.selecao = None
+                aba.vista.queue_draw()
+            self._selecionar_ferramenta("selecionar")
+            return True
+        for chave, _i, _d, tecla in FERRAMENTAS:
+            if tecla == nome and self.aba():
+                self._selecionar_ferramenta(chave)
+                return True
+        return False
+
+    def _tecla_busca(self, _w, ev):
+        if Gdk.keyval_name(ev.keyval) in ("Return", "KP_Enter") and ev.state & Gdk.ModifierType.SHIFT_MASK:
+            self.busca_proxima(-1)
+            return True
+        return False
+
+    # ---------------------------------------------------------------- abas
+    def aba(self):
+        n = self.abas.get_current_page()
+        return self.abas.get_nth_page(n) if n >= 0 else None
+
+    def _aba_e(self, f):
+        a = self.aba()
+        if a is not None:
+            f(a)
+
+    def _todas_abas(self):
+        return [self.abas.get_nth_page(i) for i in range(self.abas.get_n_pages())]
+
+    def _atualizar_vazio(self):
+        tem = self.abas.get_n_pages() > 0
+        self.pilha.set_visible_child_name("abas" if tem else "vazio")
+        self.ferr.set_sensitive(tem)
+        if not tem:
+            self.barra.set_title(NOME)
+            self.barra.set_subtitle("LEITOR E EDITOR")
+            self.btn_buscar.set_active(False)
+            self.vazio_recentes()
+        self.atualizar_acoes()
+
+    def _aba_trocada(self, aba):
+        if aba is not self.aba():
+            return False
+        aba.vista.noturno = self.btn_noturno.get_active()
+        aba.vista.ferramenta = self.ferramenta
+        aba.vista.cor_ferramenta = self._cor_ferramenta(self.ferramenta)
+        aba.vista.espessura = self.espessura.get_value()
+        aba.vista.cor_destaque = self._destaque
+        self.btn_lateral.set_active(aba.paned.get_child1().get_visible())
+        self.pagina_mudou(aba, max(0, aba.vista.pagina_atual()))
+        self.zoom_mudou(aba, aba.vista.zoom)
+        if self.busca_barra.get_search_mode() and self.entrada_busca.get_text():
+            self.buscar()
+        self.atualizar_acoes()
+        return False
+
+    def atualizar_acoes(self):
+        aba = self.aba()
+        for a in self._acoes_doc:
+            a.set_enabled(aba is not None)
+        if aba is not None:
+            s = aba.sessao
+            self.lookup_action("desfazer").set_enabled(s.pode_desfazer() and not self._ocupado)
+            self.lookup_action("refazer").set_enabled(s.pode_refazer() and not self._ocupado)
+            self.lookup_action("salvar").set_enabled((s.modificado or not s.original) and not self._ocupado)
+            aba.titulo_aba()
+            self.barra.set_title(aba.nome() + (" •" if s.modificado else ""))
+
+    def abrir_dialogo(self):
+        arqs = escolher_arquivos(self, "Abrir PDF", varios=True, filtro=filtro_pdf())
+        for a in arqs or []:
+            self.abrir(a)
+
+    def abrir(self, caminho, senha=None):
+        caminho = os.path.abspath(caminho)
+        for i, a in enumerate(self._todas_abas()):
+            if a.sessao.original and os.path.abspath(a.sessao.original) == caminho:
+                self.abas.set_current_page(i)
+                return a
+        if not os.path.isfile(caminho):
+            self.erro("Abrir", f"O arquivo não existe: {caminho}")
+            return None
+        try:
+            if senha is None and D.esta_criptografado(caminho):
+                try:
+                    D.abrir_poppler(caminho)      # protegido só contra edição: abre sem pedir
+                    senha = ""
+                except GLib.Error as e:
+                    if not D.precisa_senha(e):
+                        raise
+                    senha = self.pedir_senha(caminho)
+                    if senha is None:
+                        return None
+            aba = Aba(self, caminho, senha=senha or None)
+        except Exception as e:  # noqa: BLE001
+            if isinstance(e, GLib.Error) and D.precisa_senha(e) or "password" in str(e).lower():
+                senha = self.pedir_senha(caminho, errada=senha is not None)
+                return self.abrir(caminho, senha) if senha is not None else None
+            self.erro("Abrir", f"Não deu para abrir {os.path.basename(caminho)}: {e}")
+            return None
+        self._adicionar_aba(aba)
+        p = self.cfg["paginas"].get(caminho)
+        if p:
+            aba.vista.ir_para(int(p))
+        self.cfg["recentes"] = [caminho] + [r for r in self.cfg["recentes"] if r != caminho]
+        self._gravar_cfg()
+        return aba
+
+    def _adicionar_aba(self, aba):
+        n = self.abas.append_page(aba, aba.cabeca)
+        self.abas.set_tab_reorderable(aba, True)
+        self.abas.set_current_page(n)
+        aba.paned.get_child1().set_visible(self.btn_lateral.get_active())
+        self._atualizar_vazio()
+        aba.vista.grab_focus()
+
+    def pedir_senha(self, caminho, errada=False):
+        v = perguntar(self, "PDF protegido", [("senha", "Senha", "senha", "")], ok="Abrir",
+                      texto=("Senha incorreta. " if errada else "") +
+                      f"“{os.path.basename(caminho)}” está protegido. Digite a senha para abrir.")
+        return v["senha"] if v else None
+
+    def fechar_aba(self, aba):
+        if aba.sessao.modificado:
+            r = self.perguntar_salvar([aba])
+            if r is None:
+                return False
+        self._lembrar_pagina(aba)
+        self.abas.remove_page(self.abas.page_num(aba))
+        aba.sessao.fechar()
+        aba.destroy()
+        self._gravar_cfg()
+        return True
+
+    def perguntar_salvar(self, abas):
+        """True = pode fechar (salvou ou descartou), None = cancelou."""
+        nomes = ", ".join(a.nome() for a in abas)
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              text="Salvar as alterações?",
+                              secondary_text=f"{nomes} tem alterações que não foram salvas.")
+        estilizar(d)
+        d.add_button("Descartar", Gtk.ResponseType.REJECT)
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        b = d.add_button("Salvar", Gtk.ResponseType.ACCEPT)
+        b.get_style_context().add_class("primario")
+        r = d.run()
+        d.destroy()
+        if r == Gtk.ResponseType.ACCEPT:
+            for a in abas:
+                if not self.salvar(a):
+                    return None
+            return True
+        return True if r == Gtk.ResponseType.REJECT else None
+
+    def _lembrar_pagina(self, aba):
+        if aba.sessao.original:
+            p = aba.vista.pagina_atual()
+            chave = os.path.abspath(aba.sessao.original)
+            self.cfg["paginas"].pop(chave, None)
+            if p > 0:
+                self.cfg["paginas"][chave] = p
+
+    def _gravar_cfg(self):
+        try:
+            gravar_cfg(self.cfg)
+        except OSError:
+            pass
+
+    def _ao_fechar(self, *_):
+        mod = [a for a in self._todas_abas() if a.sessao.modificado]
+        if mod and self.perguntar_salvar(mod) is None:
+            return True
+        for a in self._todas_abas():
+            self._lembrar_pagina(a)
+            a.sessao.fechar()
+        self._gravar_cfg()
+        return False
+
+    def _soltou(self, _w, _ctx, _x, _y, dados, _info, _t):
+        for u in dados.get_uris():
+            try:
+                caminho, _h = GLib.filename_from_uri(u)
+            except GLib.Error:
+                continue
+            if caminho.lower().endswith(".pdf"):
+                self.abrir(caminho)
+
+    # ---------------------------------------------------------------- tela inicial
+    def _tela_inicial(self):
+        fora = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER,
+                       spacing=10)
+        fora.set_size_request(560, -1)
+        icone = Gtk.Image.new_from_icon_name("gurim-pdf", Gtk.IconSize.DIALOG)
+        icone.set_pixel_size(96)
+        fora.pack_start(icone, False, False, 0)
+        fora.pack_start(rotulo("Gurim PDF", "titulo-grande", xalign=0.5), False, False, 0)
+        fora.pack_start(rotulo("Leia, anote, assine e organize PDFs. Arraste arquivos para esta janela ou abra "
+                               "um documento.", "suave", xalign=0.5, wrap=True), False, False, 0)
+        botoes = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, margin_top=8)
+        b1 = Gtk.Button(label="Abrir PDF…")
+        b1.get_style_context().add_class("primario")
+        b1.connect("clicked", lambda *_: self.abrir_dialogo())
+        b2 = Gtk.Button(label="Juntar PDFs…")
+        b2.get_style_context().add_class("secundario")
+        b2.connect("clicked", lambda *_: self.juntar())
+        botoes.pack_start(b1, False, False, 0)
+        botoes.pack_start(b2, False, False, 0)
+        fora.pack_start(botoes, False, False, 0)
+        self.titulo_recentes = rotulo("Recentes", "mono")
+        self.titulo_recentes.set_margin_top(22)
+        fora.pack_start(self.titulo_recentes, False, False, 0)
+        self.lista_recentes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        fora.pack_start(self.lista_recentes, False, False, 0)
+        return fora
+
+    def vazio_recentes(self):
+        for f in self.lista_recentes.get_children():
+            f.destroy()
+        recentes = [r for r in self.cfg["recentes"] if os.path.isfile(r)][:6]
+        self.titulo_recentes.set_visible(bool(recentes))
+        for r in recentes:
+            b = Gtk.Button()
+            b.get_style_context().add_class("recente")
+            cx = Gtk.Box(spacing=12)
+            cx.pack_start(Gtk.Image.new_from_icon_name("application-pdf", Gtk.IconSize.LARGE_TOOLBAR), False, False, 0)
+            txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            txt.pack_start(rotulo(os.path.basename(r), elipse=True), False, False, 0)
+            pasta = os.path.dirname(r).replace(os.path.expanduser("~"), "~", 1)
+            txt.pack_start(rotulo(pasta, "caminho", elipse=True), False, False, 0)
+            cx.pack_start(txt, True, True, 0)
+            pag = self.cfg["paginas"].get(r)
+            if pag:
+                cx.pack_end(rotulo(f"pág. {int(pag) + 1}", "mono"), False, False, 0)
+            b.add(cx)
+            b.connect("clicked", lambda _b, r=r: self.abrir(r))
+            self.lista_recentes.pack_start(b, False, False, 0)
+        self.lista_recentes.show_all()
+
+    # ---------------------------------------------------------------- página, zoom, visual
+    def pagina_mudou(self, aba, p):
+        if aba is not self.aba():
+            return
+        n = len(aba.vista.tamanhos)
+        if not self.entrada_pagina.has_focus():
+            self.entrada_pagina.set_text(str(p + 1))
+        self.total_paginas.set_text(f"de {n}")
+        self.barra.set_subtitle(f"PÁGINA {p + 1} DE {n} · {round(aba.vista.zoom * 100)}%")
+        aba.miniaturas.selecionar(p)
+
+    def zoom_mudou(self, aba, z):
+        if aba is not self.aba():
+            return
+        self.btn_zoom.set_label(f"{round(z * 100)}%")
+        self._sem_ajuste = True
+        self.btn_largura.set_active(aba.vista.ajuste == "largura")
+        self.btn_pagina.set_active(aba.vista.ajuste == "pagina")
+        self._sem_ajuste = False
+        p = max(0, aba.vista.pagina_atual())
+        self.barra.set_subtitle(f"PÁGINA {p + 1} DE {len(aba.vista.tamanhos)} · {round(z * 100)}%")
+
+    def _ajuste(self, modo):
+        if getattr(self, "_sem_ajuste", False):
+            return
+        self._aba_e(lambda a: a.vista.definir_ajuste(modo))
+
+    def _ir_para_digitada(self, e):
+        try:
+            p = int(e.get_text()) - 1
+        except ValueError:
+            return
+        self._aba_e(lambda a: a.vista.ir_para(p))
+        self._aba_e(lambda a: a.vista.grab_focus())
+
+    def _mostrar_lateral(self, ver):
+        self.cfg["lateral"] = ver
+        for a in self._todas_abas():
+            a.paned.get_child1().set_visible(ver)
+
+    def _noturno(self, ligado):
+        self.cfg["noturno"] = ligado
+        for a in self._todas_abas():
+            a.vista.noturno = ligado
+            a.vista.queue_draw()
+        self._gravar_cfg()
+
+    def _cor_do_tema(self):
+        # busca em amarelo da marca nos dois temas (o destaque cobalto do claro parece seleção)
+        ok, cor = self.get_style_context().lookup_color("m_marca")
+        self._destaque = "#%02X%02X%02X" % (round(cor.red * 255), round(cor.green * 255),
+                                            round(cor.blue * 255)) if ok else "#F6B800"
+        for a in self._todas_abas():
+            a.vista.cor_destaque = self._destaque
+            a.vista.queue_draw()
+
+    def tela_cheia(self):
+        if self.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
+            self.unfullscreen()
+        else:
+            self.fullscreen()
+
+    def apresentar(self):
+        aba = self.aba()
+        if aba is None:
+            return
+
+        def voltou(p):
+            aba.vista.ir_para(p)
+        V.Apresentacao(aba.doc, max(0, aba.vista.pagina_atual()), self.btn_noturno.get_active(), voltou)
+
+    # ---------------------------------------------------------------- ferramentas
+    def _ferramenta_clicada(self, b, chave):
+        if getattr(self, "_trocando", False):
+            return
+        self._selecionar_ferramenta(chave if b.get_active() else "selecionar")
+
+    def _selecionar_ferramenta(self, chave):
+        if chave == "assinatura" and self.assinatura is None:
+            self.assinatura = self._assinatura_guardada()
+        if chave == "imagem" and not self.imagem_escolhida:
+            fi = Gtk.FileFilter()
+            fi.set_name("Imagens")
+            fi.add_pixbuf_formats()
+            self.imagem_escolhida = escolher_arquivos(self, "Imagem para pôr na página", filtro=fi)
+            if not self.imagem_escolhida:
+                chave = "selecionar"
+        self.ferramenta = chave
+        self._trocando = True
+        for k, b in self.botoes_ferramenta.items():
+            b.set_active(k == chave)
+        self._trocando = False
+        cor = self._cor_ferramenta(chave)
+        rgba = Gdk.RGBA()
+        rgba.parse(cor)
+        self.btn_cor.set_rgba(rgba)
+        self.btn_cor.set_sensitive(chave not in ("selecionar", "imagem"))
+        self.espessura.set_visible(chave in COM_ESPESSURA)
+        for a in self._todas_abas():
+            a.vista.ferramenta = chave
+            a.vista.cor_ferramenta = cor
+            a.vista.espessura = self.espessura.get_value()
+            if chave != "selecionar":
+                a.vista.selecao = None
+            a.vista.queue_draw()
+        if chave == "imagem":
+            self.avisar("Arraste na página o lugar da imagem (ou clique para o tamanho padrão).")
+        elif chave == "assinatura":
+            self.avisar("Arraste na página onde a assinatura fica.", "Trocar assinatura", self._nova_assinatura)
+
+    def _cor_ferramenta(self, chave):
+        return self.cfg["cores"].get(chave) or CORES_PADRAO.get(chave, "#D0312D")
+
+    def _cor_escolhida(self, b):
+        c = b.get_rgba()
+        cor = "#%02X%02X%02X" % (round(c.red * 255), round(c.green * 255), round(c.blue * 255))
+        self.cfg["cores"][self.ferramenta] = cor
+        for a in self._todas_abas():
+            a.vista.cor_ferramenta = cor
+        self._gravar_cfg()
+
+    def _espessura_mudou(self, s):
+        self.cfg["espessura"] = s.get_value()
+        for a in self._todas_abas():
+            a.vista.espessura = s.get_value()
+
+    def _assinatura_guardada(self):
+        try:
+            with open(ASSINATURA, encoding="utf-8") as f:
+                a = json.load(f)
+            if a.get("imagem") and not os.path.exists(a["imagem"]):
+                return None
+            return a if (a.get("tracos") or a.get("imagem")) else None
+        except (OSError, ValueError):
+            return None
+
+    def _nova_assinatura(self):
+        a = DialogoAssinatura(self, self.assinatura).rodar()
+        if a:
+            self.assinatura = a
+        return a
+
+    # ---------------------------------------------------------------- operações no documento
+    def operar(self, aba, rotulo_op, funcao, *args, pesado=False, progresso=False, depois=None, **kw):
+        """Roda funcao(versão atual, versão nova, ...) e, dando certo, entra na pilha de desfazer.
+        `pesado`: numa thread, com a janela travada e um aviso com progresso."""
+        if self._ocupado:
+            return
+        s = aba.sessao
+        origem, novo = s.caminho, s.proximo()
+
+        def pronto(r, erro):
+            if erro is not None:
+                s.descartar(novo)
+                self.erro(rotulo_op, erro)
+                return
+            s.confirmar(novo, rotulo_op)
+            try:
+                aba.recarregar()
+            except Exception as e:  # noqa: BLE001
+                s.desfazer()
+                aba.recarregar()
+                self.erro(rotulo_op, e)
+                return
+            self.atualizar_acoes()
+            texto = depois(r) if depois else None
+            self.avisar(texto or f"{rotulo_op}.", "Desfazer", self.desfazer)
+
+        if pesado:
+            self.em_segundo_plano(rotulo_op, lambda prog: funcao(origem, novo, *args, **(
+                dict(kw, progresso=prog) if progresso else kw)), pronto)
+        else:
+            try:
+                r = funcao(origem, novo, *args, **kw)
+            except Exception as e:  # noqa: BLE001
+                pronto(None, e)
+                return
+            pronto(r, None)
+
+    def em_segundo_plano(self, rotulo_op, funcao, pronto):
+        self._ocupado = True
+        self.abas.set_sensitive(False)
+        self.ferr.set_sensitive(False)
+        self.atualizar_acoes()
+        self.avisar(f"{rotulo_op}…", fixo=True)
+        self.aviso_progresso.set_fraction(0)
+        self.aviso_progresso.show()
+
+        def prog(f):
+            GLib.idle_add(self.aviso_progresso.set_fraction, max(0.0, min(1.0, f)))
+
+        def rodar():
+            try:
+                r, e = funcao(prog), None
+            except Exception as ex:  # noqa: BLE001
+                r, e = None, ex
+            GLib.idle_add(fim, r, e)
+
+        def fim(r, e):
+            self._ocupado = False
+            self.abas.set_sensitive(True)
+            self.ferr.set_sensitive(True)
+            self.aviso_progresso.hide()
+            self.esconder_aviso()
+            pronto(r, e)
+            self.atualizar_acoes()
+            return False
+        threading.Thread(target=rodar, daemon=True).start()
+
+    def desfazer(self):
+        aba = self.aba()
+        if aba and not self._ocupado:
+            r = aba.sessao.desfazer()
+            if r is not None:
+                aba.recarregar()
+                self.atualizar_acoes()
+                self.avisar(f"Desfeito: {r or 'alteração'}.", "Refazer", self.refazer)
+
+    def refazer(self):
+        aba = self.aba()
+        if aba and not self._ocupado:
+            r = aba.sessao.refazer()
+            if r is not None:
+                aba.recarregar()
+                self.atualizar_acoes()
+                self.avisar(f"Refeito: {r or 'alteração'}.", "Desfazer", self.desfazer)
+
+    def salvar(self, aba=None, como=False):
+        aba = aba or self.aba()
+        if aba is None:
+            return False
+        s = aba.sessao
+        destino = None
+        if como or not s.original:
+            destino = escolher_arquivos(self, "Salvar PDF como", filtro=filtro_pdf(), salvar=True,
+                                        nome=aba.nome())
+            if not destino:
+                return False
+            if not destino.lower().endswith(".pdf"):
+                destino += ".pdf"
+        elif not s.modificado:
+            return True
+        try:
+            final = s.salvar(destino)
+        except Exception as e:  # noqa: BLE001
+            self.erro("Salvar", e)
+            return False
+        aba.titulo_aba()
+        self.atualizar_acoes()
+        self.cfg["recentes"] = [final] + [r for r in self.cfg["recentes"] if r != final]
+        self._gravar_cfg()
+        self.avisar(f"Salvo em {final.replace(os.path.expanduser('~'), '~', 1)}"
+                    + (" (protegido com a mesma senha)." if s.senha else "."))
+        return True
+
+    # ---- edição pela área das páginas
+    def ao_editar(self, aba, f, pagina, dados):
+        if f == "link":
+            d = V.destino_do_link(aba.doc, dados)
+            if d and d[0] == "pagina":
+                aba.vista.ir_para(d[1], d[2])
+            elif d and d[0] == "uri":
+                try:
+                    Gtk.show_uri_on_window(self, d[1], Gdk.CURRENT_TIME)
+                except GLib.Error as e:
+                    self.erro("Abrir link", e)
+            elif d and d[0] == "nomeada":
+                n = {"NextPage": 1, "PrevPage": -1}.get(d[1])
+                atual = aba.vista.pagina_atual()
+                alvo = {"FirstPage": 0, "LastPage": len(aba.vista.tamanhos) - 1}.get(d[1])
+                aba.vista.ir_para(alvo if alvo is not None else atual + (n or 0))
+            return
+        cor = self._cor_ferramenta(f)
+        esp = self.espessura.get_value()
+        nomes = {"realce": "Realce", "sublinhado": "Sublinhado", "tachado": "Tachado", "nota": "Nota",
+                 "texto_livre": "Caixa de texto", "tinta": "Desenho", "retangulo": "Retângulo",
+                 "elipse": "Elipse", "seta": "Seta"}
+        if f in ("realce", "sublinhado", "tachado"):
+            dados.update(cor=cor, opacidade=1.0)
+            self.operar(aba, nomes[f] + " adicionado", D.anotar, pagina, f, dados)
+        elif f == "nota":
+            v = perguntar(self, "Nota", [("texto", "Texto da nota", "longo", "")], ok="Adicionar")
+            if v and v["texto"].strip():
+                dados.update(texto=v["texto"], cor=cor)
+                self.operar(aba, "Nota adicionada", D.anotar, pagina, f, dados)
+        elif f == "texto_livre":
+            v = perguntar(self, "Caixa de texto", [("texto", "Texto", "longo", ""),
+                                                  ("tamanho", "Tamanho da letra", "numero", 12, (6, 72, 1))],
+                          ok="Adicionar")
+            if v and v["texto"].strip():
+                x1, y1, x2, y2 = dados["ret"]
+                linhas = v["texto"].count("\n") + 1
+                y2 = max(y2, y1 + linhas * v["tamanho"] * 1.35 + 6)
+                dados.update(ret=(x1, y1, x2, y2), texto=v["texto"], tamanho=v["tamanho"], cor=cor)
+                self.operar(aba, "Caixa de texto adicionada", D.anotar, pagina, f, dados)
+        elif f in ("tinta", "retangulo", "elipse", "seta"):
+            dados.update(cor=cor, espessura=esp)
+            self.operar(aba, nomes[f] + " adicionado" if f != "elipse" else "Elipse adicionada",
+                        D.anotar, pagina, f, dados)
+        elif f == "assinatura":
+            self.carimbar_assinatura(aba, pagina, dados["ret"])
+        elif f == "texto":
+            v = perguntar(self, "Texto na página", [
+                ("texto", "Texto", "longo", ""), ("tamanho", "Tamanho da letra (pt)", "numero", 14, (5, 144, 1)),
+                ("negrito", "Negrito", "marcar", False)], ok="Adicionar",
+                texto="O texto vira parte da página (como impresso). Para um comentário editável, use a "
+                      "caixa de texto.")
+            if v and v["texto"].strip():
+                x1, y1, x2, _y2 = dados["ret"]
+                desenho = D.desenho_texto(v["texto"], x1, y1, v["tamanho"], cor, negrito=v["negrito"],
+                                          largura=max(40, x2 - x1) if "\n" not in v["texto"] and x2 - x1 > 60 else None)
+                self.operar(aba, "Texto adicionado", D.carimbar, {pagina: desenho})
+        elif f == "imagem":
+            if self.imagem_escolhida:
+                x1, y1, x2, y2 = dados["ret"]
+                try:
+                    desenho = D.desenho_imagem(self.imagem_escolhida, x1, y1, x2 - x1, y2 - y1)
+                except Exception as e:  # noqa: BLE001
+                    self.erro("Imagem", e)
+                    return
+                self.operar(aba, "Imagem adicionada", D.carimbar, {pagina: desenho})
+                self.imagem_escolhida = None
+                self._selecionar_ferramenta("selecionar")
+
+    def carimbar_assinatura(self, aba, pagina, ret):
+        if self.assinatura is None and not self._nova_assinatura():
+            return
+        a = self.assinatura
+        x1, y1, x2, y2 = ret
+        if a.get("imagem"):
+            desenho = D.desenho_imagem(a["imagem"], x1, y1, x2 - x1, y2 - y1)
+        else:
+            desenho = D.desenho_tracos(a["tracos"], x1, y1, x2 - x1, y2 - y1, cor=self._cor_ferramenta("assinatura"),
+                                       espessura=max(1.0, (y2 - y1) / 40))
+        self.operar(aba, "Assinatura adicionada", D.carimbar, {pagina: desenho})
+
+    def ao_campo(self, aba, pagina, campo):
+        fid, tipo, nome, valor, ret, extra = campo
+        if tipo == "caixa":
+            self.operar(aba, "Formulário preenchido", D.preencher, {fid: not valor})
+            return
+        if tipo == "assinatura":
+            self.carimbar_assinatura(aba, pagina, ret)
+            return
+        if tipo not in ("texto", "escolha"):
+            return
+        v = aba.vista
+        e = v.escala
+        r = Gdk.Rectangle()
+        r.x, r.y = int(v._origem_x(pagina) + ret[0] * e), int(v._origem_y(pagina) + ret[1] * e)
+        r.width, r.height = max(1, int((ret[2] - ret[0]) * e)), max(1, int((ret[3] - ret[1]) * e))
+        pop = Gtk.Popover(relative_to=v, pointing_to=r, position=Gtk.PositionType.BOTTOM)
+        pop.get_style_context().add_class("gpdf")
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+        caixa.pack_start(rotulo(nome or "Campo", "mono"), False, False, 0)
+        if tipo == "texto":
+            if extra and extra.get("multilinha"):
+                tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+                tv.get_buffer().set_text(valor)
+                rol = Gtk.ScrolledWindow(min_content_height=90, min_content_width=300)
+                rol.add(tv)
+                caixa.pack_start(rol, False, False, 0)
+
+                def ler():
+                    b = tv.get_buffer()
+                    return b.get_text(b.get_start_iter(), b.get_end_iter(), False)
+            else:
+                ent = Gtk.Entry(text=valor, width_chars=32)
+                caixa.pack_start(ent, False, False, 0)
+                ler = ent.get_text
+                ent.connect("activate", lambda *_: pop.popdown())
+            pop.connect("closed", lambda *_: ler() != valor and self.operar(
+                aba, "Formulário preenchido", D.preencher, {fid: ler()}))
+        else:
+            for k, opcao in enumerate(extra or []):
+                b = Gtk.ModelButton(text=opcao, active=k == valor, role=Gtk.ButtonRole.RADIO)
+                b.connect("clicked", lambda _b, k=k: k != valor and self.operar(
+                    aba, "Formulário preenchido", D.preencher, {fid: k}))
+                caixa.pack_start(b, False, False, 0)
+        pop.add(caixa)
+        caixa.show_all()
+        pop.popup()
+
+    # ---- menus de contexto
+    def menu_da_pagina(self, aba, ev, pagina, x, y):
+        itens = []
+        sel = aba.vista.selecao
+        if sel and sel[0] == pagina:
+            itens += [("Copiar texto", self.copiar),
+                      ("Realçar seleção", lambda: self.ao_editar(aba, "realce", sel[0], {"retangulos": sel[1]})),
+                      ("Sublinhar seleção", lambda: self.ao_editar(aba, "sublinhado", sel[0], {"retangulos": sel[1]})),
+                      ("Tachar seleção", lambda: self.ao_editar(aba, "tachado", sel[0], {"retangulos": sel[1]})),
+                      None]
+        try:
+            anots = D.anotacoes(aba.doc.get_page(pagina))
+        except Exception:  # noqa: BLE001
+            anots = []
+        for k, (tipo, nome, conteudo, r) in enumerate(anots):
+            if r[0] - 3 <= x <= r[2] + 3 and r[1] - 3 <= y <= r[3] + 3:
+                if tipo in (Poppler.AnnotType.TEXT, Poppler.AnnotType.FREE_TEXT) or conteudo:
+                    itens.append((f"{nome}: editar texto…",
+                                  lambda k=k, c=conteudo, n=nome: self._editar_anotacao(aba, pagina, k, n, c)))
+                itens.append((f"Apagar {nome.lower()}", lambda k=k, n=nome: self.operar(
+                    aba, f"{n} apagado", D.remover_anotacao, pagina, k)))
+        if itens and itens[-1] is not None:
+            itens.append(None)
+        itens += [("Girar página para a direita", lambda: self.girar(90, [pagina])),
+                  ("Girar página para a esquerda", lambda: self.girar(-90, [pagina])),
+                  ("Excluir página", lambda: self.excluir([pagina])),
+                  ("Exportar página como imagem…", lambda: self.exportar_imagens([pagina]))]
+        m = menu_de(itens)
+        m.attach_to_widget(aba.vista, None)
+        m.popup_at_pointer(ev)
+
+    def _editar_anotacao(self, aba, pagina, k, nome, conteudo):
+        v = perguntar(self, nome, [("texto", "Texto", "longo", conteudo)], ok="Salvar")
+        if v is not None and v["texto"] != conteudo:
+            self.operar(aba, f"{nome} editada", D.editar_anotacao, pagina, k, v["texto"])
+
+    def _menu_paginas(self):
+        return menu_de([
+            ("Girar para a direita (Ctrl+])", lambda: self.girar(90)),
+            ("Girar para a esquerda (Ctrl+[)", lambda: self.girar(-90)),
+            ("Excluir", lambda: self.excluir()),
+            None,
+            ("Extrair para um PDF novo…", lambda: self.extrair()),
+            ("Exportar como imagem…", lambda: self.exportar_imagens(None, selecao=True)),
+            None,
+            ("Inserir páginas de outro PDF depois…", lambda: self.inserir()),
+            ("Inserir página em branco depois", lambda: self.pagina_em_branco()),
+            None,
+            ("Mover para o início", lambda: self.mover("inicio")),
+            ("Mover para o fim", lambda: self.mover("fim")),
+        ])
+
+    def menu_das_miniaturas(self, aba, ev):
+        m = self._menu_paginas()
+        m.attach_to_widget(aba.miniaturas, None)
+        m.popup_at_pointer(ev)
+
+    # ---- páginas
+    def girar(self, graus, paginas=None):
+        aba = self.aba()
+        if aba:
+            pags = paginas or aba.paginas_alvo()
+            self.operar(aba, f"{'Página girada' if len(pags) == 1 else 'Páginas giradas'}", D.girar, pags, graus)
+
+    def excluir(self, paginas=None):
+        aba = self.aba()
+        if aba:
+            pags = paginas or aba.paginas_alvo()
+            self.operar(aba, f"{len(pags)} página(s) excluída(s)", D.excluir, pags)
+
+    def mover(self, para):
+        aba = self.aba()
+        if aba:
+            pags = aba.paginas_alvo()
+            self.operar(aba, "Páginas movidas", D.mover, pags, 0 if para == "inicio" else len(aba.vista.tamanhos))
+
+    def extrair(self):
+        aba = self.aba()
+        if not aba:
+            return
+        pags = aba.paginas_alvo()
+        base = os.path.splitext(aba.nome())[0]
+        destino = escolher_arquivos(self, "Extrair páginas para", filtro=filtro_pdf(), salvar=True,
+                                    nome=f"{base}-paginas.pdf")
+        if destino:
+            try:
+                D.extrair(aba.sessao.caminho, destino, pags)
+            except Exception as e:  # noqa: BLE001
+                self.erro("Extrair", e)
+                return
+            self.avisar(f"{len(pags)} página(s) em {os.path.basename(destino)}.", "Abrir", lambda: self.abrir(destino))
+
+    def _senha_de(self, arquivo):
+        """'' sem senha, a senha digitada, ou None se o usuário desistir."""
+        if not D.esta_criptografado(arquivo):
+            return ""
+        try:
+            D.numero_de_paginas(arquivo)
+            return ""
+        except Exception:  # noqa: BLE001
+            pass
+        errada = False
+        while True:
+            s = self.pedir_senha(arquivo, errada)
+            if s is None:
+                return None
+            try:
+                import pikepdf
+                with pikepdf.open(arquivo, password=s):
+                    return s
+            except Exception:  # noqa: BLE001
+                errada = True
+
+    def inserir(self):
+        aba = self.aba()
+        if not aba:
+            return
+        outro = escolher_arquivos(self, "Inserir páginas de qual PDF?", filtro=filtro_pdf())
+        if not outro:
+            return
+        senha = self._senha_de(outro)
+        if senha is None:
+            return
+        pos = max(aba.paginas_alvo()) + 1
+        try:
+            n = D.numero_de_paginas(outro) if not senha else None
+        except Exception:  # noqa: BLE001
+            n = None
+        paginas = None
+        if n and n > 1:
+            v = perguntar(self, "Inserir páginas", [("paginas", f"Páginas de {os.path.basename(outro)} (1 a {n})",
+                                                     "texto", f"1-{n}")], ok="Inserir",
+                          texto=f"Entram depois da página {pos}. Ex.: 1-3, 5, 8-")
+            if v is None:
+                return
+            try:
+                paginas = D.paginas_de(v["paginas"], n)
+            except ValueError as e:
+                self.erro("Inserir", e)
+                return
+        self.operar(aba, "Páginas inseridas", D.inserir, outro, pos, paginas, senha=senha or None)
+
+    def pagina_em_branco(self):
+        aba = self.aba()
+        if aba:
+            self.operar(aba, "Página em branco inserida", D.pagina_em_branco, max(aba.paginas_alvo()) + 1)
+
+    # ---- documento inteiro
+    def juntar(self):
+        DialogoJuntar(self).rodar()
+
+    def dividir(self):
+        aba = self.aba()
+        if not aba:
+            return
+        n = len(aba.vista.tamanhos)
+        v = perguntar(self, "Dividir", [
+            ("modo", "Como dividir", "escolha", "cada", [("cada", "A cada N páginas"),
+                                                        ("intervalos", "Pelos intervalos abaixo")]),
+            ("n", "N (páginas por arquivo)", "numero", 1, (1, max(1, n), 1)),
+            ("intervalos", "Intervalos (um arquivo cada)", "texto", f"1-{max(1, n // 2)}, {n // 2 + 1}-{n}")],
+            ok="Escolher pasta…", texto=f"O documento tem {n} páginas. Os arquivos vão para a pasta que você "
+                                        "escolher; o documento aberto não muda.")
+        if not v:
+            return
+        try:
+            grupos = (D.grupos_a_cada(int(v["n"]), n) if v["modo"] == "cada"
+                      else D.interpretar_intervalos(v["intervalos"], n))
+        except ValueError as e:
+            self.erro("Dividir", e)
+            return
+        pasta = escolher_arquivos(self, "Pasta para as partes", pasta=True)
+        if not pasta:
+            return
+        base = os.path.splitext(aba.nome())[0]
+        origem = aba.sessao.caminho
+
+        def pronto(r, erro):
+            if erro:
+                self.erro("Dividir", erro)
+            else:
+                self.avisar(f"{len(r)} arquivo(s) em {pasta.replace(os.path.expanduser('~'), '~', 1)}.")
+        self.em_segundo_plano("Dividindo", lambda _p: D.dividir(origem, pasta, grupos, base), pronto)
+
+    def exportar_imagens(self, paginas=None, selecao=False):
+        aba = self.aba()
+        if not aba:
+            return
+        n = len(aba.vista.tamanhos)
+        if paginas is None and selecao:
+            paginas = aba.paginas_alvo()
+        padrao = ",".join(str(p + 1) for p in paginas) if paginas else f"1-{n}"
+        v = perguntar(self, "Exportar como imagem", [
+            ("paginas", f"Páginas (1 a {n})", "texto", padrao),
+            ("formato", "Formato", "escolha", "png", [("png", "PNG (sem perda)"), ("jpg", "JPG (menor)")]),
+            ("dpi", "Resolução (dpi)", "numero", 150, (36, 600, 1))], ok="Escolher pasta…")
+        if not v:
+            return
+        try:
+            sel = D.paginas_de(v["paginas"], n)
+        except ValueError as e:
+            self.erro("Exportar", e)
+            return
+        pasta = escolher_arquivos(self, "Pasta para as imagens", pasta=True)
+        if not pasta:
+            return
+        origem = aba.sessao.caminho
+        base = os.path.splitext(aba.nome())[0]
+
+        def fazer(prog):
+            # o nome das imagens segue o do documento, não o da versão de trabalho
+            return D.exportar_imagens(origem, pasta, sel, int(v["dpi"]), v["formato"], progresso=prog, base=base)
+
+        def pronto(r, erro):
+            if erro:
+                self.erro("Exportar", erro)
+            else:
+                self.avisar(f"{len(r)} imagem(ns) em {pasta.replace(os.path.expanduser('~'), '~', 1)}.")
+        self.em_segundo_plano("Exportando imagens", fazer, pronto)
+
+    def comprimir(self):
+        aba = self.aba()
+        if not aba:
+            return
+        v = perguntar(self, "Comprimir", [("nivel", "Nível", "escolha", "media", [
+            ("leve", "Leve — qualidade de impressão (300 dpi)"),
+            ("media", "Média — tela e e-mail (150 dpi)"),
+            ("forte", "Forte — o menor possível (72 dpi)")])], ok="Comprimir",
+            texto="Reduz as imagens e otimiza as fontes com o Ghostscript. Dá para desfazer.")
+        if v:
+            self.operar(aba, "Comprimido", D.comprimir, v["nivel"], pesado=True,
+                        depois=lambda r: f"Comprimido: {D.tamanho_legivel(r[0])} → {D.tamanho_legivel(r[1])}"
+                                         + ("." if r[1] < r[0] else " (já estava otimizado)."))
+
+    def ocr(self):
+        aba = self.aba()
+        if not aba:
+            return
+        if not D.ocr_disponivel():
+            self.erro("OCR", "Precisa do tesseract (pacote tesseract-ocr) ou do ocrmypdf instalado.")
+            return
+        idiomas = D.idiomas_ocr()
+        nomes = {"por": "Português", "eng": "Inglês", "spa": "Espanhol", "fra": "Francês", "deu": "Alemão",
+                 "ita": "Italiano"}
+        opcoes = []
+        if "por" in idiomas and "eng" in idiomas:
+            opcoes.append(("por+eng", "Português e inglês"))
+        opcoes += [(i, nomes.get(i, i)) for i in idiomas]
+        if not opcoes:
+            opcoes = [("eng", "Inglês")]
+        v = perguntar(self, "Tornar pesquisável (OCR)", [("idioma", "Idioma do texto", "escolha", opcoes[0][0], opcoes)],
+                      ok="Reconhecer texto",
+                      texto="Lê o texto das páginas digitalizadas e põe uma camada invisível por cima: dá para buscar "
+                            "e copiar. Páginas que já têm texto ficam como estão. Pode levar alguns minutos.")
+        if v:
+            self.operar(aba, "OCR concluído", D.ocr, v["idioma"], pesado=True, progresso=True,
+                        depois=lambda r: ("Nenhuma página precisava de OCR: o texto já era pesquisável." if r == 0
+                                          else "OCR concluído: o texto agora pode ser buscado e copiado."))
+
+    def marca_dagua(self):
+        aba = self.aba()
+        if not aba:
+            return
+        n = len(aba.vista.tamanhos)
+        v = perguntar(self, "Marca d'água", [
+            ("texto", "Texto", "texto", "CONFIDENCIAL"),
+            ("paginas", f"Páginas (1 a {n})", "texto", f"1-{n}"),
+            ("cor", "Cor", "cor", "#C0392B"),
+            ("opacidade", "Opacidade (%)", "numero", 18, (3, 100, 1)),
+            ("angulo", "Inclinação (graus)", "numero", 45, (-90, 90, 5))], ok="Aplicar")
+        if v and v["texto"].strip():
+            try:
+                pags = D.paginas_de(v["paginas"], n)
+            except ValueError as e:
+                self.erro("Marca d'água", e)
+                return
+            self.operar(aba, "Marca d'água aplicada", D.marca_dagua, v["texto"], pags, 0, v["cor"],
+                        v["opacidade"] / 100, v["angulo"], pesado=n > 40)
+
+    def numerar(self):
+        aba = self.aba()
+        if not aba:
+            return
+        n = len(aba.vista.tamanhos)
+        v = perguntar(self, "Numerar páginas", [
+            ("formato", "Formato", "escolha", "{n}", [("{n}", "1, 2, 3…"), ("Página {n}", "Página 1"),
+                                                      ("Página {n} de {total}", "Página 1 de N"),
+                                                      ("{n} / {total}", "1 / N"), ("— {n} —", "— 1 —")]),
+            ("posicao", "Posição", "escolha", "baixo-centro", [
+                ("baixo-centro", "Embaixo, no centro"), ("baixo-direita", "Embaixo, à direita"),
+                ("baixo-esquerda", "Embaixo, à esquerda"), ("cima-centro", "Em cima, no centro"),
+                ("cima-direita", "Em cima, à direita"), ("cima-esquerda", "Em cima, à esquerda")]),
+            ("paginas", f"Páginas (1 a {n})", "texto", f"1-{n}"),
+            ("inicio", "Começar a contar em", "numero", 1, (0, 99999, 1)),
+            ("tamanho", "Tamanho da letra (pt)", "numero", 10, (5, 48, 1))], ok="Numerar")
+        if v:
+            try:
+                pags = D.paginas_de(v["paginas"], n)
+            except ValueError as e:
+                self.erro("Numerar", e)
+                return
+            self.operar(aba, "Páginas numeradas", D.numerar, v["formato"], v["posicao"], int(v["inicio"]),
+                        v["tamanho"], "#333333", pags, pesado=n > 40)
+
+    def metadados(self):
+        aba = self.aba()
+        if not aba:
+            return
+        try:
+            atual = D.ler_metadados(aba.sessao.caminho)
+        except Exception as e:  # noqa: BLE001
+            self.erro("Propriedades", e)
+            return
+        tam = os.path.getsize(aba.sessao.caminho)
+        texto = (f"{len(aba.vista.tamanhos)} páginas · {D.tamanho_legivel(tam)} · PDF "
+                 f"{aba.doc.get_pdf_version_string().replace('PDF-', '')}")
+        if aba.sessao.senha:
+            texto += " · protegido por senha"
+        v = perguntar(self, "Propriedades", [(k, n, "texto", atual.get(k, "")) for k, n in D.CAMPOS_META],
+                      ok="Salvar propriedades", texto=texto)
+        if v and any(v[k] != atual.get(k, "") for k, _n in D.CAMPOS_META):
+            self.operar(aba, "Propriedades alteradas", D.gravar_metadados, v)
+
+    # ---------------------------------------------------------------- copiar, busca, impressão
+    def copiar(self):
+        aba = self.aba()
+        if aba and aba.vista.selecao:
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(aba.vista.selecao[2], -1)
+            self.avisar("Texto copiado.")
+
+    def _busca_ligada(self, barra, _p):
+        if not barra.get_search_mode():
+            self._busca = None
+            for a in self._todas_abas():
+                a.vista.busca, a.vista.busca_atual = {}, None
+                a.vista.queue_draw()
+            self.busca_contagem.set_text("")
+            self._aba_e(lambda a: a.vista.grab_focus())
+        else:
+            aba = self.aba()
+            if aba and aba.vista.selecao and not self.entrada_busca.get_text():
+                self.entrada_busca.set_text(aba.vista.selecao[2].strip()[:80])
+            self.entrada_busca.grab_focus()
+
+    def buscar(self):
+        aba = self.aba()
+        texto = self.entrada_busca.get_text().strip()
+        if aba is None:
+            return
+        aba.vista.busca, aba.vista.busca_atual = {}, None
+        aba.vista.queue_draw()
+        if not texto:
+            self._busca = None
+            self.busca_contagem.set_text("")
+            return
+        flags = Poppler.FindFlags.DEFAULT
+        for f in ("IGNORE_DIACRITICS", "MULTILINE"):
+            if hasattr(Poppler.FindFlags, f):
+                flags |= getattr(Poppler.FindFlags, f)
+        n = len(aba.vista.tamanhos)
+        inicio = max(0, aba.vista.pagina_atual())
+        estado = {"aba": aba, "texto": texto, "flags": flags, "ordem": [(inicio + k) % n for k in range(n)],
+                  "feitas": 0, "total": 0, "achou": False}
+        self._busca = estado
+        self.busca_contagem.set_text("BUSCANDO…")
+        GLib.idle_add(self._buscar_passo, estado, priority=GLib.PRIORITY_LOW)
+
+    def _buscar_passo(self, estado):
+        if self._busca is not estado:
+            return False
+        aba = estado["aba"]
+        for _ in range(4):      # algumas páginas por vez, sem travar a interface
+            if estado["feitas"] >= len(estado["ordem"]):
+                self._mostrar_contagem()
+                return False
+            p = estado["ordem"][estado["feitas"]]
+            estado["feitas"] += 1
+            pg = aba.doc.get_page(p)
+            _w, h = pg.get_size()
+            achados = pg.find_text_with_options(estado["texto"], estado["flags"]) or []
+            if achados:
+                aba.vista.busca[p] = [(r.x1, h - r.y2, r.x2, h - r.y1) for r in achados]
+                estado["total"] += len(achados)
+                if not estado["achou"]:
+                    estado["achou"] = True
+                    aba.vista.busca_atual = (p, 0)
+                    aba.vista.mostrar_ret(p, aba.vista.busca[p][0])
+                aba.vista.queue_draw()
+        self._mostrar_contagem(parcial=True)
+        return True
+
+    def _mostrar_contagem(self, parcial=False):
+        e = self._busca
+        if not e:
+            return
+        aba = e["aba"]
+        if e["total"] == 0:
+            self.busca_contagem.set_text("BUSCANDO…" if parcial else "NADA ENCONTRADO")
+            return
+        pos = self._indice_atual(aba)
+        self.busca_contagem.set_text(f"{pos} DE {e['total']}{'+' if parcial else ''}")
+
+    def _indice_atual(self, aba):
+        if not aba.vista.busca_atual:
+            return 0
+        p, k = aba.vista.busca_atual
+        return sum(len(v) for q, v in aba.vista.busca.items() if q < p) + k + 1
+
+    def busca_proxima(self, d):
+        aba = self.aba()
+        if aba is None:
+            return
+        if not aba.vista.busca:
+            if self.entrada_busca.get_text().strip() and self._busca is None:
+                self.buscar()
+            return
+        lista = [(p, k) for p in sorted(aba.vista.busca) for k in range(len(aba.vista.busca[p]))]
+        atual = aba.vista.busca_atual
+        i = lista.index(atual) if atual in lista else -1
+        i = (i + d) % len(lista)
+        aba.vista.busca_atual = lista[i]
+        p, k = lista[i]
+        aba.vista.mostrar_ret(p, aba.vista.busca[p][k])
+        self._mostrar_contagem(parcial=self._busca is not None and self._busca["feitas"] < len(self._busca["ordem"]))
+
+    def imprimir(self):
+        aba = self.aba()
+        if aba is None:
+            return
+        doc = aba.doc
+        op = Gtk.PrintOperation(job_name=aba.nome(), n_pages=doc.get_n_pages(), embed_page_setup=True,
+                                use_full_page=False, current_page=max(0, aba.vista.pagina_atual()))
+
+        def config(_op, _ctx, n, setup):
+            w, h = doc.get_page(n).get_size()
+            setup.set_orientation(Gtk.PageOrientation.LANDSCAPE if w > h else Gtk.PageOrientation.PORTRAIT)
+
+        def pagina(_op, ctx, n):
+            pg = doc.get_page(n)
+            w, h = pg.get_size()
+            cr = ctx.get_cairo_context()
+            s = min(ctx.get_width() / w, ctx.get_height() / h)
+            cr.translate((ctx.get_width() - w * s) / 2, (ctx.get_height() - h * s) / 2)
+            cr.scale(s, s)
+            pg.render_for_printing(cr)
+        op.connect("request-page-setup", config)
+        op.connect("draw-page", pagina)
+        try:
+            op.run(Gtk.PrintOperationAction.PRINT_DIALOG, self)
+        except GLib.Error as e:
+            self.erro("Imprimir", e)
+
+    # ---------------------------------------------------------------- avisos
+    def avisar(self, texto, botao_texto=None, acao=None, fixo=False, erro=False):
+        if self._aviso_id:
+            GLib.source_remove(self._aviso_id)
+            self._aviso_id = 0
+        self.aviso_texto.set_text(texto)
+        sc = self.caixa_aviso.get_style_context()
+        (sc.add_class if erro else sc.remove_class)("erro")
+        self._aviso_acao = acao
+        if botao_texto and acao:
+            self.aviso_botao.set_label(botao_texto)
+            self.aviso_botao.show()
+        else:
+            self.aviso_botao.hide()
+        self.aviso.set_reveal_child(True)
+        if not fixo:      # um só disparo para esconder (nada de timer contínuo)
+            self._aviso_id = GLib.timeout_add_seconds(7 if erro else 5, self.esconder_aviso)
+
+    def esconder_aviso(self):
+        self._aviso_id = 0
+        self.aviso.set_reveal_child(False)
+        return False
+
+    def _aviso_clicado(self, *_):
+        a = self._aviso_acao
+        self.esconder_aviso()
+        if a:
+            a()
+
+    def erro(self, titulo, e):
+        texto = str(e) if not isinstance(e, GLib.Error) else e.message
+        print(f"gurim-pdf: {titulo}: {texto}", file=sys.stderr)
+        self.avisar(f"{titulo}: {texto}", erro=True)
+
+    def atalhos(self):
+        linhas = [("Ctrl+O / Ctrl+S / Ctrl+Shift+S", "abrir, salvar, salvar como"),
+                  ("Ctrl+Z / Ctrl+Shift+Z", "desfazer, refazer"), ("Ctrl+F, F3", "buscar, próxima"),
+                  ("Ctrl+roda, Ctrl+ +/−, Ctrl+0", "zoom"), ("F5 / F11", "apresentação, tela cheia"),
+                  ("F9 / Ctrl+I", "painel lateral, modo noturno"), ("Ctrl+[ / Ctrl+]", "girar páginas"),
+                  ("Esc", "seleção (sai da ferramenta)"), ("H U S", "realce, sublinhado, tachado"),
+                  ("N T D", "nota, caixa de texto, desenho"), ("R E A", "retângulo, elipse, seta"),
+                  ("Arrastar miniaturas", "reordenar páginas"), ("Botão direito", "copiar, apagar anotação…")]
+        d = Gtk.Dialog(title="Atalhos", transient_for=self, modal=True)
+        estilizar(d)
+        d.add_button("Fechar", Gtk.ResponseType.CLOSE)
+        g = Gtk.Grid(row_spacing=6, column_spacing=18, margin=18)
+        for i, (k, t) in enumerate(linhas):
+            g.attach(rotulo(k, "mono"), 0, i, 1, 1)
+            g.attach(rotulo(t), 1, i, 1, 1)
+        d.get_content_area().add(g)
+        d.show_all()
+        d.run()
+        d.destroy()
+
+    def sobre(self):
+        d = Gtk.AboutDialog(transient_for=self, modal=True, program_name=NOME, version=VERSAO,
+                            logo_icon_name="gurim-pdf", website="https://gurimos.cloud",
+                            comments="Leitor e editor de PDF do Gurim OS.\nPoppler, pikepdf, Ghostscript e Tesseract.",
+                            license_type=Gtk.License.GPL_3_0)
+        estilizar(d)
+        d.run()
+        d.destroy()
+
+
+class DialogoJuntar(Gtk.Dialog):
+    """Lista de PDFs para juntar, na ordem (subir/descer/tirar). O resultado abre numa aba nova."""
+
+    def __init__(self, janela):
+        super().__init__(title="Juntar PDFs", transient_for=janela, modal=True, use_header_bar=False)
+        self.janela = janela
+        estilizar(self)
+        self.set_default_size(560, 440)
+        self.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        self.btn_ok = self.add_button("Juntar", Gtk.ResponseType.OK)
+        self.btn_ok.get_style_context().add_class("primario")
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=18)
+        self.get_content_area().pack_start(caixa, True, True, 0)
+        caixa.pack_start(rotulo("Juntar PDFs", "titulo-grande"), False, False, 0)
+        caixa.pack_start(rotulo("Os arquivos entram nesta ordem. O resultado abre numa aba nova, com um item de "
+                                "sumário para cada arquivo; salve quando quiser.", "suave", wrap=True), False, False, 0)
+        self.modelo = Gtk.ListStore(str, str)     # caminho, nome
+        self.lista = Gtk.TreeView(model=self.modelo, headers_visible=False, reorderable=True)
+        self.lista.append_column(Gtk.TreeViewColumn("Arquivo", Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.MIDDLE),
+                                                    text=1))
+        rol = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
+        rol.add(self.lista)
+        caixa.pack_start(rol, True, True, 0)
+        bts = Gtk.Box(spacing=4)
+        for icone, dica, f in (("list-add-symbolic", "Adicionar PDFs", self._adicionar),
+                               ("list-remove-symbolic", "Tirar da lista", self._tirar),
+                               ("go-up-symbolic", "Subir", lambda: self._mover(-1)),
+                               ("go-down-symbolic", "Descer", lambda: self._mover(1))):
+            bts.pack_start(botao(icone, dica, f, classe="secundario"), False, False, 0)
+        caixa.pack_start(bts, False, False, 0)
+        aba = janela.aba()
+        if aba is not None:
+            self.modelo.append([aba.sessao.caminho, aba.nome() + " (aberto)"])
+        self.modelo.connect("row-inserted", lambda *_: self._ok())
+        self.modelo.connect("row-deleted", lambda *_: self._ok())
+        self._ok()
+        self.show_all()
+
+    def _ok(self):
+        self.btn_ok.set_sensitive(len(self.modelo) >= 2)
+
+    def _adicionar(self):
+        for a in escolher_arquivos(self, "PDFs para juntar", varios=True, filtro=filtro_pdf()) or []:
+            self.modelo.append([a, os.path.basename(a)])
+
+    def _tirar(self):
+        _m, it = self.lista.get_selection().get_selected()
+        if it:
+            self.modelo.remove(it)
+
+    def _mover(self, d):
+        _m, it = self.lista.get_selection().get_selected()
+        if not it:
+            return
+        outro = self.modelo.iter_next(it) if d > 0 else self.modelo.iter_previous(it)
+        if outro:
+            self.modelo.swap(it, outro)
+
+    def rodar(self):
+        if not len(self.modelo):
+            self._adicionar()
+        r = self.run()
+        arquivos = [linha[0] for linha in self.modelo]
+        self.destroy()
+        if r != Gtk.ResponseType.OK or len(arquivos) < 2:
+            return
+        j = self.janela
+        senhas = {}
+        for a in arquivos:
+            if os.path.dirname(a).startswith(CACHE):
+                continue
+            s = j._senha_de(a)
+            if s is None:
+                return
+            if s:
+                senhas[a] = s
+        os.makedirs(CACHE, exist_ok=True)
+        destino = os.path.join(CACHE, f"juntado-{os.getpid()}.pdf")
+
+        def pronto(_r, erro):
+            if erro:
+                j.erro("Juntar", erro)
+                return
+            aba = Aba(j, None, inicial=destino, titulo="PDFs juntos.pdf")
+            os.unlink(destino)
+            j._adicionar_aba(aba)
+            j.avisar(f"{len(arquivos)} PDFs juntos. Salve para guardar o arquivo.", "Salvar como…",
+                     lambda: j.salvar(aba, como=True))
+        j.em_segundo_plano("Juntando PDFs", lambda _p: D.juntar(arquivos, destino, senhas), pronto)
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+        self.janela = None
+        self.add_main_option("juntar", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
+                             "Abre a janela para juntar PDFs", None)
+        self.add_main_option("version", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Mostra a versão", None)
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        # só a instância principal chega aqui: versões de trabalho que sobraram (app fechado à força) saem
+        import glob
+        import shutil
+        for velho in glob.glob(os.path.join(CACHE, "sessao-*")) + glob.glob(os.path.join(CACHE, "juntado-*.pdf")):
+            shutil.rmtree(velho, ignore_errors=True) if os.path.isdir(velho) else os.unlink(velho)
+        a = Gio.SimpleAction.new("juntar", None)
+        a.connect("activate", lambda *_: (self.do_activate(), GLib.idle_add(lambda: self.janela.juntar() and False)))
+        self.add_action(a)
+
+    def do_handle_local_options(self, opcoes):
+        if opcoes.contains("version"):
+            print(f"{NOME} {VERSAO}")
+            return 0
+        if opcoes.contains("juntar"):
+            self.register(None)
+            if self.get_is_remote():                 # já tem um Gurim PDF aberto: ele mostra o diálogo
+                self.activate_action("juntar", None)
+                return 0
+            self._juntar = True
+        return -1
+
+    def do_activate(self):
+        if self.janela is None:
+            self.janela = Janela(self)
+        self.janela.present()
+        if getattr(self, "_juntar", False):
+            self._juntar = False
+            GLib.idle_add(lambda: self.janela.juntar() and False)
+
+    def do_open(self, arquivos, _n, _dica):
+        self.do_activate()
+        for f in arquivos:
+            if f.get_path():
+                self.janela.abrir(f.get_path())
+
+
+def main():
+    GLib.set_prgname("gurim-pdf")
+    GLib.set_application_name(NOME)
+    Gtk.Window.set_default_icon_name("gurim-pdf")
+    return App().run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

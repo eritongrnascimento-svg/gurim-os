@@ -1,0 +1,24 @@
+# discos e USB
+ahci
+nvme
+sd_mod
+usb_storage
+uas
+xhci_pci
+ehci_pci
+ohci_pci
+virtio_blk
+virtio_pci
+virtio_scsi
+mmc_block
+sdhci_pci
+# teclado
+usbhid
+hid_generic
+# sistemas de arquivos da recuperação
+vfat
+nls_cp437
+nls_iso8859_1
+squashfs
+overlay
+loop

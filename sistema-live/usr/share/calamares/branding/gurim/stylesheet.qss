@@ -1,0 +1,71 @@
+/* Gurim OS — Calamares. Vidro discreto: painéis translúcidos sobre o fundo noite,
+   cantos arredondados e o amarelo do gaturamo só onde importa (ação principal). */
+#mainApp { background-color: #0A1430; }
+
+#sidebarApp { background-color: #0A1430; border-right: 1px solid rgba(255,255,255,0.08); }
+#sidebarMenuApp { background-color: transparent; }
+#sidebarMenuApp QLabel { padding: 6px 12px; border-radius: 10px; }
+
+/* Navegação. O Calamares 3.3 não dá nome ao painel dos botões (o antigo #navigationApp não existe
+   mais): as regras vão direto nos botões, pelos nomes que ele usa. Sem isso o Próximo ficava só com
+   o amarelo (quadrado, texto cinza quando desativado) e Voltar/Cancelar com o estilo do toolkit. */
+#view-button-back, #view-button-next, #view-button-cancel {
+    min-height: 30px; padding: 4px 18px; border-radius: 10px;
+    color: #E8ECF6; background-color: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.14);
+}
+#view-button-back:hover, #view-button-cancel:hover {
+    background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.24);
+}
+#view-button-back:pressed, #view-button-cancel:pressed { background-color: rgba(255,255,255,0.20); }
+#view-button-back:disabled, #view-button-cancel:disabled {
+    color: rgba(232,236,246,0.35); background-color: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.08);
+}
+/* A ação principal (Próximo, que vira Instalar e Concluído): o amarelo do gaturamo. */
+#view-button-next {
+    color: #0C1A42; font-weight: bold; background-color: #F6B800; border: 1px solid #FFD24D;
+}
+#view-button-next:hover { background-color: #FFC928; border: 1px solid #FFE07A; }
+#view-button-next:pressed { background-color: #DDA400; border: 1px solid #F6B800; }
+/* Desativado (enquanto instala ou falta escolher algo): igual aos outros desativados, com um fio
+   amarelo para continuar sendo a ação principal. Nada de texto cinza sobre amarelo. */
+#view-button-next:disabled {
+    color: rgba(232,236,246,0.40); font-weight: bold; background-color: rgba(255,255,255,0.04);
+    border: 1px solid rgba(246,184,0,0.30);
+}
+
+QWidget { color: #E8ECF6; }
+QFrame#mainApp QWidget, QStackedWidget { background-color: transparent; }
+
+QLineEdit, QComboBox, QSpinBox {
+    min-height: 28px; padding: 2px 10px; border-radius: 9px;
+    background-color: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.16);
+    selection-background-color: #4F7BD9;
+}
+QLineEdit:focus, QComboBox:focus { border: 1px solid #4F7BD9; background-color: rgba(79,123,217,0.12); }
+QComboBox QAbstractItemView { background-color: #101C3E; border: 1px solid rgba(255,255,255,0.16); }
+
+QListView, QTreeView, QTableView {
+    background-color: rgba(255,255,255,0.05); alternate-background-color: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.10); border-radius: 12px;
+    selection-background-color: rgba(79,123,217,0.55); selection-color: #FFFFFF;
+}
+QHeaderView::section { background-color: rgba(255,255,255,0.06); color: #E8ECF6; border: none; padding: 4px 8px; }
+
+QRadioButton, QCheckBox { spacing: 8px; }
+QGroupBox { border: 1px solid rgba(255,255,255,0.10); border-radius: 12px; margin-top: 14px; padding-top: 8px; }
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; color: rgba(232,236,246,0.75); }
+
+QProgressBar {
+    min-height: 10px; max-height: 10px; border-radius: 5px; text-align: center;
+    background-color: rgba(255,255,255,0.10); border: none; color: transparent;
+}
+QProgressBar::chunk {
+    border-radius: 5px;
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4F7BD9, stop:1 #F6B800);
+}
+QScrollBar:vertical { width: 8px; background: transparent; }
+QScrollBar::handle:vertical { background: rgba(255,255,255,0.22); border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QToolTip { color: #E8ECF6; background-color: #101C3E; border: 1px solid rgba(255,255,255,0.16); border-radius: 8px; }

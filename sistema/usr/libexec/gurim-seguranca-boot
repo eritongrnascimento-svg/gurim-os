@@ -1,0 +1,150 @@
+#!/usr/bin/python3 -I
+"""Gurim Segurança — limpa entradas de boot da placa-mãe (UEFI), como root pelo pkexec (polkit:
+io.github.gurim.seguranca.boot, com senha).
+
+  gurim-seguranca-boot apagar NUM [NUM...]     ex.: apagar 0000 0003
+  gurim-seguranca-boot restaurar [PASTA]       volta a última limpeza (ou a da pasta dada)
+  gurim-seguranca-boot copias                  lista as cópias guardadas (JSON)
+
+Antes de apagar, lê tudo de novo (gurim-seguranca-boot-ler) e recusa a entrada que não for
+"invalida" ou "duplicada" ou que for a de agora: o app do usuário não é confiável. Guarda as
+variáveis originais (Boot####, BootOrder) e o `efibootmgr -v` em /var/backups/gurim-boot/<data>/
+antes de mexer. Números que ficaram na ordem de boot sem entrada também saem da ordem.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+EFIVARS = "/sys/firmware/efi/efivars"
+COPIAS = "/var/backups/gurim-boot"
+LER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "gurim-seguranca-boot-ler")
+
+
+class Recusa(Exception):
+    pass
+
+
+def leitor():
+    l = importlib.machinery.SourceFileLoader("gurim_boot_ler", LER)
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader("gurim_boot_ler", l))
+    l.exec_module(m)
+    return m
+
+
+def efibootmgr(*args):
+    r = subprocess.run(["efibootmgr", *args], capture_output=True, text=True, env=ENV, timeout=60,
+                       stdin=subprocess.DEVNULL)
+    if r.returncode:
+        raise Recusa(f"efibootmgr {' '.join(args)}: {(r.stderr or r.stdout).strip()}")
+    return r.stdout
+
+
+def guardar(nums):
+    pasta = os.path.join(COPIAS, time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(pasta, mode=0o700, exist_ok=True)
+    for nome in [f"Boot{n}" for n in nums] + ["BootOrder"]:
+        orig = os.path.join(EFIVARS, f"{nome}-{GUID}")
+        if os.path.exists(orig):
+            with open(orig, "rb") as f, open(os.path.join(pasta, f"{nome}-{GUID}"), "wb") as g:
+                g.write(f.read())   # 4 bytes de atributos + dados: dá para escrever de volta igual
+    with open(os.path.join(pasta, "efibootmgr-v.txt"), "w", encoding="utf-8") as f:
+        f.write(efibootmgr("-v"))
+    return pasta
+
+
+def apagar(nums):
+    if not nums:
+        raise Recusa("nenhuma entrada indicada")
+    for n in nums:
+        if not re.fullmatch(r"[0-9A-F]{4}", n):
+            raise Recusa(f"número de entrada inválido: {n}")
+    estado = leitor().ler()
+    if not estado.get("uefi"):
+        raise Recusa("este computador não iniciou em modo UEFI")
+    por_num = {e["num"]: e for e in estado["entradas"]}
+    for n in nums:
+        e = por_num.get(n)
+        if not e:
+            raise Recusa(f"a entrada Boot{n} não existe mais")
+        if n == estado["atual"] or not e["pode_apagar"]:
+            raise Recusa(f"a entrada Boot{n} ({e['nome']}) é válida ou está em uso: não pode ser apagada")
+    pasta = guardar(nums)
+    for n in nums:
+        efibootmgr("-q", "-b", n, "-B")
+    # tira da ordem números que não têm mais entrada (sobras de limpezas antigas)
+    depois = leitor().ler()
+    existem = {e["num"] for e in depois["entradas"]}
+    ordem = [n for n in depois["ordem"] if n in existem]
+    if ordem != depois["ordem"] and ordem:
+        efibootmgr("-q", "-o", ",".join(ordem))
+    return {"apagadas": nums, "copia": pasta}
+
+
+def copias():
+    try:
+        nomes = sorted((n for n in os.listdir(COPIAS) if re.fullmatch(r"\d{8}-\d{6}", n)), reverse=True)
+    except OSError:
+        return []
+    res = []
+    for n in nomes:
+        boots = sorted(f[4:8] for f in os.listdir(os.path.join(COPIAS, n)) if re.match(r"Boot[0-9A-F]{4}-", f))
+        res.append({"pasta": os.path.join(COPIAS, n), "entradas": boots})
+    return res
+
+
+def restaurar(pasta=None):
+    lista = copias()
+    if pasta:
+        lista = [c for c in lista if c["pasta"] == os.path.realpath(pasta)]
+    if not lista:
+        raise Recusa("nenhuma cópia de entradas de boot guardada")
+    c = lista[0]
+    voltaram = []
+    for n in c["entradas"]:
+        destino = os.path.join(EFIVARS, f"Boot{n}-{GUID}")
+        if os.path.exists(destino):
+            continue   # o número foi reaproveitado ou a entrada já voltou: não sobrescreve
+        with open(os.path.join(c["pasta"], f"Boot{n}-{GUID}"), "rb") as f:
+            dados = f.read()
+        with open(destino, "wb", buffering=0) as g:   # efivarfs: tudo numa escrita só
+            g.write(dados)
+        voltaram.append(n)
+    if voltaram:
+        ordem = leitor().ler()["ordem"]
+        efibootmgr("-q", "-o", ",".join(ordem + [n for n in voltaram if n not in ordem]))
+    return {"restauradas": voltaram, "copia": c["pasta"]}
+
+
+def main(args):
+    if os.geteuid() != 0:
+        print("erro: precisa rodar como root (pkexec)", file=sys.stderr)
+        return 2
+    if not shutil.which("efibootmgr", path=ENV["PATH"]):
+        print("erro: efibootmgr não está instalado", file=sys.stderr)
+        return 1
+    try:
+        if args[:1] == ["apagar"]:
+            r = apagar([a.upper() for a in args[1:]])
+        elif args[:1] == ["restaurar"] and len(args) <= 2:
+            r = restaurar(args[1] if len(args) == 2 else None)
+        elif args == ["copias"]:
+            r = copias()
+        else:
+            raise Recusa("uso: gurim-seguranca-boot apagar NUM... | restaurar [PASTA] | copias")
+    except Recusa as e:
+        print(f"erro: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(r, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

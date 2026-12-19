@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Gurim Leitor: base dos ícones do Gurim (cobalto → marinho), livro aberto de vidro e a fita amarela -->
+  <defs>
+    <linearGradient id="f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1F3F8F"/><stop offset="1" stop-color="#0A1430"/></linearGradient>
+    <linearGradient id="pag" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e4e9f5"/></linearGradient>
+    <linearGradient id="luz" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFE38A" stop-opacity=".9"/><stop offset="1" stop-color="#F6B800" stop-opacity="0"/></linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#f)"/>
+  <rect x="12.5" y="12.5" width="231" height="231" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.14"/>
+  <path d="M128 70 L 96 30 L 160 30 Z" fill="url(#luz)" opacity=".7"/>
+  <path d="M128 82 C 104 68, 72 66, 46 74 L 46 186 C 72 178, 104 180, 128 194 Z" fill="url(#pag)"/>
+  <path d="M128 82 C 152 68, 184 66, 210 74 L 210 186 C 184 178, 152 180, 128 194 Z" fill="url(#pag)" opacity=".93"/>
+  <path d="M128 82 L 128 194" stroke="#0A1430" stroke-opacity=".25" stroke-width="2"/>
+  <g stroke="#1F3F8F" stroke-opacity=".35" stroke-width="5" stroke-linecap="round">
+    <path d="M64 100 L 110 104 M64 120 L 110 124 M64 140 L 110 144 M64 160 L 96 163"/>
+    <path d="M146 104 L 192 100 M146 124 L 192 120 M146 144 L 192 140"/>
+  </g>
+  <path d="M170 70 L 170 128 L 181 118 L 192 128 L 192 68 Z" fill="#F6B800"/>
+</svg>

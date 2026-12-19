@@ -1,0 +1,1778 @@
+#!/usr/bin/python3
+"""Gurim Fotos — visualizador e editor de imagens do Gurim OS (substitui o Gwenview).
+Abre a foto e anda pela pasta (setas, roda do mouse com Ctrl, faixa de miniaturas), zoom com a roda ou
+pinça, arrastar para mover, girar (JPEG sem perder qualidade), tela cheia, apresentação, dados da foto
+(câmera, exposição, GPS), copiar, papel de parede, lixeira com desfazer. GIF/WebP animados.
+
+Edição (cortar, girar, espelhar, tamanho, luz e cor, olhos vermelhos), grade da pasta, recentes, imprimir e
+importar de câmera/celular/cartão (gurim_fotos_editor.py e gurim_fotos_importar.py).
+
+    gurim-fotos [arquivo ou pasta]
+    gurim-fotos --importar [pasta do cartão]
+"""
+import math
+import os
+import subprocess
+import sys
+import threading
+from collections import OrderedDict, deque
+
+sys.path.insert(0, "/usr/lib/gurim")
+if os.environ.get("GURIM_FOTOS_LIB"):
+    for d in reversed(os.environ["GURIM_FOTOS_LIB"].split(":")):
+        sys.path.insert(0, d)
+
+import gi  # noqa: E402
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
+
+import gurim_aparencia as AP  # noqa: E402
+import gurim_motor as M  # noqa: E402
+import gurim_fotos_nucleo as N  # noqa: E402
+
+APP_ID = "io.github.gurim.Fotos"
+NOME = "Gurim Fotos"
+VERSAO = "1.1.3"
+CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gurim", "fotos.json")
+MINI = 64
+GRADE = 150
+RECENTE = 112
+ZOOM_MIN, ZOOM_MAX = 0.02, 32.0
+
+CSS = """
+.gf { background-color: @m_opaco; color: @m_texto; }
+.gf headerbar { background-image: none; background-color: @m_opaco; border: none; box-shadow: none; min-height: 40px; padding: 0 6px; }
+.gf headerbar .title { color: @m_texto; font-weight: 700; }
+.gf headerbar .subtitle { color: @m_fraco; font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1px; }
+.gf headerbar button, .gf headerbar label { color: @m_texto; }
+.gf button { border-radius: 4px; }
+.gf button.plano { background: none; border: 1px solid transparent; box-shadow: none; color: @m_texto; padding: 3px 6px; }
+.gf button.plano:hover { background-color: @m_card2; border-color: @m_linha; }
+.gf button.plano:checked { background-color: alpha(@m_destaque, 0.14); border-color: alpha(@m_destaque, 0.55); }
+.gf button.zoom { font-family: "JetBrains Mono", monospace; font-size: 9pt; min-width: 62px; }
+.gf .tela { background-color: #0b0f1a; }
+.gf.cheia .tela, .gf.cheia.claro-tela .tela { background-color: black; }
+.gf .flutuante { background-image: none; background-color: alpha(#05070d, 0.78); border-bottom: 1px solid alpha(white, 0.08);
+    padding: 4px 10px; }
+.gf .flutuante label { color: white; }
+.gf .flutuante .sub { color: alpha(white, 0.6); font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1px; }
+.gf .flutuante button { background: none; border: 1px solid transparent; box-shadow: none; color: white; padding: 4px 7px; }
+.gf .flutuante button:hover { background-color: alpha(white, 0.12); }
+.gf .flutuante button image { color: white; }
+.gf.claro-tela .tela { background-color: #e9ebf1; }
+.gf button.seta { background-image: none; background-color: alpha(black, 0.42); border: 1px solid alpha(white, 0.18);
+    border-radius: 22px; min-width: 40px; min-height: 40px; padding: 0; color: white; box-shadow: none; }
+.gf button.seta:hover { background-color: alpha(black, 0.62); }
+.gf button.seta image { color: white; }
+.gf .faixa { background-color: @m_card; border-top: 1px solid @m_linha; }
+.gf .mini { padding: 2px; border-radius: 4px; border: 2px solid transparent; background: none; box-shadow: none; }
+.gf .mini:hover { background-color: @m_card2; }
+.gf .mini.atual { border-color: @m_destaque; }
+.gf .painel { background-color: @m_card; border-left: 1px solid @m_linha; }
+.gf .mono { font-family: "IBM Plex Mono", "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 2px; color: @m_fraco; }
+.gf .rot { color: @m_fraco; }
+.gf .val { color: @m_texto; }
+.gf .titulo { font-weight: 700; color: @m_texto; }
+.gf .suave { color: @m_suave; }
+.gf .aviso { background-color: @m_opaco; border: 1px solid @m_linha2; border-radius: 4px; padding: 8px 10px 8px 14px;
+    box-shadow: 0 6px 22px alpha(black, 0.28); color: @m_texto; }
+.gf .aviso button { background-image: none; background-color: alpha(@m_destaque, 0.16); border: 1px solid alpha(@m_destaque, 0.5);
+    color: @m_texto; box-shadow: none; padding: 3px 10px; }
+.gf .vazio-titulo { font-family: "Inter Display", Inter, sans-serif; font-size: 18pt; font-weight: 800; color: @m_texto; }
+.gf button.primario { background-image: none; background-color: @m_destaque; color: @m_sobre_destaque; border: none;
+    font-weight: 700; padding: 7px 18px; box-shadow: none; }
+.gf button.primario label { color: @m_sobre_destaque; }
+.gf button:focus { outline: 2px solid alpha(@m_destaque, 0.8); outline-offset: 1px; }
+.gf scrolledwindow, .gf viewport { background: transparent; border: none; }
+.gf button.normal, .gf combobox button, .gf filechooserbutton button { background-image: none; background-color: @m_card2;
+    border: 1px solid @m_linha; color: @m_texto; box-shadow: none; padding: 4px 10px; }
+.gf button.normal:hover, .gf combobox button:hover { border-color: @m_linha2; }
+.gf button.normal:checked { background-color: alpha(@m_destaque, 0.18); border-color: alpha(@m_destaque, 0.6); }
+.gf button.normal label, .gf combobox button label, .gf filechooserbutton label { color: @m_texto; }
+.gf button.primario:disabled { opacity: 0.45; }
+.gf spinbutton, .gf entry { background-image: none; background-color: @m_card2; color: @m_texto; border: 1px solid @m_linha;
+    border-radius: 4px; box-shadow: none; }
+.gf spinbutton button { background: none; border: none; color: @m_texto; }
+.gf scale trough { background-color: @m_card2; border: none; min-height: 4px; border-radius: 2px; }
+.gf scale trough highlight, .gf scale highlight { background-image: none; background-color: @m_destaque; border: none; border-radius: 2px; }
+.gf scale slider { background-image: none; background-color: @m_texto; border: none; min-width: 14px; min-height: 14px;
+    border-radius: 7px; box-shadow: none; }
+.gf scale value { color: @m_fraco; font-family: "JetBrains Mono", monospace; font-size: 8pt; }
+.gf checkbutton label { color: @m_texto; }
+.gf iconview.grade, .gf iconview.faixa-minis { background-color: transparent; color: @m_suave; font-size: 8pt; }
+.gf iconview.grade:selected, .gf iconview.faixa-minis:selected {
+    background-color: alpha(@m_destaque, 0.22); color: @m_texto; border-radius: 6px; }
+.gf .tabela-caixa { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; }
+.gf list, .gf list row { background: transparent; color: @m_texto; }
+.gf list row { border-bottom: 1px solid @m_linha; }
+"""
+
+
+def classe(w, *nomes):
+    for n in nomes:
+        w.get_style_context().add_class(n)
+    return w
+
+
+def rotulo(texto="", *classes, **kw):
+    return classe(Gtk.Label(label=texto, xalign=kw.pop("xalign", 0), **kw), *classes)
+
+
+def ler_cfg():
+    import json
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def gravar_cfg(cfg):
+    import json
+    try:
+        os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+        with open(CONFIG + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        os.replace(CONFIG + ".tmp", CONFIG)
+    except OSError:
+        pass
+
+
+# ====================================================================== tela da foto
+class Miniaturas:
+    """Grade ou faixa de miniaturas que aguenta milhares de fotos.
+
+    Um Gtk.IconView com um modelo (antes era um widget por foto: 4000 fotos = 4000 botões, refeitos a
+    cada mudança na pasta) e miniatura só do que está à vista, mais uma tela de folga. As miniaturas
+    ficam num cache limitado em memória; o cache em disco é o do freedesktop (N.miniatura).
+    """
+
+    # o GdkPixbuf solta o GIL ao decodificar: 2 threads usam os núcleos sem disputar com a foto grande
+    TRABALHADORES = max(1, min(2, (os.cpu_count() or 2) - 1))
+
+    def __init__(self, tamanho, faixa, ao_ativar, nomes=False, limite=900):
+        self.tamanho, self.faixa, self.limite = tamanho, faixa, limite
+        self.lista = []
+        self.cache = OrderedDict()
+        self.pendentes = deque()
+        self.trava = threading.Lock()
+        self.geracao = 0
+        self.trabalhando = 0          # quantas threads decodificando (até TRABALHADORES)
+        self._agendado = 0
+        self._lote = 0
+        self.prontas = []
+        self.vazio = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, tamanho, tamanho)
+        self.vazio.fill(0x8080801c)
+        self.loja = Gtk.ListStore(GdkPixbuf.Pixbuf, str, str)
+        v = self.vista = Gtk.IconView(model=self.loja)
+        v.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        v.set_activate_on_single_click(True)
+        v.set_item_padding(4)
+        v.set_spacing(4)
+        v.set_row_spacing(4 if not faixa else 0)
+        v.set_column_spacing(4)
+        v.set_margin(4 if faixa else 14)
+        v.set_item_width(tamanho + 4)
+        # tamanho fixo das células: sem isso o IconView mede as 4000 de novo a cada miniatura que chega
+        foto = Gtk.CellRendererPixbuf()
+        foto.set_fixed_size(tamanho, tamanho)
+        v.pack_start(foto, False)
+        v.add_attribute(foto, "pixbuf", 0)
+        if nomes:
+            texto = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.MIDDLE, xalign=0.5)
+            texto.set_fixed_size(tamanho + 4, -1)
+            texto.set_fixed_height_from_font(1)
+            v.pack_start(texto, False)
+            v.add_attribute(texto, "text", 2)
+        v.set_tooltip_column(-1)
+        v.set_has_tooltip(True)
+        v.connect("query-tooltip", self._dica)
+        v.connect("item-activated", lambda _v, path: ao_ativar(path.get_indices()[0]))
+        v.connect("size-allocate", lambda *_: self.agendar())
+        # a faixa fica num Revealer que só abre quando a foto grande chega: sem isto o pedido feito antes
+        # (vista ainda escondida) era o único, e as miniaturas nunca vinham
+        v.connect("map", lambda *_: self.agendar())
+        self.rol = None
+
+    def no_rolar(self, rol):
+        """Liga a rolagem (o ScrolledWindow que contém a vista) para pedir as miniaturas do que aparecer."""
+        self.rol = rol
+        for adj in (rol.get_hadjustment(), rol.get_vadjustment()):
+            adj.connect("value-changed", lambda *_: self.agendar())
+
+    def _dica(self, vista, x, y, teclado, dica):
+        ok, x, y, modelo, path, it = vista.get_tooltip_context(x, y, teclado)
+        if not ok:
+            return False
+        dica.set_text(modelo[it][2])
+        vista.set_tooltip_item(dica, path)
+        return True
+
+    def encher(self, lista):
+        """Troca a lista inteira de uma vez (modelo novo, sem decodificar nenhuma foto aqui)."""
+        self.geracao += 1
+        with self.trava:
+            self.pendentes.clear()
+        self.lista = list(lista)
+        loja = Gtk.ListStore(GdkPixbuf.Pixbuf, str, str)
+        vazio, cache = self.vazio, self.cache
+        for c in self.lista:
+            loja.append((cache.get(c, vazio), c, os.path.basename(c)))
+        self.loja = loja
+        if self.faixa:
+            self.vista.set_columns(max(1, len(self.lista)))
+        self.vista.set_model(loja)
+        self.agendar()
+
+    def esquecer(self, caminho):
+        """A foto mudou (girou, foi editada): tira do cache e pede de novo."""
+        self.cache.pop(caminho, None)
+        for linha in self.loja:
+            if linha[1] == caminho:
+                linha[0] = self.vazio
+        self.agendar()
+
+    def marcar(self, i, centralizar=True, foco=False):
+        if not 0 <= i < len(self.loja):
+            self.vista.unselect_all()
+            return
+        path = Gtk.TreePath(i)
+        self.vista.select_path(path)
+        self.vista.set_cursor(path, None, False)
+        GLib.idle_add(lambda: (self.vista.scroll_to_path(path, centralizar, 0.5, 0.5), False)[1])
+        if foco:
+            GLib.idle_add(lambda: (self.vista.grab_focus(), False)[1])
+
+    def agendar(self):
+        if not self._agendado:
+            self._agendado = GLib.timeout_add(60, self._pedir_visiveis)
+
+    def _pedir_visiveis(self):
+        self._agendado = 0
+        n = len(self.loja)
+        if not n or not self.vista.get_mapped():
+            return False
+        faixa = self.vista.get_visible_range()
+        if not faixa:
+            ini, fim = 0, min(n - 1, 40)
+        else:
+            ini, fim = faixa[0].get_indices()[0], faixa[1].get_indices()[0]
+        folga = fim - ini + 1
+        ordem = list(range(ini, fim + 1)) + [k for d in range(1, folga + 1) for k in (fim + d, ini - d)]
+        vazio = self.vazio
+        pedir = [(k, self.loja[k][1]) for k in ordem if 0 <= k < n and self.loja[k][0] is vazio]
+        with self.trava:
+            self.pendentes = deque(pedir)
+        while pedir and self.trabalhando < min(self.TRABALHADORES, len(pedir)):
+            self.trabalhando += 1
+            threading.Thread(target=self._trabalhar, args=(self.geracao,), daemon=True).start()
+        return False
+
+    def _trabalhar(self, geracao):
+        while True:
+            with self.trava:
+                if not self.pendentes or geracao != self.geracao:
+                    break
+                k, c = self.pendentes.popleft()
+            pb = N.miniatura(c, self.tamanho)
+            if pb is not None:
+                with self.trava:
+                    self.prontas.append((geracao, k, c, pb))
+                    if not self._lote:
+                        self._lote = GLib.timeout_add(120, self._colocar_lote)
+        GLib.idle_add(self._terminou)
+
+    def _terminou(self):
+        self.trabalhando -= 1
+        with self.trava:
+            sobrou = bool(self.pendentes)
+        if sobrou and not self.trabalhando:
+            self.agendar()
+        return False
+
+    def _colocar_lote(self):
+        """Põe as miniaturas que chegaram de uma vez só (um recálculo da vista por lote, não por foto)."""
+        with self.trava:
+            lote, self.prontas, self._lote = self.prontas, [], 0
+        for geracao, k, c, pb in lote:
+            if geracao == self.geracao and k < len(self.loja) and self.loja[k][1] == c:
+                self.loja[k][0] = pb
+            self.cache[c] = pb
+            self.cache.move_to_end(c)
+        while len(self.cache) > self.limite:
+            self.cache.popitem(last=False)
+        return False
+
+
+class Tela(Gtk.DrawingArea):
+    """Desenha a foto: ajustada à tela ou com zoom livre (roda/pinça, sempre em volta do cursor),
+    arrastar para mover, giro pendente aplicado na hora, animações."""
+
+    def __init__(self, janela):
+        super().__init__(can_focus=True, hexpand=True, vexpand=True)
+        self.j = janela
+        self.img = None
+        self.pb = None
+        self.ajustar = True
+        self.zoom = 1.0
+        self.cx = self.cy = 0.5          # ponto da foto (0..1) que fica no centro da tela
+        self.quartos = 0                 # giro pendente (90° horário)
+        self._arrasto = None
+        self._anim = None
+        self._anim_fonte = None
+        self.editando = False            # no modo edição: sempre ajustada, sem zoom; a ferramenta recebe o mouse
+        self.ferramenta = None
+        classe(self, "tela")
+        self.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK | Gdk.EventMask.BUTTON_PRESS_MASK |
+                        Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.POINTER_MOTION_MASK |
+                        Gdk.EventMask.TOUCHPAD_GESTURE_MASK)
+        self.connect("draw", self._desenhar)
+        self.connect("scroll-event", self._rolar)
+        self.connect("button-press-event", self._apertar)
+        self.connect("button-release-event", self._soltar)
+        self.connect("motion-notify-event", self._mover)
+        self.pinca = Gtk.GestureZoom.new(self)
+        self.pinca.connect("begin", lambda g, s: setattr(self, "_zoom_pinca", self.escala()))
+        self.pinca.connect("scale-changed", lambda g, f: self._zoom_em(self._zoom_pinca * f, *self._centro_tela()))
+
+    # ---------------------------------------------------------------- estado
+    def mostrar(self, img, manter_zoom=False):
+        self._parar_anim()
+        self.img = img
+        self.pb = img.pixbuf if img and not img.erro else None
+        if not manter_zoom:
+            self.ajustar, self.cx, self.cy = True, 0.5, 0.5
+        self.quartos = 0
+        if img and img.animacao:
+            self._anim = img.animacao.get_iter(None)
+            self.pb = self._anim.get_pixbuf()
+            self._agendar_anim()
+        self.queue_draw()
+        self.j.zoom_mudou()
+
+    def mostrar_edicao(self, pb):
+        """Prévia do editor (já com as edições aplicadas)."""
+        self._parar_anim()
+        self.pb, self.quartos, self.ajustar, self.cx, self.cy = pb, 0, True, 0.5, 0.5
+        self.queue_draw()
+
+    def transformacao(self):
+        """(x0, y0, escala, largura, altura) da foto na tela: para as ferramentas converterem o mouse."""
+        a = self.get_allocation()
+        w, h = self._dims()
+        s = self.escala()
+        return a.width / 2 - self.cx * w * s, a.height / 2 - self.cy * h * s, s, w, h
+
+    def _agendar_anim(self):
+        atraso = self._anim.get_delay_time()
+        if atraso < 0:
+            return
+        self._anim_fonte = GLib.timeout_add(max(20, atraso), self._quadro)
+
+    def _quadro(self):
+        self._anim_fonte = None
+        if not self._anim:
+            return False
+        self._anim.advance(None)
+        self.pb = self._anim.get_pixbuf()
+        self.queue_draw()
+        self._agendar_anim()
+        return False
+
+    def _parar_anim(self):
+        if self._anim_fonte:
+            GLib.source_remove(self._anim_fonte)
+        self._anim_fonte, self._anim = None, None
+
+    def _dims(self):
+        """Largura e altura da foto como aparece (com o giro pendente)."""
+        w, h = self.pb.get_width(), self.pb.get_height()
+        return (h, w) if self.quartos % 2 else (w, h)
+
+    def escala_ajustada(self):
+        if not self.pb:
+            return 1.0
+        a = self.get_allocation()
+        w, h = self._dims()
+        if a.width < 32 or a.height < 32 or not (w and h):
+            return 1.0
+        if self.j.cheia:   # tela cheia e apresentação: a foto ocupa a tela toda (aumenta as pequenas também)
+            return max(0.001, min(a.width / w, a.height / h))
+        return max(0.001, min(1.0, (a.width - 16) / w, (a.height - 16) / h))
+
+    def escala(self):
+        """Pixels de tela por pixel da foto carregada."""
+        return self.escala_ajustada() if self.ajustar else self.zoom
+
+    def escala_real(self):
+        """Em relação ao arquivo original (para o "100%": a foto pode ter sido carregada reduzida)."""
+        if not self.pb or not self.img:
+            return 1.0
+        w = self._dims()[0]
+        orig = self.img.altura if self.quartos % 2 else self.img.largura
+        return self.escala() * w / max(1, orig)
+
+    def _centro_tela(self):
+        a = self.get_allocation()
+        return a.width / 2, a.height / 2
+
+    def _zoom_em(self, nova, px, py):
+        """Zoom mantendo parado o ponto da foto sob (px, py)."""
+        if not self.pb:
+            return
+        nova = max(ZOOM_MIN, min(ZOOM_MAX, nova))
+        a = self.get_allocation()
+        w, h = self._dims()
+        s = self.escala()
+        fx = self.cx + (px - a.width / 2) / (s * w)
+        fy = self.cy + (py - a.height / 2) / (s * h)
+        self.ajustar = False
+        self.zoom = nova
+        self.cx = fx - (px - a.width / 2) / (nova * w)
+        self.cy = fy - (py - a.height / 2) / (nova * h)
+        self._limitar()
+        self.queue_draw()
+        self.j.zoom_mudou()
+
+    def zoom_passo(self, mais, px=None, py=None):
+        if px is None:
+            px, py = self._centro_tela()
+        s = self.escala()
+        degraus = [0.05, 0.1, 0.125, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32]
+        if mais:
+            nova = next((d for d in degraus if d > s * 1.01), ZOOM_MAX)
+        else:
+            nova = next((d for d in reversed(degraus) if d < s * 0.99), ZOOM_MIN)
+        self._zoom_em(nova, px, py)
+
+    def zoom_100(self):
+        if not self.pb:
+            return
+        fator = self.escala() / max(1e-6, self.escala_real())
+        self._zoom_em(fator, *self._centro_tela())
+
+    def zoom_ajustar(self):
+        self.ajustar, self.cx, self.cy = True, 0.5, 0.5
+        self.queue_draw()
+        self.j.zoom_mudou()
+
+    def girar(self, quartos):
+        self.quartos = (self.quartos + quartos) % 4
+        self.ajustar, self.cx, self.cy = True, 0.5, 0.5
+        self.queue_draw()
+        self.j.zoom_mudou()
+
+    def _limitar(self):
+        """Não deixa a foto sair da tela: centraliza no eixo em que ela cabe."""
+        a = self.get_allocation()
+        w, h = self._dims()
+        s = self.escala()
+        for eixo, tam_tela, tam in (("cx", a.width, w * s), ("cy", a.height, h * s)):
+            if tam <= tam_tela:
+                setattr(self, eixo, 0.5)
+            else:
+                meio = tam_tela / 2 / tam
+                setattr(self, eixo, max(meio, min(1 - meio, getattr(self, eixo))))
+
+    # ---------------------------------------------------------------- desenho
+    def _desenhar(self, _w, cr):
+        a = self.get_allocation()
+        Gtk.render_background(self.get_style_context(), cr, 0, 0, a.width, a.height)
+        if not self.pb:
+            return False
+        if self.ajustar and abs(self.escala() - getattr(self, "_ultima_escala", -1)) > 1e-4:
+            self._ultima_escala = self.escala()   # a janela mudou de tamanho: o "Ajustar 37%" acompanha
+            GLib.idle_add(lambda: (self.j.zoom_mudou(), False)[1])
+        w, h = self._dims()
+        s = self.escala()
+        if self.ajustar:
+            self.cx = self.cy = 0.5
+        x0 = a.width / 2 - self.cx * w * s
+        y0 = a.height / 2 - self.cy * h * s
+        cr.save()
+        cr.translate(x0, y0)
+        cr.scale(s, s)
+        pw, ph = self.pb.get_width(), self.pb.get_height()
+        if self.quartos:
+            cr.translate(w / 2, h / 2)
+            cr.rotate(self.quartos * math.pi / 2)
+            cr.translate(-pw / 2, -ph / 2)
+        if self.pb.get_has_alpha():   # xadrez atrás de transparência
+            cr.save()
+            cr.rectangle(0, 0, pw, ph)
+            cr.clip()
+            cr.scale(1 / s, 1 / s)
+            lado = 10
+            for i in range(0, int(pw * s) + lado, lado):
+                for k in range(0, int(ph * s) + lado, lado):
+                    cr.set_source_rgb(*((0.82,) * 3 if (i // lado + k // lado) % 2 else (0.94,) * 3))
+                    cr.rectangle(i, k, lado, lado)
+                    cr.fill()
+            cr.restore()
+        Gdk.cairo_set_source_pixbuf(cr, self.pb, 0, 0)
+        import cairo
+        cr.get_source().set_filter(cairo.FILTER_NEAREST if s >= 3 else cairo.FILTER_GOOD)
+        cr.rectangle(0, 0, pw, ph)
+        cr.fill()
+        cr.restore()
+        if self.ferramenta:
+            self.ferramenta.desenhar(cr, self.transformacao())
+        return False
+
+    # ---------------------------------------------------------------- entrada
+    def _rolar(self, _w, ev):
+        ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+        dy = 0
+        if ev.direction == Gdk.ScrollDirection.UP:
+            dy = -1
+        elif ev.direction == Gdk.ScrollDirection.DOWN:
+            dy = 1
+        elif ev.direction == Gdk.ScrollDirection.SMOOTH:
+            dy = ev.get_scroll_deltas()[2]
+        if not dy or self.editando:
+            return bool(self.editando)
+        if ctrl:   # Ctrl + roda: foto anterior/seguinte
+            self._acc = getattr(self, "_acc", 0) + dy
+            if abs(self._acc) >= 1:
+                self.j.andar(1 if self._acc > 0 else -1)
+                self._acc = 0
+            return True
+        self._zoom_em(self.escala() * (1.15 ** -dy), ev.x, ev.y)
+        return True
+
+    def _apertar(self, _w, ev):
+        self.grab_focus()
+        if self.editando:
+            if self.ferramenta and ev.button == 1 and ev.type == Gdk.EventType.BUTTON_PRESS and self.pb:
+                self.ferramenta.apertar(ev.x, ev.y, self.transformacao())
+            return True
+        if ev.type == Gdk.EventType._2BUTTON_PRESS and ev.button == 1:
+            if self.ajustar:
+                self.zoom_100()
+            else:
+                self.zoom_ajustar()
+            return True
+        if ev.button == 1 and not self.ajustar:
+            self._arrasto = (ev.x, ev.y, self.cx, self.cy)
+            self.get_window().set_cursor(Gdk.Cursor.new_from_name(self.get_display(), "grabbing"))
+        elif ev.button == 8:
+            self.j.andar(-1)
+        elif ev.button == 9:
+            self.j.andar(1)
+        elif ev.button == 3:
+            self.j.menu_contexto(ev)
+        return True
+
+    def _soltar(self, _w, _ev):
+        if self.editando:
+            if self.ferramenta and _ev.button == 1:
+                self.ferramenta.soltar()
+            return True
+        if self._arrasto:
+            self._arrasto = None
+            self.get_window().set_cursor(Gdk.Cursor.new_from_name(self.get_display(), "grab"))
+        return False
+
+    def _mover(self, _w, ev):
+        if self.editando:
+            if self.ferramenta and ev.state & Gdk.ModifierType.BUTTON1_MASK and self.pb:
+                self.ferramenta.mover(ev.x, ev.y, self.transformacao())
+            if self.get_window():
+                self.get_window().set_cursor(Gdk.Cursor.new_from_name(self.get_display(),
+                                                                      "crosshair" if self.ferramenta else "default"))
+            return False
+        self.j.mostrar_setas()
+        self.j.mouse_na_tela(ev.y)
+        if self._arrasto and self.pb:
+            x, y, cx, cy = self._arrasto
+            w, h = self._dims()
+            s = self.escala()
+            self.cx = cx - (ev.x - x) / (w * s)
+            self.cy = cy - (ev.y - y) / (h * s)
+            self._limitar()
+            self.queue_draw()
+        elif self.pb and self.get_window():
+            nome = "default" if self.ajustar else "grab"
+            self.get_window().set_cursor(Gdk.Cursor.new_from_name(self.get_display(), nome))
+        return False
+
+
+# ====================================================================== janela
+class Janela(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title=NOME)
+        self.cfg = ler_cfg()
+        w, h = self.cfg.get("tamanho", [1100, 740])
+        self.set_default_size(max(480, int(w)), max(360, int(h)))
+        self.set_icon_name("gurim-fotos")
+        classe(self, "gf")
+        M.aplicar(self, CSS)
+        self._tema_tela(M.escuro())
+        M.ao_mudar(self._tema_tela)
+        self.lista, self.i = [], -1
+        self.cheia = False
+        self._flut_fonte = None
+        self._cursor_fonte = None
+        self.pasta = None
+        self.carregador = N.Carregador()
+        self.monitor = None
+        self.apresentacao = None
+        self._setas_fonte = None
+        self._aviso_fonte = None
+
+        # ---------------- barra
+        barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+        self.barra = barra
+        b_abrir = self._botao("document-open-symbolic", "Abrir (Ctrl+O)", self.abrir_dialogo)
+        barra.pack_start(b_abrir)
+        self.b_ant = self._botao("go-previous-symbolic", "Anterior (←)", lambda: self.andar(-1))
+        self.b_seg = self._botao("go-next-symbolic", "Seguinte (→)", lambda: self.andar(1))
+        caixa_nav = Gtk.Box()
+        caixa_nav.get_style_context().add_class("linked")
+        caixa_nav.pack_start(self.b_ant, False, False, 0)
+        caixa_nav.pack_start(self.b_seg, False, False, 0)
+        barra.pack_start(caixa_nav)
+        self.b_grade = Gtk.ToggleButton(image=Gtk.Image.new_from_icon_name("view-grid-symbolic", Gtk.IconSize.BUTTON),
+                                        tooltip_text="Todas as fotos da pasta (G)")
+        classe(self.b_grade, "plano")
+        self.b_grade.set_can_focus(False)
+        self.b_grade.connect("toggled", lambda b: self.mostrar_grade(b.get_active()))
+        barra.pack_start(self.b_grade)
+        self.b_menu = self._menu_principal()
+        barra.pack_end(self.b_menu)
+        self.b_tela_cheia = self._botao("view-fullscreen-symbolic", "Tela cheia (F11)", self.alternar_tela_cheia)
+        barra.pack_end(self.b_tela_cheia)
+        self.b_info = Gtk.ToggleButton(image=Gtk.Image.new_from_icon_name("document-properties-symbolic", Gtk.IconSize.BUTTON),
+                                       tooltip_text="Dados da foto (I)")
+        classe(self.b_info, "plano")
+        self.b_info.set_can_focus(False)
+        self.b_info.connect("toggled", lambda b: self.mostrar_painel(b.get_active()))
+        barra.pack_end(self.b_info)
+        self.b_girar_d = self._botao("object-rotate-right-symbolic", "Girar para a direita (R)", lambda: self.girar(1))
+        self.b_girar_e = self._botao("object-rotate-left-symbolic", "Girar para a esquerda (Shift+R)", lambda: self.girar(3))
+        self.b_editar = Gtk.ToggleButton(image=Gtk.Image.new_from_icon_name("document-edit-symbolic", Gtk.IconSize.BUTTON),
+                                         tooltip_text="Editar: cortar, tamanho, luz e cor (E)")
+        classe(self.b_editar, "plano")
+        self.b_editar.set_can_focus(False)
+        self.b_editar.connect("toggled", self._botao_editar)
+        barra.pack_end(self.b_editar)
+        barra.pack_end(self.b_girar_d)
+        barra.pack_end(self.b_girar_e)
+        self.b_zoom = Gtk.MenuButton(label="Ajustar", tooltip_text="Zoom")
+        classe(self.b_zoom, "plano", "zoom")
+        self.b_zoom.set_can_focus(False)
+        self.b_zoom.set_popover(self._pop_zoom())
+        barra.pack_end(self.b_zoom)
+        barra.show_all()
+        AP.preparar(self, barra, "gf", menus="motor")
+
+        # ---------------- corpo
+        corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        AP.adicionar(self, corpo)
+        meio = Gtk.Box()
+        corpo.pack_start(meio, True, True, 0)
+        self.sobre = Gtk.Overlay()
+        meio.pack_start(self.sobre, True, True, 0)
+        self.pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=100)
+        self.sobre.add(self.pilha)
+        self.tela = Tela(self)
+        self.pilha.add_named(self.tela, "foto")
+        self.pilha.add_named(self._vazio(), "vazio")
+        self.erro = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.CENTER)
+        classe(self.erro, "tela")
+        self.l_erro_t = rotulo("", "vazio-titulo", xalign=0.5)
+        self.l_erro = rotulo("", "suave", xalign=0.5, wrap=True, justify=Gtk.Justification.CENTER)
+        self.erro.pack_start(Gtk.Image.new_from_icon_name("image-missing", Gtk.IconSize.DIALOG), False, False, 0)
+        self.erro.pack_start(self.l_erro_t, False, False, 0)
+        self.erro.pack_start(self.l_erro, False, False, 0)
+        self.pilha.add_named(self.erro, "erro")
+        rol_g = classe(Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER), "tela")
+        self.minis_grade = Miniaturas(GRADE, False, self._abrir_da_grade, nomes=True)
+        self.grade = self.minis_grade.vista
+        classe(self.grade, "grade")
+        rol_g.add(self.grade)
+        self.minis_grade.no_rolar(rol_g)
+        self.pilha.add_named(rol_g, "grade")
+        self._grade_suja = True
+
+        self.seta_e = self._seta("go-previous-symbolic", Gtk.Align.START, -1)
+        self.seta_d = self._seta("go-next-symbolic", Gtk.Align.END, 1)
+        self.aviso = Gtk.Revealer(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin_top=12,
+                                  transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
+        av = classe(Gtk.Box(spacing=12), "aviso")
+        self.l_aviso = Gtk.Label()
+        self.b_aviso = Gtk.Button()
+        self.b_aviso.connect("clicked", self._acao_aviso)
+        av.pack_start(self.l_aviso, False, False, 0)
+        av.pack_start(self.b_aviso, False, False, 0)
+        self.aviso.add(av)
+        self.sobre.add_overlay(self.aviso)
+        self.flutuante = Gtk.Revealer(valign=Gtk.Align.START, halign=Gtk.Align.FILL,
+                                      transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN, transition_duration=140)
+        self.flutuante.add(self._barra_flutuante())
+        self.sobre.add_overlay(self.flutuante)
+
+        # painel de dados
+        self.painel = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT, transition_duration=150)
+        pn = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, width_request=290), "painel")
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self.caixa_dados = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=16)
+        rol.add(self.caixa_dados)
+        pn.pack_start(rol, True, True, 0)
+        self.painel.add(pn)
+        meio.pack_end(self.painel, False, False, 0)
+        self.editor = None   # criado na primeira edição (carrega o PIL só quando precisa)
+        self.meio = meio
+
+        # faixa de miniaturas
+        self.faixa_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP, transition_duration=120)
+        faixa = classe(Gtk.Box(), "faixa")
+        self.rol_faixa = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER, height_request=MINI + 22)
+        self.minis_faixa = Miniaturas(MINI, True, lambda k: self.andar(0, absoluto=k), limite=1500)
+        self.caixa_faixa = self.minis_faixa.vista
+        classe(self.caixa_faixa, "faixa-minis")
+        self.rol_faixa.add(self.caixa_faixa)
+        self.minis_faixa.no_rolar(self.rol_faixa)
+        faixa.pack_start(self.rol_faixa, True, True, 0)
+        self.faixa_rev.add(faixa)
+        corpo.pack_end(self.faixa_rev, False, False, 0)
+
+        # arrastar e soltar, teclas
+        self.drag_dest_set(Gtk.DestDefaults.ALL, [Gtk.TargetEntry.new("text/uri-list", 0, 0)], Gdk.DragAction.COPY)
+        self.connect("drag-data-received", self._soltou)
+        self.connect("key-press-event", self._tecla)
+        self.connect("window-state-event", self._estado_janela)
+        self.connect("delete-event", self._fechando)
+        self.connect("configure-event", lambda *_: self.tela.queue_draw() or False)
+        corpo.show_all()
+        self.painel.set_reveal_child(False)
+        self.faixa_rev.set_reveal_child(False)
+        self._atualizar_botoes()
+        self.pilha.set_visible_child_name("vazio")
+
+    def _tema_tela(self, escuro):
+        """Fundo da foto: quase preto no tema escuro, cinza-claro no claro."""
+        ctx = self.get_style_context()
+        (ctx.remove_class if escuro else ctx.add_class)("claro-tela")
+        if hasattr(self, "tela"):
+            self.tela.queue_draw()
+
+    # ---------------------------------------------------------------- peças
+    def _botao(self, icone, dica, funcao):
+        b = Gtk.Button(image=Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.BUTTON), tooltip_text=dica)
+        classe(b, "plano")
+        b.set_can_focus(False)
+        b.connect("clicked", lambda *_: funcao())
+        return b
+
+    def _barra_flutuante(self):
+        """Barra da tela cheia: aparece ao encostar o mouse na borda de cima."""
+        b = classe(Gtk.Box(spacing=4), "flutuante")
+        def bt(icone, dica, f):
+            x = Gtk.Button(image=Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.BUTTON), tooltip_text=dica)
+            x.set_can_focus(False)
+            x.connect("clicked", lambda *_: f())
+            return x
+        b.pack_start(bt("go-previous-symbolic", "Anterior (←)", lambda: self.andar(-1)), False, False, 0)
+        b.pack_start(bt("go-next-symbolic", "Seguinte (→)", lambda: self.andar(1)), False, False, 0)
+        self.b_slides = bt("media-playback-start-symbolic", "Apresentação (F5)", self.alternar_apresentacao)
+        b.pack_start(self.b_slides, False, False, 0)
+        textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, margin_start=8)
+        self.f_titulo = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+        self.f_sub = classe(Gtk.Label(xalign=0), "sub")
+        textos.pack_start(self.f_titulo, False, False, 0)
+        textos.pack_start(self.f_sub, False, False, 0)
+        b.pack_start(textos, True, True, 0)
+        b.pack_end(bt("view-restore-symbolic", "Sair da tela cheia (Esc)", self.alternar_tela_cheia), False, False, 0)
+        self.f_menu = bt("open-menu-symbolic", "Menu", lambda: self.menu.popup_at_widget(
+            self.f_menu, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None))
+        b.pack_end(self.f_menu, False, False, 0)
+        b.pack_end(bt("object-rotate-right-symbolic", "Girar para a direita (R)", lambda: self.girar(1)), False, False, 0)
+        b.pack_end(bt("object-rotate-left-symbolic", "Girar para a esquerda (Shift+R)", lambda: self.girar(3)), False, False, 0)
+        b.pack_end(bt("zoom-fit-best-symbolic", "Ajustar à tela (0)", lambda: self.tela.zoom_ajustar()), False, False, 0)
+        b.show_all()
+        return b
+
+    def mouse_na_tela(self, y):
+        """Tela cheia: borda de cima mostra a barra; o cursor some parado."""
+        if not self.cheia:
+            return
+        janela = self.tela.get_window()
+        if janela:
+            janela.set_cursor(None)
+        if self._cursor_fonte:
+            GLib.source_remove(self._cursor_fonte)
+        self._cursor_fonte = GLib.timeout_add(2000, self._esconder_cursor)
+        if y <= 8:
+            self.f_titulo.set_text(self.get_title().replace(f" — {NOME}", ""))
+            self.f_sub.set_text(self.barra.get_subtitle() or "")
+            self.flutuante.set_reveal_child(True)
+            if self._flut_fonte:
+                GLib.source_remove(self._flut_fonte)
+                self._flut_fonte = None
+        elif y > 90 and self.flutuante.get_reveal_child() and not self._flut_fonte:
+            self._flut_fonte = GLib.timeout_add(500, self._esconder_flutuante)
+
+    def _esconder_flutuante(self):
+        self._flut_fonte = None
+        self.flutuante.set_reveal_child(False)
+        return False
+
+    def _esconder_cursor(self):
+        self._cursor_fonte = None
+        janela = self.tela.get_window()
+        if self.cheia and janela and not self.flutuante.get_reveal_child():
+            janela.set_cursor(Gdk.Cursor.new_from_name(self.get_display(), "none"))
+        return False
+
+    def _seta(self, icone, lado, passo):
+        r = Gtk.Revealer(halign=lado, valign=Gtk.Align.CENTER, margin=14,
+                         transition_type=Gtk.RevealerTransitionType.CROSSFADE, transition_duration=150)
+        b = Gtk.Button(image=Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.LARGE_TOOLBAR))
+        classe(b, "seta")
+        b.set_can_focus(False)
+        b.connect("clicked", lambda *_: self.andar(passo))
+        r.add(b)
+        self.sobre.add_overlay(r)
+        return r
+
+    def _vazio(self):
+        fora = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "tela")   # fundo da tela inteira
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER, vexpand=True)
+        fora.pack_start(v, True, True, 0)
+        img = Gtk.Image.new_from_icon_name("gurim-fotos", Gtk.IconSize.DIALOG)
+        img.set_pixel_size(96)
+        v.pack_start(img, False, False, 0)
+        v.pack_start(rotulo("Gurim Fotos", "vazio-titulo", xalign=0.5), False, False, 0)
+        v.pack_start(rotulo("Abra uma foto ou arraste para cá. As outras da mesma pasta vêm junto.", "suave",
+                            xalign=0.5), False, False, 0)
+        linha = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, margin_top=8)
+        b = classe(Gtk.Button(label="Abrir foto…"), "primario")
+        b.connect("clicked", lambda *_: self.abrir_dialogo())
+        linha.pack_start(b, False, False, 0)
+        b = classe(Gtk.Button(label="Abrir pasta…"), "normal")
+        b.connect("clicked", lambda *_: self.abrir_pasta_dialogo())
+        linha.pack_start(b, False, False, 0)
+        b = classe(Gtk.Button(label="Importar da câmera ou celular…"), "normal")
+        b.connect("clicked", lambda *_: self.importar())
+        linha.pack_start(b, False, False, 0)
+        v.pack_start(linha, False, False, 0)
+        self.caixa_rec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=26, halign=Gtk.Align.CENTER)
+        topo = Gtk.Box(spacing=12)
+        topo.pack_start(rotulo("ABERTAS RECENTEMENTE", "mono"), True, True, 0)
+        b = classe(Gtk.Button(label="Esquecer"), "plano")
+        b.connect("clicked", lambda *_: self.esquecer_recentes())
+        topo.pack_end(b, False, False, 0)
+        self.caixa_rec.pack_start(topo, False, False, 0)
+        self.recentes = Gtk.FlowBox(homogeneous=True, selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=6,
+                                    min_children_per_line=1, activate_on_single_click=True, column_spacing=4)
+        classe(self.recentes, "grade")
+        self.recentes.connect("child-activated", lambda _f, ch: self.abrir(ch._caminho))
+        self.caixa_rec.pack_start(self.recentes, False, False, 0)
+        v.pack_start(self.caixa_rec, False, False, 0)
+        return fora
+
+    def _pop_zoom(self):
+        pop = Gtk.Popover()
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=6, spacing=2)
+        for texto, f in (("Ajustar à janela   Ctrl+0", lambda: self.tela.zoom_ajustar()),
+                         ("Tamanho real (100%)   1", lambda: self.tela.zoom_100()),
+                         ("Aproximar   +", lambda: self.tela.zoom_passo(True)),
+                         ("Afastar   −", lambda: self.tela.zoom_passo(False))):
+            b = Gtk.ModelButton(text=texto)
+            b.connect("clicked", lambda *_a, f=f: f())
+            caixa.pack_start(b, False, False, 0)
+        caixa.show_all()
+        pop.add(caixa)
+        return pop
+
+    def _menu_principal(self):
+        b = Gtk.MenuButton(image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+        classe(b, "plano")
+        b.set_can_focus(False)
+        self.menu = Gtk.Menu()
+        self._itens_menu = {}
+        for chave, texto, f in (
+                ("abrir", "Abrir…   Ctrl+O", self.abrir_dialogo),
+                ("abrir_pasta", "Abrir pasta…", self.abrir_pasta_dialogo),
+                ("importar", "Importar da câmera ou celular…", self.importar),
+                ("com", "Abrir com outro programa…", self.abrir_com),
+                ("pasta", "Mostrar na pasta", self.mostrar_na_pasta),
+                (None, None, None),
+                ("editar", "Editar…   E", lambda: self.b_editar.set_active(True)),
+                ("copiar", "Copiar imagem   Ctrl+C", self.copiar),
+                ("papel", "Usar como papel de parede", self.papel_de_parede),
+                ("salvar_giro", "Salvar o giro   Ctrl+S", self.salvar_giro),
+                ("renomear", "Renomear…   F2", self.renomear),
+                ("lixeira", "Mover para a lixeira   Del", self.lixeira),
+                ("imprimir", "Imprimir…   Ctrl+P", self.imprimir),
+                (None, None, None),
+                ("slides", "Apresentação   F5", self.alternar_apresentacao),
+                ("faixa", "Mostrar miniaturas   M", self.alternar_faixa),
+                ("ordem", "Ordenar por data", self.alternar_ordem),
+                (None, None, None),
+                ("aparencia", "Aparência da janela…", lambda: AP.dialogo(self)),
+                ("sobre", f"Sobre o {NOME}", self.sobre_app)):
+            if chave is None:
+                self.menu.append(Gtk.SeparatorMenuItem())
+                continue
+            it = Gtk.MenuItem(label=texto)
+            it.connect("activate", lambda *_a, f=f: f())
+            self.menu.append(it)
+            self._itens_menu[chave] = it
+        self.menu.show_all()
+        b.set_popup(self.menu)
+        return b
+
+    # ---------------------------------------------------------------- abrir e andar
+    def abrir(self, caminho):
+        if self.editor and self.editor.ativo and not self.sair_da_edicao():
+            return
+        caminho = os.path.abspath(caminho)
+        if os.path.isdir(caminho):
+            pasta, alvo = caminho, None
+        else:
+            pasta, alvo = os.path.dirname(caminho), caminho
+        self.pasta = pasta
+        self.lista = N.listar_pasta(pasta, self.cfg.get("ordem", "nome"))
+        if alvo and alvo not in self.lista and os.path.isfile(alvo):
+            self.lista.append(alvo)   # extensão rara: abre mesmo assim
+        self.i = self.lista.index(alvo) if alvo in self.lista else (0 if self.lista else -1)
+        self._vigiar_pasta()
+        self._grade_suja = True
+        self._montar_faixa()
+        self._lembrar(alvo or pasta)
+        if alvo is None and self.lista:   # abriu uma pasta: começa pela grade
+            self.b_grade.set_active(True)
+            self._atualizar_titulo()
+            self._atualizar_botoes()
+            return
+        if self.b_grade.get_active():
+            self.b_grade.set_active(False)
+        self._mostrar_atual()
+
+    def _vigiar_pasta(self):
+        if self.monitor:
+            self.monitor.cancel()
+        try:
+            self.monitor = Gio.File.new_for_path(self.pasta).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+            self.monitor.set_rate_limit(800)
+            self.monitor.connect("changed", self._pasta_mudou)
+        except GLib.Error:
+            self.monitor = None
+
+    def _pasta_mudou(self, *_):
+        if getattr(self, "_recarga", None):
+            return
+        self._recarga = GLib.timeout_add(500, self._recarregar_lista)
+
+    def _recarregar_lista(self):
+        self._recarga = None
+        atual = self.atual()
+        nova = N.listar_pasta(self.pasta, self.cfg.get("ordem", "nome"))
+        if nova == self.lista:
+            return False
+        self.lista = nova
+        self._grade_suja = True
+        if self.pilha.get_visible_child_name() == "grade":
+            self._montar_grade()
+        if atual in nova:
+            self.i = nova.index(atual)
+            self._montar_faixa()
+            self._atualizar_titulo()
+        else:
+            self.i = min(max(0, self.i), len(nova) - 1)
+            self._montar_faixa()
+            self._mostrar_atual()
+        return False
+
+    def atual(self):
+        return self.lista[self.i] if 0 <= self.i < len(self.lista) else None
+
+    def andar(self, passo, absoluto=None):
+        if not self.lista:
+            return
+        if self.tela.quartos and not self._perguntar_giro():
+            return
+        if self.editor and self.editor.ativo and not self.sair_da_edicao():
+            return
+        n = len(self.lista)
+        self.i = absoluto if absoluto is not None else (self.i + passo) % n
+        self._mostrar_atual()
+
+    def _mostrar_atual(self):
+        c = self.atual()
+        self._atualizar_titulo()
+        self._atualizar_botoes()
+        if not c:
+            self.tela.mostrar(None)
+            self.faixa_rev.set_reveal_child(False)
+            self._montar_recentes()
+            self.pilha.set_visible_child_name("vazio")
+            return
+        if self.pilha.get_visible_child_name() == "grade":
+            self._marcar_grade()
+            return
+        img = self.carregador.pegar(c)
+        if img:
+            self._pronta(img)
+        else:
+            self.carregador.pedir(c, self._pronta)
+        for viz in (1, -1, 2):   # antecipa as vizinhas
+            if len(self.lista) > 1:
+                self.carregador.pedir(self.lista[(self.i + viz) % len(self.lista)])
+        self._marcar_mini()
+        if self.painel.get_reveal_child():
+            self._carregar_dados()
+
+    def _pronta(self, img):
+        if img.caminho != self.atual() or self.pilha.get_visible_child_name() == "grade":
+            return
+        if img.erro:
+            self.l_erro_t.set_text(os.path.basename(img.caminho))
+            self.l_erro.set_text(img.erro)
+            self.pilha.set_visible_child_name("erro")
+            self.tela.mostrar(None)
+        else:
+            self.pilha.set_visible_child_name("foto")
+            self.tela.mostrar(img)
+        if self.faixa_rev.get_reveal_child() != self._faixa_devida():
+            self.faixa_rev.set_reveal_child(self._faixa_devida())
+        self._atualizar_titulo()
+
+    def _atualizar_titulo(self):
+        c = self.atual()
+        if not c:
+            self.set_title(NOME)
+            self.barra.set_title(NOME)
+            self.barra.set_subtitle(None)
+            return
+        nome = os.path.basename(c)
+        img = self.carregador.pegar(c)
+        partes = [f"{self.i + 1} DE {len(self.lista)}"]
+        if img and img.largura:
+            partes.append(f"{img.largura} × {img.altura}")
+        self.set_title(f"{nome} — {NOME}")   # antes da barra: o GTK copia o título da janela para ela
+        self.barra.set_title(nome)
+        self.barra.set_subtitle("  ·  ".join(partes))
+        if self.cheia:
+            self.f_titulo.set_text(nome)
+            self.f_sub.set_text("  ·  ".join(partes))
+
+    def _atualizar_botoes(self):
+        tem = self.atual() is not None
+        varias = len(self.lista) > 1
+        for b in (self.b_ant, self.b_seg):
+            b.set_sensitive(varias)
+        grade = self.pilha.get_visible_child_name() == "grade"
+        editando = bool(self.editor and self.editor.ativo)
+        for b in (self.b_girar_d, self.b_girar_e, self.b_zoom, self.b_info):
+            b.set_sensitive(tem and not grade and not editando)
+        self.b_tela_cheia.set_sensitive(tem)
+        self.b_editar.set_sensitive(tem and not grade)
+        self.b_grade.set_sensitive(bool(self.lista) and not editando)
+        for b in (self.b_ant, self.b_seg):
+            b.set_sensitive(varias and not editando)
+        for k in ("com", "pasta", "copiar", "papel", "renomear", "lixeira", "slides", "imprimir", "editar"):
+            self._itens_menu[k].set_sensitive(tem and not editando)
+        self._itens_menu["salvar_giro"].set_sensitive(bool(tem and self.tela.quartos))
+        self._itens_menu["ordem"].set_label("Ordenar por nome" if self.cfg.get("ordem") == "data" else "Ordenar por data")
+        self._itens_menu["faixa"].set_label("Esconder miniaturas   M" if self.faixa_rev.get_reveal_child()
+                                            else "Mostrar miniaturas   M")
+
+    def zoom_mudou(self):
+        if not self.tela.pb:
+            self.b_zoom.set_label("Ajustar")
+            return
+        pct = self.tela.escala_real() * 100
+        self.b_zoom.set_label(("Ajustar " if self.tela.ajustar else "") + (f"{pct:.0f}%" if pct >= 1 else f"{pct:.1f}%"))
+
+    def mostrar_setas(self):
+        if len(self.lista) < 2:
+            return
+        for s in (self.seta_e, self.seta_d):
+            s.set_reveal_child(True)
+        if self._setas_fonte:
+            GLib.source_remove(self._setas_fonte)
+        self._setas_fonte = GLib.timeout_add(1400, self._esconder_setas)
+
+    def _esconder_setas(self):
+        self._setas_fonte = None
+        for s in (self.seta_e, self.seta_d):
+            s.set_reveal_child(False)
+        return False
+
+    def _faixa_devida(self):
+        """A faixa de miniaturas aparece só com fotos na tela (não na grade, no vazio, na edição ou em tela cheia)."""
+        cheia = self.get_window() and self.get_window().get_state() & Gdk.WindowState.FULLSCREEN
+        return bool(self.cfg.get("faixa", True) and self.lista and not cheia and not (self.editor and self.editor.ativo)
+                    and self.pilha.get_visible_child_name() in ("foto", "erro"))
+
+    # ---------------------------------------------------------------- miniaturas
+    def _montar_faixa(self):
+        self.minis_faixa.encher(self.lista)
+        self._marcar_mini()
+
+    def _marcar_mini(self):
+        self.minis_faixa.marcar(self.i)
+
+    def alternar_faixa(self):
+        v = not self.faixa_rev.get_reveal_child()
+        self.faixa_rev.set_reveal_child(v)
+        self.cfg["faixa"] = v
+        gravar_cfg(self.cfg)
+        self._atualizar_botoes()
+
+    # ---------------------------------------------------------------- painel de dados
+    def mostrar_painel(self, sim):
+        self.painel.set_reveal_child(sim)
+        if sim:
+            self._carregar_dados()
+
+    def _carregar_dados(self):
+        c = self.atual()
+        for f in self.caixa_dados.get_children():
+            f.destroy()
+        if not c:
+            return
+        self.caixa_dados.pack_start(rotulo(os.path.basename(c), "titulo", wrap=True, selectable=True,
+                                           wrap_mode=Pango.WrapMode.CHAR), False, False, 0)
+        self.caixa_dados.show_all()
+
+        def tarefa():
+            linhas, gps = N.dados(c)
+            GLib.idle_add(lambda: (self._mostrar_dados(c, linhas, gps), False)[1])
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def _mostrar_dados(self, c, linhas, gps):
+        if c != self.atual():
+            return
+        secao = None
+        for sec, rot, val in linhas:
+            if sec != secao:
+                secao = sec
+                self.caixa_dados.pack_start(rotulo(sec.upper(), "mono", margin_top=14, margin_bottom=2), False, False, 0)
+            self.caixa_dados.pack_start(rotulo(rot, "rot"), False, False, 0)
+            self.caixa_dados.pack_start(rotulo(val, "val", wrap=True, selectable=True, max_width_chars=34,
+                                               wrap_mode=Pango.WrapMode.WORD_CHAR, margin_bottom=4), False, False, 0)
+        if gps:
+            b = Gtk.LinkButton(uri=N.link_mapa(gps), label="Ver no mapa (OpenStreetMap)", halign=Gtk.Align.START)
+            self.caixa_dados.pack_start(b, False, False, 0)
+        self.caixa_dados.show_all()
+
+    # ---------------------------------------------------------------- ações
+    def abrir_dialogo(self):
+        d = Gtk.FileChooserNative.new("Abrir foto", self, Gtk.FileChooserAction.OPEN, "Abrir", "Cancelar")
+        f = Gtk.FileFilter()
+        f.set_name("Imagens")
+        f.add_mime_type("image/*")
+        for e in N.EXTENSOES:
+            f.add_pattern("*" + e)
+        d.add_filter(f)
+        if self.pasta:
+            d.set_current_folder(self.pasta)
+        else:
+            p = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+            if p and os.path.isdir(p):
+                d.set_current_folder(p)
+        if d.run() == Gtk.ResponseType.ACCEPT and d.get_filename():
+            self.abrir(d.get_filename())
+        d.destroy()
+
+    def _soltou(self, _w, _ctx, _x, _y, dados, _info, _t):
+        for uri in dados.get_uris() or []:
+            c = Gio.File.new_for_uri(uri).get_path()
+            if c and os.path.exists(c):
+                self.abrir(c)
+                return
+
+    def abrir_com(self):
+        c = self.atual()
+        if not c:
+            return
+        f = Gio.File.new_for_path(c)
+        d = Gtk.AppChooserDialog.new(self, Gtk.DialogFlags.MODAL, f)
+        if d.run() == Gtk.ResponseType.OK:
+            app = d.get_app_info()
+            if app:
+                app.launch([f], None)
+        d.destroy()
+
+    def mostrar_na_pasta(self):
+        c = self.atual()
+        if not c:
+            return
+        try:   # pede ao gerenciador de arquivos para abrir a pasta com a foto selecionada
+            Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(
+                "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1",
+                "ShowItems", GLib.Variant("(ass)", ([Gio.File.new_for_path(c).get_uri()], "")), None,
+                Gio.DBusCallFlags.NONE, 3000, None)
+        except GLib.Error:
+            Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(os.path.dirname(c)), None)
+
+    def copiar(self):
+        if self.tela.pb:
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_image(self.tela.pb)
+            self.avisar("Imagem copiada.")
+
+    def papel_de_parede(self):
+        c = self.atual()
+        if not c:
+            return
+        try:
+            r = subprocess.run(["plasma-apply-wallpaperimage", c], capture_output=True, text=True, timeout=15)
+            self.avisar("Papel de parede trocado." if r.returncode == 0 else "Não deu para trocar o papel de parede.")
+        except (OSError, subprocess.TimeoutExpired):
+            self.avisar("Não deu para trocar o papel de parede.")
+
+    def girar(self, quartos):
+        if not self.tela.pb or self.tela._anim:
+            return
+        self.tela.girar(quartos)
+        self._atualizar_botoes()
+        if self.tela.quartos:
+            self.avisar("Girada só na tela.", "Salvar", self.salvar_giro, tempo=0)
+        else:
+            self.aviso.set_reveal_child(False)
+
+    def salvar_giro(self):
+        c, q = self.atual(), self.tela.quartos
+        if not c or not q:
+            return True
+        try:
+            msg = N.salvar_giro(c, q)
+        except (OSError, GLib.Error) as e:
+            self.avisar(getattr(e, "strerror", None) or getattr(e, "message", None) or str(e))
+            return False
+        self.carregador.esquecer(c)
+        self.minis_faixa.esquecer(c)
+        self.minis_grade.esquecer(c)
+        self.tela.quartos = 0
+        self.avisar(msg)
+        self.carregador.pedir(c, lambda img: self._pronta(img))
+        GLib.timeout_add(300, lambda: (self._montar_faixa(), False)[1])
+        return True
+
+    def _perguntar_giro(self):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.NONE, text="Salvar o giro desta foto?")
+        d.add_button("Não salvar", Gtk.ResponseType.NO)
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        d.add_button("Salvar", Gtk.ResponseType.YES)
+        d.set_default_response(Gtk.ResponseType.YES)
+        r = d.run()
+        d.destroy()
+        if r == Gtk.ResponseType.YES:
+            return self.salvar_giro()
+        if r == Gtk.ResponseType.NO:
+            self.tela.quartos = 0
+            self.aviso.set_reveal_child(False)
+            return True
+        return False
+
+    def renomear(self):
+        c = self.atual()
+        if not c:
+            return
+        d = Gtk.Dialog(title="Renomear", transient_for=self, modal=True)
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        d.add_button("Renomear", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        e = Gtk.Entry(text=os.path.basename(c), activates_default=True, margin=14, width_chars=40)
+        d.get_content_area().add(e)
+        d.show_all()
+        base, ext = os.path.splitext(os.path.basename(c))
+        e.select_region(0, len(base))
+        r = d.run()
+        novo = e.get_text().strip()
+        d.destroy()
+        if r != Gtk.ResponseType.OK or not novo or novo == os.path.basename(c):
+            return
+        if "/" in novo or novo in (".", ".."):
+            self.avisar("Nome inválido.")
+            return
+        destino = os.path.join(os.path.dirname(c), novo)
+        if os.path.exists(destino):
+            self.avisar("Já existe um arquivo com esse nome.")
+            return
+        try:
+            os.rename(c, destino)
+        except OSError as er:
+            self.avisar(er.strerror or "Não deu para renomear.")
+            return
+        self.carregador.esquecer(c)
+        self.lista = N.listar_pasta(self.pasta, self.cfg.get("ordem", "nome"))
+        self.i = self.lista.index(destino) if destino in self.lista else self.i
+        self._montar_faixa()
+        self._mostrar_atual()
+
+    def lixeira(self):
+        c = self.atual()
+        if not c:
+            return
+        try:
+            N.para_lixeira(c)
+        except GLib.Error as e:
+            self.avisar(f"Não deu para mover para a lixeira: {e.message}")
+            return
+        self._ultima_lixeira = c
+        self.carregador.esquecer(c)
+        self.lista.remove(c)
+        self.i = min(self.i, len(self.lista) - 1)
+        self._montar_faixa()
+        self._mostrar_atual()
+        self.avisar(f"{os.path.basename(c)} foi para a lixeira.", "Desfazer", self._desfazer_lixeira, tempo=6000)
+
+    def _desfazer_lixeira(self):
+        c = getattr(self, "_ultima_lixeira", None)
+        if c and N.desfazer_lixeira(c):
+            self.lista = N.listar_pasta(self.pasta, self.cfg.get("ordem", "nome"))
+            self.i = self.lista.index(c) if c in self.lista else self.i
+            self._montar_faixa()
+            self._mostrar_atual()
+            self.avisar("A foto voltou.")
+        else:
+            self.avisar("Não achei a foto na lixeira.")
+
+    def alternar_ordem(self):
+        self.cfg["ordem"] = "nome" if self.cfg.get("ordem") == "data" else "data"
+        gravar_cfg(self.cfg)
+        if self.pasta:
+            atual = self.atual()
+            self.lista = N.listar_pasta(self.pasta, self.cfg["ordem"])
+            self.i = self.lista.index(atual) if atual in self.lista else 0
+            self._montar_faixa()
+            self._atualizar_titulo()
+        self._atualizar_botoes()
+
+    def alternar_tela_cheia(self):
+        if self.get_window() and self.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
+            self.unfullscreen()
+        else:
+            self.fullscreen()
+
+    def _estado_janela(self, _w, ev):
+        cheia = bool(ev.new_window_state & Gdk.WindowState.FULLSCREEN)
+        if cheia != self.cheia:
+            self.cheia = cheia
+            self.barra.set_visible(not cheia)   # a foto fica com a tela inteira; a barra volta pela borda de cima
+            ctx = self.get_style_context()
+            (ctx.add_class if cheia else ctx.remove_class)("cheia")
+            if cheia:
+                self.b_info.set_active(False)
+            else:
+                self.flutuante.set_reveal_child(False)
+                if self.tela.get_window():
+                    self.tela.get_window().set_cursor(None)
+            self.tela.queue_draw()
+            self.zoom_mudou()
+        self.b_tela_cheia.get_image().set_from_icon_name("view-restore-symbolic" if cheia else "view-fullscreen-symbolic",
+                                                         Gtk.IconSize.BUTTON)
+        if cheia:
+            self.faixa_rev.set_reveal_child(False)
+        else:
+            self.faixa_rev.set_reveal_child(self._faixa_devida())
+            if self.apresentacao:
+                self.alternar_apresentacao()
+        return False
+
+    def alternar_apresentacao(self):
+        if self.apresentacao:
+            GLib.source_remove(self.apresentacao)
+            self.apresentacao = None
+            self.b_slides.get_image().set_from_icon_name("media-playback-start-symbolic", Gtk.IconSize.BUTTON)
+            self.avisar("Apresentação parada.")
+            return
+        if len(self.lista) < 2:
+            return
+        self.fullscreen()
+        self.apresentacao = GLib.timeout_add_seconds(int(self.cfg.get("intervalo", 4)), self._proxima_slide)
+        self.b_slides.get_image().set_from_icon_name("media-playback-pause-symbolic", Gtk.IconSize.BUTTON)
+        self.avisar("Apresentação: Espaço pausa, Esc sai.")
+
+    def _proxima_slide(self):
+        self.andar(1)
+        return True
+
+    def menu_contexto(self, ev):
+        if self.atual():
+            self.menu.popup_at_pointer(ev)
+
+    def sobre_app(self):
+        d = Gtk.AboutDialog(transient_for=self, modal=True, program_name=NOME, version=VERSAO, logo_icon_name="gurim-fotos",
+                            comments="Visualizador de imagens do Gurim OS", website="https://gurimos.cloud",
+                            license_type=Gtk.License.GPL_3_0)
+        d.run()
+        d.destroy()
+
+
+    # ---------------------------------------------------------------- grade da pasta
+    def mostrar_grade(self, sim):
+        if sim:
+            if self.editor and self.editor.ativo and not self.sair_da_edicao():
+                self.b_grade.set_active(False)
+                return
+            if self.tela.quartos and not self._perguntar_giro():
+                self.b_grade.set_active(False)
+                return
+            if self._grade_suja:
+                self._montar_grade()
+            self.pilha.set_visible_child_name("grade")
+            self.faixa_rev.set_reveal_child(False)
+            self.b_info.set_active(False)
+            self._marcar_grade()
+        else:
+            self.faixa_rev.set_reveal_child(self._faixa_devida())
+            self.pilha.set_visible_child_name("foto")
+            self._mostrar_atual()
+        self._atualizar_botoes()
+
+    def _montar_grade(self):
+        self._grade_suja = False
+        self.minis_grade.encher(self.lista)
+
+    def _marcar_grade(self):
+        self.minis_grade.marcar(self.i, centralizar=False, foco=True)
+
+    def _abrir_da_grade(self, k):
+        self.i = k
+        self.b_grade.set_active(False)
+
+    # ---------------------------------------------------------------- recentes
+    def _lembrar(self, caminho):
+        if not caminho:
+            return
+        rec = [c for c in self.cfg.get("recentes", []) if c != caminho]
+        self.cfg["recentes"] = ([caminho] + rec)[:12]
+        gravar_cfg(self.cfg)
+        if os.path.isfile(caminho):
+            Gtk.RecentManager.get_default().add_item(Gio.File.new_for_path(caminho).get_uri())
+
+    def esquecer_recentes(self):
+        self.cfg["recentes"] = []
+        gravar_cfg(self.cfg)
+        self._montar_recentes()
+
+    def _montar_recentes(self):
+        for f in self.recentes.get_children():
+            f.destroy()
+        rec = [c for c in self.cfg.get("recentes", []) if os.path.exists(c)][:6]
+        self.caixa_rec.set_visible(bool(rec))
+        self.caixa_rec.set_no_show_all(not rec)
+        fila = []
+        for c in rec:
+            caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            img = Gtk.Image.new_from_icon_name("folder-pictures-symbolic" if os.path.isdir(c) else
+                                               "image-x-generic-symbolic", Gtk.IconSize.DIALOG)
+            img.set_size_request(RECENTE, RECENTE)
+            caixa.pack_start(img, False, False, 0)
+            caixa.pack_start(Gtk.Label(label=os.path.basename(c.rstrip("/")) or c, ellipsize=Pango.EllipsizeMode.MIDDLE,
+                                       max_width_chars=14, width_chars=14), False, False, 0)
+            ch = Gtk.FlowBoxChild()
+            ch.add(caixa)
+            ch._caminho = c
+            ch.set_tooltip_text(c)
+            self.recentes.add(ch)
+            if os.path.isfile(c):
+                fila.append((c, img))
+        self.recentes.show_all()
+
+        def tarefa():
+            for c, img in fila:
+                pb = N.miniatura(c, RECENTE)
+                if pb:
+                    GLib.idle_add(lambda i=img, p=pb: (i.set_from_pixbuf(p), False)[1])
+        if fila:
+            threading.Thread(target=tarefa, daemon=True).start()
+
+    # ---------------------------------------------------------------- edição
+    def _botao_editar(self, b):
+        if b.get_active():
+            if not (self.editor and self.editor.ativo):
+                self.editar()
+        elif self.editor and self.editor.ativo:
+            if not self.sair_da_edicao():
+                b.set_active(True)
+
+    def editar(self):
+        c = self.atual()
+        img = self.carregador.pegar(c) if c else None
+        if not img or img.erro or not img.pixbuf:
+            self.b_editar.set_active(False)
+            return
+        if img.animacao:
+            self.avisar("Imagem animada não é editada aqui.")
+            self.b_editar.set_active(False)
+            return
+        try:
+            import gurim_fotos_editor as E
+        except ImportError:
+            self.avisar("Falta o pacote python3-pil para editar.")
+            self.b_editar.set_active(False)
+            return
+        if self.tela.quartos and not self._perguntar_giro():
+            self.b_editar.set_active(False)
+            return
+        if not self.editor:
+            self.editor = E.Editor(self)
+            self.meio.pack_end(self.editor, False, False, 0)
+            self.editor.show()
+        self.b_info.set_active(False)
+        self.faixa_rev.set_reveal_child(False)
+        self.tela.editando = True
+        img = self.carregador.pegar(c) or img   # o salvar_giro acima pode ter recarregado
+        self.editor.iniciar(c, img.pixbuf)
+        self.b_editar.set_active(True)
+        self._atualizar_botoes()
+
+    def sair_da_edicao(self, perguntar=True):
+        """Sai do editor (perguntando se há mudança). Devolve False se o usuário quis continuar editando."""
+        if not (self.editor and self.editor.ativo):
+            return True
+        if perguntar and self.editor.mudou():
+            d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                  buttons=Gtk.ButtonsType.NONE, text="Descartar as edições desta foto?")
+            d.add_button("Continuar editando", Gtk.ResponseType.CANCEL)
+            d.add_button("Descartar", Gtk.ResponseType.OK)
+            r = d.run()
+            d.destroy()
+            if r != Gtk.ResponseType.OK:
+                return False
+        self.editor.sair()
+        self.tela.editando = False
+        self.b_editar.set_active(False)
+        self.faixa_rev.set_reveal_child(self._faixa_devida())
+        img = self.carregador.pegar(self.atual()) if self.atual() else None
+        self.tela.mostrar(img)
+        self._atualizar_botoes()
+        return True
+
+    def depois_de_salvar(self, destino, aviso):
+        destino = os.path.abspath(destino)
+        self.sair_da_edicao(perguntar=False)
+        for c in {destino, self.atual()}:
+            self.carregador.esquecer(c)
+        self.minis_faixa.esquecer(destino)
+        self.minis_grade.esquecer(destino)
+        self.lista = N.listar_pasta(self.pasta, self.cfg.get("ordem", "nome"))
+        if destino in self.lista:
+            self.i = self.lista.index(destino)
+        self._grade_suja = True
+        self._montar_faixa()
+        self._mostrar_atual()
+        self.avisar(aviso)
+
+    # ---------------------------------------------------------------- imprimir
+    def imprimir(self, exportar=None):
+        c = self.atual()
+        img = self.carregador.pegar(c) if c else None
+        if not img or not img.pixbuf:
+            return
+        pb = img.pixbuf
+        giro = {1: GdkPixbuf.PixbufRotation.CLOCKWISE, 2: GdkPixbuf.PixbufRotation.UPSIDEDOWN,
+                3: GdkPixbuf.PixbufRotation.COUNTERCLOCKWISE}.get(self.tela.quartos)
+        if giro:
+            pb = pb.rotate_simple(giro)
+        op = Gtk.PrintOperation(n_pages=1, job_name=os.path.basename(c), embed_page_setup=True)
+        ps = Gtk.PageSetup()
+        ps.set_orientation(Gtk.PageOrientation.LANDSCAPE if pb.get_width() > pb.get_height()
+                           else Gtk.PageOrientation.PORTRAIT)
+        op.set_default_page_setup(ps)
+
+        def pagina(_op, ctx, _n):
+            cr = ctx.get_cairo_context()
+            W, H = ctx.get_width(), ctx.get_height()
+            s = min(W / pb.get_width(), H / pb.get_height())
+            cr.translate((W - pb.get_width() * s) / 2, (H - pb.get_height() * s) / 2)
+            cr.scale(s, s)
+            Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+            cr.paint()
+        op.connect("draw-page", pagina)
+        if exportar:   # testes: grava um PDF em vez de abrir o diálogo
+            op.set_export_filename(exportar)
+            return op.run(Gtk.PrintOperationAction.EXPORT, self)
+        try:
+            return op.run(Gtk.PrintOperationAction.PRINT_DIALOG, self)
+        except GLib.Error as e:
+            self.avisar(f"Não deu para imprimir: {e.message}")
+
+    # ---------------------------------------------------------------- abrir pasta e importar
+    def abrir_pasta_dialogo(self):
+        d = Gtk.FileChooserNative.new("Abrir pasta", self, Gtk.FileChooserAction.SELECT_FOLDER, "Abrir", "Cancelar")
+        p = self.pasta or GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+        if p and os.path.isdir(p):
+            d.set_current_folder(p)
+        if d.run() == Gtk.ResponseType.ACCEPT and d.get_filename():
+            self.abrir(d.get_filename())
+        d.destroy()
+
+    def importar(self):
+        import gurim_fotos_importar as I
+        I.JanelaImportar(self.get_application(), CSS, abrir_pasta=lambda c: self.abrir(c)).present()
+
+    # ---------------------------------------------------------------- avisos
+    def avisar(self, texto, botao=None, acao=None, tempo=3000):
+        self.l_aviso.set_text(texto)
+        self._aviso_acao = acao
+        self.b_aviso.set_visible(bool(botao))
+        if botao:
+            self.b_aviso.set_label(botao)
+        self.aviso.set_reveal_child(True)
+        if self._aviso_fonte:
+            GLib.source_remove(self._aviso_fonte)
+            self._aviso_fonte = None
+        if tempo:
+            self._aviso_fonte = GLib.timeout_add(tempo, self._fechar_aviso)
+
+    def _fechar_aviso(self):
+        self._aviso_fonte = None
+        self.aviso.set_reveal_child(False)
+        return False
+
+    def _acao_aviso(self, *_):
+        self.aviso.set_reveal_child(False)
+        if self._aviso_acao:
+            self._aviso_acao()
+
+    # ---------------------------------------------------------------- teclado
+    def _tecla(self, _w, ev):
+        k = ev.keyval
+        ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+        shift = ev.state & Gdk.ModifierType.SHIFT_MASK
+        if self.editor and self.editor.ativo:
+            if ctrl and k in (Gdk.KEY_z, Gdk.KEY_Z):
+                self.editor.desfazer()
+            elif ctrl and k == Gdk.KEY_s:
+                self.editor.salvar()
+            elif k in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and self.editor.b_cortar.get_active():
+                self.editor.aplicar_corte()
+            elif k == Gdk.KEY_Escape:
+                if not self.editor.esc():
+                    self.sair_da_edicao()
+            elif k in (Gdk.KEY_F11,):
+                self.alternar_tela_cheia()
+            else:
+                return False   # digitação nos campos do painel
+            return True
+        if self.pilha.get_visible_child_name() == "grade":
+            if k == Gdk.KEY_Escape or (k in (Gdk.KEY_g, Gdk.KEY_G) and not ctrl):
+                if self.atual():
+                    self.b_grade.set_active(False)
+                return True
+            if k in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Return, Gdk.KEY_KP_Enter,
+                     Gdk.KEY_space, Gdk.KEY_Home, Gdk.KEY_End, Gdk.KEY_Page_Up, Gdk.KEY_Page_Down):
+                return False   # a grade anda sozinha
+        if ctrl:
+            acoes = {Gdk.KEY_o: self.abrir_dialogo, Gdk.KEY_c: self.copiar, Gdk.KEY_s: self.salvar_giro,
+                     Gdk.KEY_0: self.tela.zoom_ajustar, Gdk.KEY_plus: lambda: self.tela.zoom_passo(True),
+                     Gdk.KEY_equal: lambda: self.tela.zoom_passo(True), Gdk.KEY_minus: lambda: self.tela.zoom_passo(False),
+                     Gdk.KEY_q: self.close, Gdk.KEY_w: self.close, Gdk.KEY_p: self.imprimir}
+            if k in acoes:
+                acoes[k]()
+                return True
+            return False
+        if k in (Gdk.KEY_Right, Gdk.KEY_Page_Down, Gdk.KEY_space) and not (k == Gdk.KEY_space and self.apresentacao):
+            self.andar(1)
+        elif k in (Gdk.KEY_Left, Gdk.KEY_Page_Up, Gdk.KEY_BackSpace):
+            self.andar(-1)
+        elif k == Gdk.KEY_space and self.apresentacao:
+            self.alternar_apresentacao()
+        elif k == Gdk.KEY_Home:
+            self.andar(0, absoluto=0) if self.lista else None
+        elif k == Gdk.KEY_End:
+            self.andar(0, absoluto=len(self.lista) - 1) if self.lista else None
+        elif k in (Gdk.KEY_F11, Gdk.KEY_f):
+            self.alternar_tela_cheia()
+        elif k == Gdk.KEY_F5:
+            self.alternar_apresentacao()
+        elif k == Gdk.KEY_Escape:
+            if self.apresentacao:
+                self.alternar_apresentacao()
+            if self.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
+                self.unfullscreen()
+            else:
+                return False
+        elif k in (Gdk.KEY_plus, Gdk.KEY_KP_Add, Gdk.KEY_equal):
+            self.tela.zoom_passo(True)
+        elif k in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+            self.tela.zoom_passo(False)
+        elif k in (Gdk.KEY_1, Gdk.KEY_KP_1):
+            self.tela.zoom_100()
+        elif k in (Gdk.KEY_0, Gdk.KEY_KP_0):
+            self.tela.zoom_ajustar()
+        elif k in (Gdk.KEY_r, Gdk.KEY_R):
+            self.girar(3 if shift else 1)
+        elif k in (Gdk.KEY_i, Gdk.KEY_I):
+            self.b_info.set_active(not self.b_info.get_active())
+        elif k in (Gdk.KEY_m, Gdk.KEY_M):
+            self.alternar_faixa()
+        elif k == Gdk.KEY_Delete:
+            self.lixeira()
+        elif k == Gdk.KEY_F2:
+            self.renomear()
+        elif k in (Gdk.KEY_e, Gdk.KEY_E) and self.atual():
+            self.b_editar.set_active(True)
+        elif k in (Gdk.KEY_g, Gdk.KEY_G) and self.lista:
+            self.b_grade.set_active(True)
+        else:
+            return False
+        return True
+
+    def _fechando(self, *_):
+        if self.editor and self.editor.ativo and not self.sair_da_edicao():
+            return True
+        if self.tela.quartos and not self._perguntar_giro():
+            return True
+        if self.atual():
+            self._lembrar(self.atual())
+        if not (self.get_window() and self.get_window().get_state() &
+                (Gdk.WindowState.FULLSCREEN | Gdk.WindowState.MAXIMIZED)):
+            self.cfg["tamanho"] = list(self.get_size())
+        gravar_cfg(self.cfg)
+        return False
+
+
+class Aplicacao(Gtk.Application):
+    def __init__(self, importar=None):
+        super().__init__(application_id=APP_ID,
+                         flags=Gio.ApplicationFlags.HANDLES_OPEN | Gio.ApplicationFlags.NON_UNIQUE)
+        self.importar = importar   # None: visualizador; "" ou caminho: janela de importação
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        GLib.set_application_name(NOME)
+        Gtk.Window.set_default_icon_name("gurim-fotos")
+
+    def do_activate(self):
+        if self.importar is not None:
+            import gurim_fotos_importar as I
+
+            def abrir(c):
+                j = Janela(self)
+                j.present()
+                j.abrir(c)
+            I.JanelaImportar(self, CSS, self.importar or None, abrir_pasta=abrir).present()
+            return
+        j = Janela(self)
+        j.present()
+        j._montar_recentes()
+
+    def do_open(self, arquivos, _n, _dica):
+        j = Janela(self)
+        j.present()
+        for f in arquivos:
+            if f.get_path():
+                j.abrir(f.get_path())
+                break
+
+
+if __name__ == "__main__":
+    if "--versao" in sys.argv:
+        print(f"{NOME} {VERSAO}")
+        sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == "--importar":   # aviso de câmera/celular/cartão conectado
+        sys.exit(Aplicacao(importar=sys.argv[2] if len(sys.argv) > 2 else "").run(sys.argv[:1]))
+    sys.exit(Aplicacao().run(sys.argv))

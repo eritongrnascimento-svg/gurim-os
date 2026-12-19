@@ -1,0 +1,15 @@
+#!/bin/bash
+# Gurim OS: abre o instalador (Calamares com a identidade do Gurim).
+# Se o Calamares faltar por algum motivo, cai no instalador do Mint (Btrfs pelo hook 32).
+if ! grep -qw 'boot=casper' /proc/cmdline; then
+    kdialog --title "Gurim OS" --msgbox "O Gurim OS já está instalado neste computador." 2>/dev/null
+    exit 0
+fi
+if pgrep -x calamares >/dev/null; then
+    exit 0   # já aberto
+fi
+if command -v calamares >/dev/null && [[ -f /etc/calamares/settings.conf ]]; then
+    # Usuário live tem sudo sem senha; -E mantém Wayland/X e o tema do Plasma.
+    exec sudo -E env QT_QPA_PLATFORMTHEME=kde calamares -D6
+fi
+exec live-installer

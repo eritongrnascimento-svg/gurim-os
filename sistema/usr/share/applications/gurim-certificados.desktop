@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Certificados
+Name[en]=Gurim Certificates
+Comment=Certificado digital A1 e A3 (ICP-Brasil) no Firefox e no Chrome
+Comment[en]=A1 and A3 digital certificates (ICP-Brasil) in Firefox and Chrome
+Exec=gurim-certificados %f
+Icon=gurim-certificados
+Terminal=false
+Categories=Settings;Security;
+MimeType=application/x-pkcs12;
+Keywords=certificado;certificado digital;e-cpf;e-cnpj;a1;a3;token;smartcard;cartão;pfx;p12;icp-brasil;nss;assinatura;
+StartupWMClass=gurim-certificados

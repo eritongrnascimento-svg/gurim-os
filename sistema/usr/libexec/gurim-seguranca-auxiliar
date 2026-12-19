@@ -1,0 +1,287 @@
+#!/usr/bin/python3 -I
+# Gurim Segurança — auxiliar administrativo (via pkexec; polkit: io.github.gurim.seguranca).
+# Só executa comandos fixos, com argumentos validados. Nunca recebe comandos livres.
+# Origem: auxiliar do FlowSetup, adaptado ao Gurim OS (apt/dpkg).
+import json
+import mmap
+import os
+import random
+import re
+import selectors
+import subprocess
+import sys
+import time
+
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "DEBIAN_FRONTEND": "noninteractive"}
+
+
+def rodar(args, timeout=None):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, env=ENV, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        sys.stderr.write("tempo limite excedido\n")
+        return 124
+    except OSError as e:
+        sys.stderr.write(f"{e}\n")
+        return 127
+    sys.stdout.write(r.stdout)
+    sys.stderr.write(r.stderr)
+    return r.returncode
+
+
+def disco(valor):
+    """Só aceita /dev/sdX, /dev/nvmeXnY, /dev/vdX que sejam discos de verdade."""
+    if not re.fullmatch(r"/dev/(sd[a-z]{1,2}|nvme\d+n\d+|vd[a-z]{1,2}|hd[a-z])", valor or ""):
+        raise SystemExit("disco inválido")
+    nome = os.path.basename(valor)
+    if not os.path.exists(f"/sys/block/{nome}"):
+        raise SystemExit("disco não encontrado")
+    return valor
+
+
+def partes_montadas(dev):
+    """Pontos de montagem graváveis das partições do disco: [(ponto, livre em bytes)]."""
+    r = subprocess.run(["lsblk", "--json", "--bytes", "-o", "PATH,MOUNTPOINTS,FSAVAIL,FSTYPE", dev],
+                       capture_output=True, text=True, env=ENV)
+    pontos = []
+
+    def andar(n):
+        for m in n.get("mountpoints") or []:
+            if m and m.startswith("/") and n.get("fsavail") and os.access(m, os.W_OK) \
+                    and not os.statvfs(m).f_flag & os.ST_RDONLY:
+                pontos.append((m, int(n["fsavail"])))
+        for f in n.get("children") or []:
+            andar(f)
+    for n in json.loads(r.stdout or "{}").get("blockdevices", []):
+        andar(n)
+    return pontos
+
+
+def velocidade(dev):
+    """Leitura sequencial e aleatória direto do disco (só leitura) e escrita sequencial num arquivo
+    temporário de 512 MiB numa partição montada dele (apagado no fim)."""
+    res = {}
+    tamanho = int(open(f"/sys/block/{os.path.basename(dev)}/size").read()) * 512
+    total = min(1 << 30, tamanho // 2) // (4 << 20) * (4 << 20)
+    fd = os.open(dev, os.O_RDONLY | os.O_DIRECT)
+    try:
+        buf = mmap.mmap(-1, 4 << 20)
+        t0, lido = time.monotonic(), 0
+        while lido < total:
+            n = os.preadv(fd, [buf], lido)
+            if n <= 0:
+                break
+            lido += n
+        res["leitura_seq"] = round(lido / (time.monotonic() - t0) / 1e6, 1)
+        b4 = mmap.mmap(-1, 4096)
+        blocos = tamanho // 4096
+        t0, n = time.monotonic(), 0
+        while time.monotonic() - t0 < 4:
+            os.preadv(fd, [b4], random.randrange(blocos) * 4096)
+            n += 1
+        dt = time.monotonic() - t0
+        res["leitura_4k_iops"] = round(n / dt)
+        res["leitura_4k"] = round(n * 4096 / dt / 1e6, 1)
+    finally:
+        os.close(fd)
+    pontos = sorted((p for p in partes_montadas(dev) if p[1] > (2 << 30)), key=lambda p: -p[1])
+    if not pontos:
+        res["escrita_motivo"] = "nenhuma partição montada com 2 GB livres neste disco"
+    else:
+        ponto = pontos[0][0]
+        arq = os.path.join(ponto, f".gurim-teste-velocidade-{os.getpid()}")
+        dados = os.urandom(8 << 20)   # aleatório: a compressão do Btrfs não engana o teste
+        try:
+            f = os.open(arq, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                t0 = time.monotonic()
+                for _ in range(64):
+                    os.write(f, dados)
+                os.fsync(f)
+                res["escrita_seq"] = round((64 * len(dados)) / (time.monotonic() - t0) / 1e6, 1)
+                res["escrita_onde"] = ponto
+            finally:
+                os.close(f)
+        finally:
+            try:
+                os.unlink(arq)
+            except OSError:
+                pass
+    print(json.dumps(res))
+    return 0
+
+
+def blocos(dev):
+    """badblocks só leitura (não grava nada). Manda "progresso N" e "ruim N" linha a linha; se a
+    janela fechar ou cancelar (a leitura do outro lado some), o teste para."""
+    p = subprocess.Popen(["badblocks", "-b", "4096", "-c", "256", "-s", "-v", dev],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV)
+    sel = selectors.DefaultSelector()
+    sel.register(p.stdout, selectors.EVENT_READ, "out")
+    sel.register(p.stderr, selectors.EVENT_READ, "err")
+    resto = {"out": b"", "err": b""}
+    ruins = 0
+    ultimo = -1.0
+    try:
+        while sel.get_map():
+            for chave, _ in sel.select():
+                pedaco = os.read(chave.fileobj.fileno(), 4096)
+                if not pedaco:
+                    sel.unregister(chave.fileobj)
+                    continue
+                resto[chave.data] += pedaco
+                partes = re.split(rb"[\r\n\x08]+", resto[chave.data])
+                resto[chave.data] = partes.pop()
+                for linha in partes:
+                    t = linha.decode(errors="replace").strip()
+                    if chave.data == "out" and t.isdigit():
+                        ruins += 1
+                        print(f"ruim {t}", flush=True)
+                    elif chave.data == "err":
+                        m = re.search(r"([\d.]+)% done", t)
+                        if m and float(m.group(1)) - ultimo >= 0.1:
+                            ultimo = float(m.group(1))
+                            print(f"progresso {ultimo}", flush=True)
+        p.wait()
+        print(f"fim {p.returncode} {ruins}", flush=True)
+        return 0 if p.returncode == 0 else p.returncode
+    except BrokenPipeError:
+        p.terminate()
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+        return 130
+
+
+def main(argv):
+    if os.geteuid() != 0:
+        raise SystemExit("precisa ser executado pelo pkexec")
+    if not argv:
+        raise SystemExit("uso: gurim-seguranca-auxiliar <comando>")
+    cmd, args = argv[0], argv[1:]
+
+    if cmd == "integridade":
+        # dpkg --verify compara cada arquivo instalado com o MD5 registrado pelo pacote
+        return rodar(["dpkg", "--verify"], timeout=1800)
+    if cmd == "firewall-status":
+        return rodar(["ufw", "status", "verbose"], timeout=30)
+    if cmd == "firewall-ativar":
+        # Padrão de desktop: bloqueia conexões de entrada, libera as de saída
+        for a in (["ufw", "default", "deny", "incoming"], ["ufw", "default", "allow", "outgoing"],
+                  ["ufw", "--force", "enable"]):
+            c = rodar(a, timeout=60)
+            if c:
+                return c
+        return 0
+    if cmd == "firewall-desativar":
+        return rodar(["ufw", "disable"], timeout=60)
+    if cmd == "firewall-regras":
+        return rodar(["ufw", "status", "numbered"], timeout=30)
+    if cmd == "firewall-liberar":
+        # firewall-liberar PORTA[:PORTA] tcp|udp|ambos
+        if len(args) != 2 or not re.fullmatch(r"\d{1,5}(:\d{1,5})?", args[0]) \
+                or args[1] not in ("tcp", "udp", "ambos"):
+            raise SystemExit("porta ou protocolo inválido")
+        if any(not 1 <= int(x) <= 65535 for x in args[0].split(":")):
+            raise SystemExit("porta fora do intervalo")
+        protos = ["tcp", "udp"] if args[1] == "ambos" else [args[1]]
+        for pr in protos:
+            c = rodar(["ufw", "allow", f"{args[0]}/{pr}", "comment", "Gurim Segurança"], timeout=60)
+            if c:
+                return c
+        return 0
+    if cmd == "firewall-remover":
+        if len(args) != 1 or not re.fullmatch(r"\d{1,4}", args[0]):
+            raise SystemExit("regra inválida")
+        return rodar(["ufw", "--force", "delete", args[0]], timeout=60)
+    if cmd == "digital-login":
+        # login e sudo com a impressão digital (perfil PAM do fprintd)
+        if args[:1] not in (["ligar"], ["desligar"]):
+            raise SystemExit("opção inválida")
+        return rodar(["pam-auth-update", "--enable" if args[0] == "ligar" else "--disable", "fprintd"],
+                     timeout=60)
+    if cmd == "smart":
+        return rodar(["smartctl", "-x", "-j", disco(args[0] if args else "")], timeout=120)
+    if cmd == "smart-teste":
+        tipo = args[1] if len(args) > 1 else ""
+        opcao = {"curto": ["-t", "short"], "longo": ["-t", "long"], "parar": ["-X"]}.get(tipo)
+        if not opcao:
+            raise SystemExit("teste inválido")
+        return rodar(["smartctl", "-j", *opcao, disco(args[0])], timeout=60)
+    if cmd == "smart-todos":
+        # Resumo de todos os discos numa autenticação só
+        saida = {}
+        for nome in sorted(os.listdir("/sys/block")):
+            if re.fullmatch(r"sd[a-z]{1,2}|nvme\d+n\d+|vd[a-z]{1,2}", nome):
+                try:
+                    r = subprocess.run(["smartctl", "-x", "-j", f"/dev/{nome}"], capture_output=True,
+                                       text=True, env=ENV, timeout=120)
+                    saida[f"/dev/{nome}"] = {"codigo": r.returncode, "json": r.stdout}
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    saida[f"/dev/{nome}"] = {"codigo": 127, "json": "", "erro": str(e)}
+        print(json.dumps(saida))
+        return 0
+    if cmd == "velocidade":
+        return velocidade(disco(args[0] if args else ""))
+    if cmd == "blocos":
+        return blocos(disco(args[0] if args else ""))
+    if cmd == "reparar-pacotes":
+        # Termina instalações pela metade e completa dependências. Nunca remove pacote: se o apt
+        # quiser remover algo para consertar, para e mostra o que seria removido.
+        env = {**ENV, "DEBIAN_FRONTEND": "noninteractive"}
+        c = rodar(["dpkg", "--configure", "-a"], timeout=1800)
+        sim = subprocess.run(["apt-get", "-s", "-f", "install"], env=env, capture_output=True, text=True)
+        sairiam = re.findall(r"^Remv (\S+)", sim.stdout, re.M)
+        if sairiam:
+            sys.stderr.write("O conserto exigiria remover: " + ", ".join(sairiam) +
+                             ". Nada foi removido; resolva pelo Gurim Update ou pela loja.\n")
+            return 3
+        r = subprocess.run(["apt-get", "-f", "install", "-y", "-q", "--no-remove",
+                            "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"],
+                           env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        sys.stdout.write(r.stdout[-4000:])
+        sys.stderr.write(r.stderr[-4000:])
+        return r.returncode or c
+    if cmd == "reinstalar":
+        # Reinstala pacotes cujos programas diferem do original (dpkg --verify). Só nomes válidos e instalados.
+        if not args or len(args) > 60:
+            raise SystemExit("lista de pacotes inválida")
+        for p in args:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+(:[a-z0-9]+)?", p):
+                raise SystemExit(f"pacote inválido: {p}")
+            st = subprocess.run(["dpkg-query", "-W", "-f=${Status}", p], capture_output=True, text=True, env=ENV)
+            if "ok installed" not in st.stdout:
+                raise SystemExit(f"pacote não instalado: {p}")
+        env = {**ENV, "DEBIAN_FRONTEND": "noninteractive"}
+        r = subprocess.run(["apt-get", "install", "--reinstall", "-y", "-q", "--no-remove",
+                            "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", *args],
+                           env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        sys.stdout.write(r.stdout[-4000:])
+        sys.stderr.write(r.stderr[-4000:])
+        return r.returncode
+    if cmd == "trim":
+        return rodar(["fstrim", "--all", "--verbose"], timeout=1800)
+    if cmd == "rootkits":
+        return rodar(["rkhunter", "--check", "--skip-keypress", "--report-warnings-only",
+                      "--nocolors"], timeout=1800)
+    if cmd == "clamav-base":
+        return rodar(["freshclam"], timeout=900)
+    if cmd == "instalar-ferramentas":
+        permitidos = {"smartmontools", "nvme-cli", "rkhunter", "clamav", "ufw", "debsums",
+                      # métodos de entrada da página Digitação (gurim_ibus.EXTRAS)
+                      "ibus-mozc", "ibus-libpinyin", "ibus-chewing", "ibus-hangul", "ibus-unikey", "ibus-m17n"}
+        pacotes = [p for p in args if p in permitidos]
+        if not pacotes or len(pacotes) != len(args):
+            raise SystemExit("pacote não permitido")
+        env = {**ENV, "DEBIAN_FRONTEND": "noninteractive"}
+        r = subprocess.run(["apt-get", "install", "-y", "-q", "--no-install-recommends", *pacotes],
+                           env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        sys.stdout.write(r.stdout[-4000:])
+        sys.stderr.write(r.stderr[-4000:])
+        return r.returncode
+    raise SystemExit(f"comando desconhecido: {cmd}")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

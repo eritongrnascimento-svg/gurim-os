@@ -1,0 +1,43 @@
+# Gurim OS — identidade do instalador (Calamares 3.3)
+# As imagens logo.png / icon.png / fundo.png são copiadas no build (hook 33) a partir
+# dos ícones e papéis de parede do sistema, para não duplicar arquivos no projeto.
+---
+componentName: gurim
+welcomeStyleCalamares: false
+welcomeExpandingLogo: true
+windowExpanding: normal
+windowSize: 1060px,680px
+windowPlacement: center
+sidebar: widget
+navigation: widget
+
+strings:
+    productName:         Gurim OS
+    shortProductName:    Gurim
+    version:             "@VERSAO@"
+    shortVersion:        "@VERSAO@"
+    versionedName:       Gurim OS @VERSAO@
+    shortVersionedName:  Gurim @VERSAO@
+    bootloaderEntryName: Gurim OS
+    productUrl:          ""
+    supportUrl:          ""
+    knownIssuesUrl:      ""
+    releaseNotesUrl:     ""
+
+images:
+    productLogo:    "logo.png"
+    productIcon:    "icon.png"
+    productWelcome: "boas-vindas.png"
+
+slideshow:    "show.qml"
+slideshowAPI: 2
+
+# Cores oficiais do Gurim: cobalto (#1F3F8F), noite (#0A1430) e amarelo do gaturamo (#F6B800)
+style:
+    SidebarBackground:        "#0A1430"
+    SidebarText:              "#E8ECF6"
+    SidebarTextCurrent:       "#0C1A42"
+    SidebarBackgroundCurrent: "#F6B800"
+
+uploadServer:
+    type: none

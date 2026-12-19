@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Layout da área de trabalho
+Name[en]=Desktop layout
+Comment=Gurim Mac, Gurim Mac com Plank ou Gurim 11; lado dos botões das janelas
+Exec=gurim-layout
+Icon=gurim-layout
+Terminal=false
+Categories=Settings;DesktopSettings;Qt;KDE;
+Keywords=painel;dock;plank;layout;barra;mac;windows;botões;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ProGamer
+Comment=Controle gráfico do perfil de desempenho para jogos
+Exec=/usr/bin/progamer
+Icon=applications-games
+Terminal=false
+Categories=Game;Settings;

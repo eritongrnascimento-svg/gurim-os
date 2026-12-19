@@ -1,0 +1,8 @@
+# Gurim OS: padrão dos apps GTK sem configuração própria (ex.: abertos como administrador
+# pelo pkexec). Fechar/minimizar/maximizar à esquerda e tema Breeze, como na sessão do usuário.
+[org/gnome/desktop/wm/preferences]
+button-layout='close,minimize,maximize:'
+
+[org/gnome/desktop/interface]
+gtk-theme='Breeze'
+cursor-theme='Gurim'

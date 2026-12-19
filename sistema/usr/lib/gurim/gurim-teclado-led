@@ -1,0 +1,119 @@
+#!/usr/bin/python3 -I
+"""Gurim Teclado — mantém a luz do teclado acesa (substitui o OnLed, sem sudoers).
+
+Muitos teclados gamer ligam a iluminação no LED do Scroll Lock: o Plasma/X apaga a luz
+ao trocar de layout, ao reiniciar a sessão ou ao apertar Scroll Lock. Aqui o LED sai do
+gatilho "kbd-scrolllock" (a tecla deixa de apagar) e é reafirmado a cada 2 s — escrever
+o mesmo valor no sysfs é barato e corrige quando o compositor muda o LED direto no evdev.
+
+Configuração do sistema (gravada pelo /usr/libexec/gurim-teclado-aplicar):
+  /etc/gurim/teclado.json  {"led": "sempre"|"seguir"|"desligado", "notebook": false}
+"""
+import glob
+import json
+import os
+import signal
+import time
+
+CONFIG = "/etc/gurim/teclado.json"
+PADRAO = {"led": "seguir", "notebook": False}
+ESTADO = "/run/gurim-teclado/estado.json"
+
+
+def ler_config():
+    cfg = dict(PADRAO)
+    try:
+        cfg.update(json.load(open(CONFIG, encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
+def leds(notebook):
+    lista = glob.glob("/sys/class/leds/*::scrolllock")
+    if notebook:   # luz de teclado de notebook: só se o usuário pedir
+        lista += glob.glob("/sys/class/leds/*::kbd_backlight")
+    return sorted(set(lista))
+
+
+def escrever(caminho, valor):
+    try:
+        with open(caminho, "w") as f:
+            f.write(valor)
+        return True
+    except OSError:
+        return False
+
+
+def ler(caminho):
+    try:
+        return open(caminho).read().strip()
+    except OSError:
+        return ""
+
+
+def gatilho_atual(led):
+    t = ler(os.path.join(led, "trigger"))
+    for parte in t.split():
+        if parte.startswith("["):
+            return parte.strip("[]")
+    return ""
+
+
+def aplicar(cfg, devolvidos):
+    modo = cfg.get("led", "seguir")
+    ativos = []
+    for led in leds(cfg.get("notebook")):
+        nome = os.path.basename(led)
+        maximo = ler(os.path.join(led, "max_brightness")) or "1"
+        if modo == "seguir":
+            # devolve o comportamento normal uma vez (Scroll Lock volta a acender/apagar)
+            if nome.endswith("::scrolllock") and nome not in devolvidos:
+                escrever(os.path.join(led, "trigger"), "kbd-scrolllock")
+                devolvidos.add(nome)
+            continue
+        devolvidos.discard(nome)
+        if gatilho_atual(led) not in ("none", ""):
+            escrever(os.path.join(led, "trigger"), "none")
+        escrever(os.path.join(led, "brightness"), maximo if modo == "sempre" else "0")
+        ativos.append(nome)
+    return ativos
+
+
+def publicar(cfg, ativos):
+    try:
+        os.makedirs(os.path.dirname(ESTADO), exist_ok=True)
+        tmp = ESTADO + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"modo": cfg.get("led"), "notebook": cfg.get("notebook", False),
+                       "leds": ativos, "todos": [os.path.basename(l) for l in leds(True)],
+                       "quando": time.time()}, f)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, ESTADO)
+    except OSError:
+        pass
+
+
+def main():
+    rodando = [True]
+    recarregar = [True]
+    signal.signal(signal.SIGTERM, lambda *_: rodando.__setitem__(0, False))
+    signal.signal(signal.SIGHUP, lambda *_: recarregar.__setitem__(0, True))
+    cfg, devolvidos, mtime, ultimo_publicado = PADRAO, set(), None, 0
+    while rodando[0]:
+        try:
+            m = os.path.getmtime(CONFIG)
+        except OSError:
+            m = None
+        if recarregar[0] or m != mtime:
+            cfg, mtime, recarregar[0] = ler_config(), m, False
+            devolvidos.clear()
+        ativos = aplicar(cfg, devolvidos)
+        if time.time() - ultimo_publicado > 10:
+            publicar(cfg, ativos)
+            ultimo_publicado = time.time()
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()

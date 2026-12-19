@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim: botões das janelas GTK
+Exec=/usr/lib/gurim/gurim-botoes-gtk
+NoDisplay=true
+X-KDE-autostart-phase=1
+OnlyShowIn=KDE;
