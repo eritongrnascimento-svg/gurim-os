@@ -1,0 +1,495 @@
+#!/usr/bin/python3
+"""Janela GTK do Gurim Gravador."""
+from datetime import datetime
+import os
+from pathlib import Path
+import sys
+import threading
+import subprocess
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gio, GLib, Gtk, Pango
+
+from gurim_gravador_codificadores import CODIFICADORES, Gst, testar_codificador
+from gurim_gravador_portal import Captura
+from gurim_gravador_pipeline import remuxar_mp4
+
+sys.path.insert(0, "/usr/lib/gurim")
+import gurim_aparencia as AP
+import gurim_motor as M
+
+APP_ID = "io.github.gurim.Gravador"
+VERSAO = "0.1.0"
+DEMO = os.environ.get("GURIM_GRAVADOR_DEMO") == "1"
+CSS = """
+.gg { background-image: linear-gradient(155deg, @m_opaco, mix(@m_opaco, #1f3f8f, 0.16)); color: @m_texto; }
+.gg headerbar { background: transparent; box-shadow: none; border: 0; min-height: 42px; }
+.gg .cartao { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; }
+.gg .mono { font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1.6px; color: @m_suave; }
+.gg .titulo { font-family: Inter, sans-serif; font-size: 15pt; font-weight: 700; }
+.gg .visor { background: #0a1021; border: 1px solid @m_linha; border-radius: 4px; }
+.gg .visor label { color: #dde7fb; }
+.gg button, .gg combobox button { border-radius: 4px; }
+.gg button, .gg combobox button { border: 1px solid @m_linha; box-shadow: none; }
+.gg .secundario { color: @m_suave; font-size: 9pt; }
+.gg .arquivo { font-family: "JetBrains Mono", monospace; font-size: 8pt; }
+.gg levelbar trough { background: @m_opaco; border: 0; min-height: 6px; }
+.gg levelbar block.filled { background: @m_destaque; border: 0; }
+.gg levelbar block.empty { background: @m_linha; border: 0; }
+.gg button.principal { color: @m_sobre_destaque; background: @m_destaque; border: 0; font-weight: 700; padding: 8px 24px; }
+.gg button.gravando { background: #b42334; color: white; }
+"""
+
+
+def rotulo(texto, classe=None):
+    item = Gtk.Label(label=texto, xalign=0)
+    if classe:
+        item.get_style_context().add_class(classe)
+    return item
+
+
+def cartao(titulo):
+    caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, border_width=14)
+    caixa.get_style_context().add_class("cartao")
+    caixa.pack_start(rotulo(titulo, "mono"), False, False, 0)
+    return caixa
+
+
+class Gravador(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Gurim Gravador", default_width=1160, default_height=760)
+        self.pipeline = self.bus = self.captura = self.mux = self.saida = None
+        self.inicio = None
+        self.finalizando = False
+        self.relogio = None
+        self.encoders = {}
+        self.fechando = False
+        self.destino = None
+        videos = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS)
+        self.pasta = (Path(videos) if videos else Path.home() / "Vídeos") / "Gravações"
+        self.volume = {}
+        self.medidor = {}
+        self.mudo = {}
+
+        barra = Gtk.HeaderBar(title="Gurim Gravador", show_close_button=True)
+        self.estado = rotulo("EM ESPERA", "mono")
+        barra.pack_end(self.estado)
+        aparencia = Gtk.Button.new_from_icon_name("preferences-desktop-theme-symbolic", Gtk.IconSize.BUTTON)
+        aparencia.set_tooltip_text("Aparência da janela")
+        aparencia.connect("clicked", lambda *_: AP.dialogo(self))
+        barra.pack_end(aparencia)
+        self.get_style_context().add_class("gg")
+        AP.preparar(self, barra, "gg", menus="motor")
+
+        corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
+        principal = Gtk.Box(spacing=14)
+        corpo.pack_start(principal, True, True, 0)
+
+        lateral = cartao("CAPTURA")
+        lateral.set_size_request(216, -1)
+        lateral.pack_start(rotulo("Tela e janela", "titulo"), False, False, 0)
+        self.selecionar = Gtk.Button(label="Selecionar fonte…")
+        self.selecionar.connect("clicked", self.selecionar_fonte)
+        lateral.pack_start(self.selecionar, False, False, 0)
+        self.fonte_status = rotulo("Nenhuma fonte selecionada", "secundario")
+        lateral.pack_start(self.fonte_status, False, False, 0)
+        lateral.pack_start(Gtk.Separator(), False, False, 4)
+        lateral.pack_start(rotulo("CODIFICADOR", "mono"), False, False, 0)
+        self.encoder = Gtk.ComboBoxText()
+        self.encoder.append("auto", "Automático")
+        self.encoder.set_active_id("auto")
+        lateral.pack_start(self.encoder, False, False, 0)
+        lateral.pack_start(Gtk.Separator(), False, False, 4)
+        lateral.pack_start(rotulo("QUALIDADE", "mono"), False, False, 0)
+        self.resolucao = Gtk.ComboBoxText()
+        for valor, label in (("0", "Original"), ("1080", "Até 1080p"), ("720", "Até 720p")):
+            self.resolucao.append(valor, label)
+        self.resolucao.set_active_id("1080")
+        lateral.pack_start(self.resolucao, False, False, 0)
+        self.fps = Gtk.ComboBoxText()
+        for valor in ("30", "60"):
+            self.fps.append(valor, f"{valor} fps")
+        self.fps.set_active_id("30")
+        lateral.pack_start(self.fps, False, False, 0)
+        lateral.pack_start(Gtk.Separator(), False, False, 4)
+        lateral.pack_start(rotulo("ARQUIVOS", "mono"), False, False, 0)
+        self.pasta_botao = Gtk.Button(label="Escolher pasta…")
+        self.pasta_botao.set_tooltip_text(str(self.pasta))
+        self.pasta_botao.connect("clicked", self.escolher_pasta)
+        lateral.pack_start(self.pasta_botao, False, False, 0)
+        self.mp4 = Gtk.CheckButton(label="Criar também um MP4")
+        lateral.pack_start(self.mp4, False, False, 0)
+        principal.pack_start(lateral, False, False, 0)
+
+        previa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        previa.pack_start(rotulo("PRÉVIA", "mono"), False, False, 0)
+        proporcao = Gtk.AspectFrame(xalign=0.5, yalign=0.5, ratio=16 / 9, obey_child=False)
+        proporcao.set_shadow_type(Gtk.ShadowType.NONE)
+        self.visor = Gtk.Box()
+        self.visor.get_style_context().add_class("visor")
+        self.vazio = Gtk.Label(label="Selecione um monitor ou uma janela")
+        self.visor.pack_start(self.vazio, True, True, 0)
+        proporcao.add(self.visor)
+        previa.pack_start(proporcao, True, True, 0)
+        principal.pack_start(previa, True, True, 0)
+
+        base = Gtk.Box(spacing=14)
+        mixer = cartao("MIXER DE ÁUDIO")
+        for chave, nome in (("sistema", "Som do computador"), ("mic", "Microfone")):
+            faixa = Gtk.Box(spacing=12)
+            nome_fonte = rotulo(nome)
+            nome_fonte.set_size_request(142, -1)
+            faixa.pack_start(nome_fonte, False, False, 0)
+            nivel = Gtk.LevelBar.new_for_interval(0, 1)
+            nivel.set_valign(Gtk.Align.CENTER)
+            faixa.pack_start(nivel, True, True, 0)
+            ganho = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.01)
+            ganho.set_size_request(125, -1)
+            ganho.set_draw_value(False)
+            ganho.set_value(0.8)
+            ganho.set_tooltip_text(f"Volume: {nome}")
+            ganho.connect("value-changed", self.ajustar_audio, chave)
+            faixa.pack_start(ganho, False, False, 0)
+            mudo = Gtk.ToggleButton(label="Silenciar")
+            mudo.connect("toggled", self.ajustar_audio, chave)
+            faixa.pack_end(mudo, False, False, 0)
+            self.volume[chave], self.medidor[chave], self.mudo[chave] = ganho, nivel, mudo
+            mixer.pack_start(faixa, False, False, 0)
+        base.pack_start(mixer, True, True, 0)
+
+        rodape = cartao("GRAVAÇÃO LOCAL")
+        rodape.set_size_request(270, -1)
+        linha = Gtk.Box(spacing=12)
+        self.info = rotulo("Selecione uma fonte para começar.", "secundario")
+        self.info.set_ellipsize(Pango.EllipsizeMode.END)
+        self.info.connect("notify::label", lambda item, _prop: item.set_tooltip_text(item.get_text()))
+        rodape.pack_start(self.info, False, False, 0)
+        self.gravar = Gtk.Button(label="Gravar")
+        self.gravar.get_style_context().add_class("principal")
+        self.gravar.set_sensitive(False)
+        self.gravar.connect("clicked", self.alternar_gravacao)
+        linha.pack_end(self.gravar, False, False, 0)
+        rodape.pack_start(linha, False, False, 0)
+        self.abrir_pasta = Gtk.Button(label="Abrir pasta")
+        self.abrir_pasta.connect("clicked", self.mostrar_pasta)
+        linha.pack_start(self.abrir_pasta, True, True, 0)
+        base.pack_end(rodape, False, False, 0)
+        corpo.pack_end(base, False, False, 0)
+        AP.adicionar(self, corpo)
+        M.aplicar(self, CSS)
+        self.connect("delete-event", self.fechar_janela)
+        self.connect("destroy", self.limpar)
+        threading.Thread(target=self.sondar, daemon=True).start()
+        if DEMO:
+            self.selecionar.set_label("Prévia de teste")
+            self.selecionar.set_sensitive(False)
+            GLib.idle_add(self.abrir_video, "videotestsrc is-live=true pattern=ball")
+
+    def escolher_pasta(self, *_args):
+        seletor = Gtk.FileChooserNative.new(
+            "Pasta das gravações", self, Gtk.FileChooserAction.SELECT_FOLDER, "Selecionar", "Cancelar"
+        )
+        seletor.set_current_folder(str(self.pasta if self.pasta.exists() else self.pasta.parent))
+        if seletor.run() == Gtk.ResponseType.ACCEPT:
+            self.pasta = Path(seletor.get_filename())
+            self.pasta_botao.set_tooltip_text(str(self.pasta))
+        seletor.destroy()
+
+    def mostrar_pasta(self, *_args):
+        try:
+            self.pasta.mkdir(parents=True, exist_ok=True)
+            Gio.AppInfo.launch_default_for_uri(self.pasta.as_uri(), None)
+        except (GLib.Error, OSError) as erro:
+            self.info.set_text(str(erro))
+
+    def ajustar_audio(self, _controle, fonte):
+        if self.mux is None:
+            return
+        volume = self.mux.get_by_name("ganho_" + fonte)
+        if volume is not None:
+            volume.set_property("volume", self.volume[fonte].get_value())
+            volume.set_property("mute", self.mudo[fonte].get_active())
+
+    def niveis(self, _bus, mensagem):
+        estrutura = mensagem.get_structure()
+        if estrutura is None or estrutura.get_name() != "level":
+            return
+        fonte = mensagem.src.get_name().removeprefix("nivel_")
+        if fonte in self.medidor:
+            db = max(estrutura.get_value("peak"))
+            self.medidor[fonte].set_value(min(1, max(0, (db + 60) / 60)))
+
+    def audio_gravacao(self):
+        if DEMO:
+            fontes = {
+                "sistema": "audiotestsrc is-live=true volume=0.4 freq=440",
+                "mic": "audiotestsrc is-live=true volume=0.2 freq=650",
+            }
+        else:
+            saida = subprocess.check_output(["pactl", "get-default-sink"], text=True, timeout=2).strip()
+            fontes = {"sistema": "pulsesrc name=som_sistema", "mic": "pulsesrc"}
+        partes = [
+            "audiomixer name=mixer ! audioconvert ! audioresample ! avenc_aac ! aacparse ! queue ! mkv.audio_0"
+        ]
+        for fonte, origem in fontes.items():
+            partes.append(
+                f"{origem} ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! "
+                f"volume name=ganho_{fonte} ! level name=nivel_{fonte} interval=100000000 ! mixer."
+            )
+        return " ".join(partes), None if DEMO else saida + ".monitor"
+
+    def sondar(self):
+        encontrados = {enc.elemento: enc for enc in CODIFICADORES if testar_codificador(enc) is None}
+        GLib.idle_add(self.mostrar_encoders, encontrados)
+
+    def mostrar_encoders(self, encontrados):
+        if self.fechando:
+            return
+        self.encoders = encontrados
+        nomes = {"nvh264enc": "NVIDIA (NVENC)", "vah264enc": "AMD/Intel (VA-API)",
+                 "vaapih264enc": "AMD/Intel (VA-API)", "x264enc": "Processador (x264)"}
+        for elemento in encontrados:
+            self.encoder.append(elemento, nomes[elemento])
+        self.gravar.set_sensitive(bool(encontrados and self.pipeline))
+        if not encontrados:
+            self.info.set_text("Nenhum codificador H.264 disponível.")
+        elif self.pipeline:
+            self.info.set_text("Pronto para gravar em MKV.")
+        return GLib.SOURCE_REMOVE
+
+    def selecionar_fonte(self, *_args):
+        self.limpar_video()
+        self.selecionar.set_sensitive(False)
+        self.estado.set_text("SELECIONANDO")
+        try:
+            self.captura = Captura(self.fonte_pronta, self.falha, self.fonte_encerrada)
+            self.captura.abrir()
+        except GLib.Error as erro:
+            self.falha(erro.message)
+
+    def fonte_pronta(self, fd, node):
+        self.abrir_video("pipewiresrc name=captura do-timestamp=true", fd, node)
+
+    def abrir_video(self, origem, fd=None, node=None):
+        try:
+            self.pipeline = Gst.parse_launch(
+                origem + " ! videoconvert ! tee name=video "
+                "video. ! queue leaky=downstream max-size-buffers=2 ! videoconvert ! gtksink name=visor sync=false"
+            )
+            if fd is not None:
+                fonte = self.pipeline.get_by_name("captura")
+                fonte.set_property("fd", fd)
+                fonte.set_property("path", str(node))
+            widget = self.pipeline.get_by_name("visor").get_property("widget")
+            for filho in self.visor.get_children():
+                self.visor.remove(filho)
+            self.visor.pack_start(widget, True, True, 0)
+            widget.show()
+            self.bus = self.pipeline.get_bus()
+            self.bus.add_signal_watch()
+            self.bus.connect("message::error", self.erro_pipeline)
+            self.bus.connect("message::element", self.niveis)
+            if self.pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+                raise RuntimeError("Falha ao iniciar a prévia.")
+        except (GLib.Error, RuntimeError) as erro:
+            self.falha(str(erro))
+            return GLib.SOURCE_REMOVE
+        self.estado.set_text("PRÉVIA")
+        self.fonte_status.set_text("Fonte de teste" if DEMO else "Compartilhamento ativo")
+        self.info.set_text("Pronto para gravar em MKV.")
+        self.selecionar.set_sensitive(not DEMO)
+        self.gravar.set_sensitive(bool(self.encoders))
+        return GLib.SOURCE_REMOVE
+
+    def alternar_gravacao(self, *_args):
+        if self.mux is not None:
+            self.parar_gravacao()
+            return
+        id_escolhido = self.encoder.get_active_id()
+        codificador = next(iter(self.encoders.values())) if id_escolhido == "auto" else self.encoders[id_escolhido]
+        try:
+            self.iniciar_gravacao(codificador)
+        except (GLib.Error, OSError, RuntimeError, subprocess.SubprocessError) as erro:
+            self.falha(str(erro))
+
+    def iniciar_gravacao(self, codificador):
+        pasta = Path(os.environ["GURIM_GRAVADOR_TESTES"]) if DEMO else self.pasta
+        pasta.mkdir(parents=True, exist_ok=True)
+        destino = pasta / (datetime.now().strftime("Gravação %Y-%m-%d %H-%M-%S-%f") + ".mkv")
+        fps = int(self.fps.get_active_id())
+        altura = int(self.resolucao.get_active_id())
+        limite = (
+            f",width=(int)[2,{altura * 16 // 9}],height=(int)[2,{altura}],pixel-aspect-ratio=1/1"
+            if altura else ""
+        )
+        audio, monitor = self.audio_gravacao()
+        self.mux = Gst.parse_bin_from_description(
+            "matroskamux name=mkv ! filesink name=arquivo sync=false "
+            "queue name=entrada_video ! videorate ! videoscale ! videoconvert ! "
+            f"video/x-raw,format=NV12,framerate={fps}/1{limite} ! "
+            f"{codificador.cadeia(fps)} ! h264parse ! queue ! mkv.video_0 " + audio, False
+        )
+        entrada = Gst.GhostPad.new("sink", self.mux.get_by_name("entrada_video").get_static_pad("sink"))
+        self.mux.add_pad(entrada)
+        if monitor:
+            self.mux.get_by_name("som_sistema").set_property("device", monitor)
+        self.mux.get_by_name("arquivo").set_property("location", str(destino))
+        self.destino = destino
+        for chave in self.volume:
+            self.ajustar_audio(None, chave)
+        self.pipeline.add(self.mux)
+        tee = self.pipeline.get_by_name("video")
+        self.saida = tee.request_pad_simple("src_%u")
+        if self.saida.link(self.mux.get_static_pad("sink")) != Gst.PadLinkReturn.OK:
+            raise RuntimeError("Não foi possível ligar a gravação à fonte.")
+        if not self.mux.sync_state_with_parent():
+            raise RuntimeError("O codificador não iniciou.")
+        self.inicio = GLib.get_monotonic_time()
+        self.relogio = GLib.timeout_add_seconds(1, self.atualizar_tempo)
+        self.atualizar_tempo()
+        self.selecionar.set_sensitive(False)
+        self.encoder.set_sensitive(False)
+        self.gravar.set_label("Parar")
+        self.gravar.get_style_context().add_class("gravando")
+        self.info.set_text(str(destino))
+
+    def atualizar_tempo(self):
+        segundos = (GLib.get_monotonic_time() - self.inicio) // GLib.USEC_PER_SEC
+        self.estado.set_text(f"GRAVANDO  {segundos // 3600:02}:{segundos // 60 % 60:02}:{segundos % 60:02}")
+        return GLib.SOURCE_CONTINUE
+
+    def parar_gravacao(self, fechar=False):
+        if self.finalizando:
+            return
+        self.finalizando = True
+        self.gravar.set_sensitive(False)
+        self.estado.set_text("FINALIZANDO")
+        GLib.source_remove(self.relogio)
+        self.relogio = None
+        sink = self.mux.get_by_name("arquivo").get_static_pad("sink")
+
+        def evento(_pad, info):
+            if info.get_event().type == Gst.EventType.EOS:
+                GLib.idle_add(self.concluir_gravacao, fechar)
+                return Gst.PadProbeReturn.REMOVE
+            return Gst.PadProbeReturn.OK
+
+        sink.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, evento)
+
+        def desligar(pad, _info):
+            entrada = self.mux.get_static_pad("sink")
+            pad.unlink(entrada)
+            def finalizar_arquivo():
+                self.mux.get_by_name("mixer").send_event(Gst.Event.new_eos())
+                entrada.send_event(Gst.Event.new_eos())
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(finalizar_arquivo)
+            return Gst.PadProbeReturn.REMOVE
+
+        self.saida.add_probe(Gst.PadProbeType.IDLE, desligar)
+
+    def concluir_gravacao(self, fechar):
+        if not self.finalizando or self.mux is None:
+            return GLib.SOURCE_REMOVE
+        self.mux.set_state(Gst.State.NULL)
+        self.pipeline.remove(self.mux)
+        self.pipeline.get_by_name("video").release_request_pad(self.saida)
+        self.mux = self.saida = None
+        self.finalizando = False
+        if fechar:
+            self.destroy()
+        else:
+            self.estado.set_text("PRÉVIA")
+            self.gravar.get_style_context().remove_class("gravando")
+            self.gravar.set_label("Gravar")
+            self.gravar.set_sensitive(bool(self.encoders))
+            self.selecionar.set_sensitive(not DEMO)
+            self.encoder.set_sensitive(True)
+            self.info.set_text("Gravação salva. " + self.destino.name)
+            if self.mp4.get_active():
+                threading.Thread(target=self.criar_mp4, args=(self.destino,), daemon=True).start()
+        for medidor in self.medidor.values():
+            medidor.set_value(0)
+        return GLib.SOURCE_REMOVE
+
+    def criar_mp4(self, mkv):
+        mp4 = mkv.with_suffix(".mp4")
+        try:
+            remuxar_mp4(mkv, mp4)
+        except (OSError, GLib.Error, RuntimeError) as erro:
+            mensagem = f"MKV salvo. Falha ao criar MP4: {erro}"
+        else:
+            mensagem = f"MKV e MP4 salvos. {mp4.name}"
+        GLib.idle_add(self.mostrar_resultado_mp4, mkv, mensagem)
+
+    def mostrar_resultado_mp4(self, mkv, mensagem):
+        if not self.fechando and self.destino == mkv and self.mux is None:
+            self.info.set_text(mensagem)
+        return GLib.SOURCE_REMOVE
+
+    def erro_pipeline(self, _bus, mensagem):
+        erro, _detalhe = mensagem.parse_error()
+        self.falha(erro.message)
+
+    def fonte_encerrada(self):
+        if self.mux is not None:
+            self.parar_gravacao()
+        else:
+            self.falha("O compartilhamento da fonte foi encerrado.")
+
+    def falha(self, mensagem):
+        self.limpar_video()
+        self.estado.set_text("EM ESPERA")
+        self.fonte_status.set_text("Nenhuma fonte selecionada")
+        self.info.set_text(mensagem)
+        self.selecionar.set_sensitive(not DEMO)
+        self.gravar.set_sensitive(False)
+        self.gravar.set_label("Gravar")
+        self.gravar.get_style_context().remove_class("gravando")
+        self.encoder.set_sensitive(True)
+
+    def limpar_video(self):
+        if self.relogio is not None:
+            GLib.source_remove(self.relogio)
+            self.relogio = None
+        if self.bus is not None:
+            self.bus.remove_signal_watch()
+        if self.pipeline is not None:
+            self.pipeline.set_state(Gst.State.NULL)
+            for filho in self.visor.get_children():
+                self.visor.remove(filho)
+            self.visor.pack_start(self.vazio, True, True, 0)
+            self.vazio.show()
+        if self.captura is not None:
+            self.captura.fechar()
+        self.pipeline = self.bus = self.captura = self.mux = self.saida = None
+        self.finalizando = False
+
+    def fechar_janela(self, *_args):
+        if self.mux is not None:
+            self.parar_gravacao(fechar=True)
+            return True
+        return False
+
+    def limpar(self, *_args):
+        self.fechando = True
+        self.limpar_video()
+
+
+class Aplicacao(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE if DEMO else Gio.ApplicationFlags.FLAGS_NONE)
+
+    def do_activate(self):
+        janela = self.get_active_window() or Gravador(self)
+        janela.show_all()
+        janela.present()
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("GST_GL_API", "opengl3")
+    Gst.init(None)
+    raise SystemExit(Aplicacao().run(sys.argv))

@@ -1,0 +1,18 @@
+#!/bin/bash
+# Gurim OS — inicia o agente de senha do KDE (polkit) com a folha de estilo do Gurim.
+# Escolhe a variante pelo esquema de cores em uso (claro ou escuro). O Qt lê -stylesheet antes do
+# app; se a folha não existir, o agente abre com o estilo de sempre.
+AGENTE=/usr/lib/x86_64-linux-gnu/libexec/polkit-kde-authentication-agent-1
+QSS=/usr/share/gurim/qss
+esquema=$(kreadconfig6 --file kdeglobals --group General --key ColorScheme 2>/dev/null)
+case $esquema in
+    *Claro*|*Light*|*light*|"") variante=claro ;;
+    *) variante=escuro ;;
+esac
+# O tema automático do Gurim: sem esquema gravado vale o escuro à noite.
+if [[ -z $esquema ]]; then h=$(date +%H); (( 10#$h >= 18 || 10#$h < 6 )) && variante=escuro; fi
+folha=$QSS/polkit-$variante.qss
+if [[ -r $folha ]]; then
+    exec "$AGENTE" -stylesheet "$folha" "$@"
+fi
+exec "$AGENTE" "$@"

@@ -1,0 +1,50 @@
+# Gurim Recovery — script de boot do initrd (boot=gurim-recovery rec=XXXX-XXXX).
+# Acha a partição de recuperação pelo UUID do FAT, monta o recovery.squashfs (na memória, se houver RAM
+# sobrando, para o disco ficar livre para os consertos) com uma camada de escrita em tmpfs, e entrega a
+# raiz montada em ${rootmnt}. A partição nunca é gravada daqui.
+
+rec_uuid() {
+    for x in $(cat /proc/cmdline); do
+        case $x in rec=*) echo "${x#rec=}" ;; esac
+    done
+}
+
+mem_kb() { awk '/^MemTotal:/ {print $2}' /proc/meminfo; }
+
+mountroot() {
+    uuid=$(rec_uuid)
+    [ -n "$uuid" ] || panic "Gurim Recovery: falta rec=UUID na linha do kernel"
+    [ "$quiet" != "y" ] && log_begin_msg "Procurando a partição de recuperação $uuid"
+    run_scripts /scripts/local-top
+    dev=""
+    i=0
+    while [ $i -lt 60 ]; do
+        [ -e "/dev/disk/by-uuid/$uuid" ] && { dev=$(readlink -f "/dev/disk/by-uuid/$uuid"); break; }
+        dev=$(blkid -U "$uuid" 2>/dev/null) && [ -n "$dev" ] && break
+        dev=""
+        sleep 0.5
+        i=$((i + 1))
+    done
+    [ -n "$dev" ] || panic "Gurim Recovery: partição $uuid não encontrada"
+    mkdir -p /gurim/part /gurim/ro /gurim/rw
+    mount -t vfat -o ro,shortname=mixed "$dev" /gurim/part || panic "Gurim Recovery: não deu para ler $dev"
+    sq=/gurim/part/gurim/recovery.squashfs
+    [ -f "$sq" ] || panic "Gurim Recovery: falta gurim/recovery.squashfs na partição"
+    mount -t tmpfs -o mode=0755,size=70% tmpfs /gurim/rw
+    tam=$(du -k "$sq" | cut -f1)
+    if [ $(( $(mem_kb) - tam )) -gt 2000000 ] && ! grep -q "gurim.nomemoria" /proc/cmdline; then
+        [ "$quiet" != "y" ] && log_begin_msg "Copiando o ambiente para a memória"
+        mkdir -p /gurim/rw/img
+        cp "$sq" /gurim/rw/img/recovery.squashfs && sq=/gurim/rw/img/recovery.squashfs
+        naram=1
+    fi
+    mount -t squashfs -o loop,ro "$sq" /gurim/ro || panic "Gurim Recovery: ambiente danificado (squashfs)"
+    [ -n "${naram:-}" ] && umount /gurim/part
+    mkdir -p /gurim/rw/upper /gurim/rw/work
+    mount -t overlay -o lowerdir=/gurim/ro,upperdir=/gurim/rw/upper,workdir=/gurim/rw/work overlay "${rootmnt}" \
+        || panic "Gurim Recovery: overlay falhou"
+    mkdir -p "${rootmnt}/run/gurim-recovery"
+    echo "$dev" > "${rootmnt}/etc/gurim-recovery-particao"
+    echo "$uuid" > "${rootmnt}/etc/gurim-recovery-uuid"
+    run_scripts /scripts/local-bottom
+}

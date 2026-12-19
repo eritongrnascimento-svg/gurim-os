@@ -1,0 +1,105 @@
+#!/bin/bash
+# Gurim OS: mantém tudo junto quando o tema ou os botões são trocados FORA do Gurim
+# (Configurações do sistema, troca automática dia/noite do Plasma).
+#  - tema global de layout (org.gurim.layout-*) escolhido no Plasma: termina o layout e devolve a
+#    aparência do Gurim;
+#  - tema global trocado: acerta o acabamento e o Kvantum (gurim-tema --sincronizar) e avisa os
+#    apps Qt já abertos para recarregar estilo e cores (o Dolphin às vezes ficava no tema antigo);
+#  - botões da janela trocados no KWin: leva o mesmo lado para GTK, Chrome e Firefox;
+#  - cor de destaque trocada: as pastas do tema de ícones acompanham (gurim-icones-destaque);
+#  - com o tema "Gurim Ícones": quando o esquema muda de claro para escuro (ou o contrário) durante a
+#    sessão, os ícones acompanham (icones_gurim). No login nunca troca: a escolha do usuário fica;
+#  - tema de ícones trocado (por qualquer caminho): vale na hora, sem sair da sessão. A Ilha guarda as
+#    imagens dos ícones dos apps (Dock, grade, bandeja): ela reinicia, e as pastas pegam o destaque.
+# Roda na sessão (autostart). Escuta os avisos de configuração do KDE no D-Bus; não faz polling.
+command -v dbus-monitor >/dev/null || exit 0
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/gurim-tema-vigia.lock"
+flock -n 9 || exit 0
+
+le() { kreadconfig6 --file "$1" --group "$2" --key "$3" 2>/dev/null; }
+estado_tema() { echo "$(le kdeglobals KDE LookAndFeelPackage)|$(le kdeglobals KDE widgetStyle)|$(le kdeglobals General ColorScheme)"; }
+estado_destaque() { le kdeglobals Colors:Selection BackgroundNormal; }
+estado_icones() { le kdeglobals Icons Theme; }
+estado_botoes() { echo "$(le kwinrc org.kde.kdecoration2 ButtonsOnLeft)|$(le kwinrc org.kde.kdecoration2 ButtonsOnRight)"; }
+
+botoes_gtk() {
+    python3 -c 'import sys; sys.path.insert(0, "/usr/lib/gurim"); import gurim_layout as gl; gl.botoes_gtk(gl.lado_botoes())' \
+        2>/dev/null
+}
+
+# claro ou escuro, pelo fundo das janelas do esquema de cores
+claridade() {
+    local fundo r g b
+    fundo=$(le kdeglobals Colors:Window BackgroundNormal)
+    IFS=, read -r r g b <<<"$fundo"
+    [[ $r =~ ^[0-9]+$ && $g =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] || return 0
+    if (( (299 * r + 587 * g + 114 * b) / 1000 > 128 )); then echo claro; else echo escuro; fi
+}
+
+# Gurim Ícones acompanha a TROCA de claro/escuro (só se o usuário usa um dos dois: nunca troca outro
+# tema). Só é chamado quando a claridade muda na sessão: o tema de ícones escolhido sobrevive ao reboot.
+icones_gurim() {
+    local atual alvo
+    atual=$(le kdeglobals Icons Theme)
+    [[ $atual == Gurim-Icones || $atual == Gurim-Icones-Claro ]] || return 0
+    case $1 in
+        claro) alvo=Gurim-Icones-Claro ;;
+        escuro) alvo=Gurim-Icones ;;
+        *) return 0 ;;
+    esac
+    [[ $alvo == "$atual" ]] && return 0
+    local trocar=${GURIM_CHANGEICONS:-/usr/lib/x86_64-linux-gnu/libexec/plasma-changeicons}
+    if [[ -x $trocar ]]; then "$trocar" "$alvo" >/dev/null 2>&1
+    else kwriteconfig6 --file kdeglobals --group Icons --key Theme "$alvo"; fi
+}
+
+ultimo_tema=$(estado_tema)
+ultimo_botoes=$(estado_botoes)
+ultimo_destaque=$(estado_destaque)
+ultima_claridade=$(claridade)
+ultimo_icones=$(estado_icones)
+botoes_gtk   # no login: GTK sempre igual ao KWin (os ícones não: ficam como o usuário deixou)
+/usr/lib/gurim/gurim-icones-destaque 2>/dev/null &   # pastas na cor de destaque
+
+dbus-monitor --session "type='signal',interface='org.kde.kconfig.notify',member='ConfigChanged'" 2>/dev/null |
+while read -r linha; do
+    [[ $linha == *member=ConfigChanged* ]] || continue
+    # Uma troca de tema gera vários avisos seguidos: espera assentar
+    while read -r -t 1.5 _; do :; done
+    t=$(estado_tema)
+    if [[ $t != "$ultimo_tema" ]]; then
+        lnf=${t%%|*}
+        case $lnf in
+            org.gurim.layout-*)
+                # tema global de layout (Configurações do Plasma): termina o layout e devolve a
+                # aparência do Gurim que o usuário usa (o pacote de layout não tem cores)
+                gurim-layout --depois-do-plasma "${lnf#org.gurim.layout-}" >/dev/null 2>&1
+                gurim-tema restaurar >/dev/null 2>&1
+                t=$(estado_tema) ;;
+        esac
+        ultimo_tema=$t
+        gurim-tema --sincronizar >/dev/null 2>&1
+        gurim-tema --avisar-apps >/dev/null 2>&1
+    fi
+    c=$(claridade)
+    if [[ -n $c && $c != "$ultima_claridade" ]]; then
+        ultima_claridade=$c
+        icones_gurim "$c"
+    fi
+    i=$(estado_icones)
+    if [[ $i != "$ultimo_icones" ]]; then
+        ultimo_icones=$i
+        /usr/lib/gurim/gurim-icones-destaque 2>/dev/null
+        systemctl --user try-restart ilha.service >/dev/null 2>&1
+    fi
+    d=$(estado_destaque)
+    if [[ $d != "$ultimo_destaque" ]]; then
+        ultimo_destaque=$d
+        /usr/lib/gurim/gurim-icones-destaque 2>/dev/null
+    fi
+    b=$(estado_botoes)
+    if [[ $b != "$ultimo_botoes" ]]; then
+        ultimo_botoes=$b
+        botoes_gtk
+    fi
+done

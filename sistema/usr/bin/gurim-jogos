@@ -1,0 +1,656 @@
+#!/usr/bin/python3
+"""Gurim Jogos — modo jogo, núcleos da CPU, jogos em NTFS (Proton) e placa de vídeo.
+
+O trabalho pesado é do serviço gurim-nucleos (root), que lê as preferências daqui
+(~/.config/gurim/jogos.json) e publica o estado em /run/gurim-nucleos/estado.json.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+VERSAO = "1.2.0"
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/gurim")
+import gurim_proton_ntfs as pn  # noqa: E402
+import gurim_aparencia as AP  # noqa: E402
+
+CFG = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "gurim")
+PREF = os.path.join(CFG, "jogos.json")
+ENV_MANGO = os.path.expanduser("~/.config/environment.d/60-gurim-mangohud.conf")
+ESTADO = "/run/gurim-nucleos/estado.json"
+AMARELO, COBALTO = "#F6B800", "#1F3F8F"
+
+PADRAO = {"ativo": True, "modo_jogo_auto": True, "gpu_maximo_jogo": True, "isolar_fundo": True, "prioridade_obs": True,
+          "perfil_gaming": False, "gaming_automatico": False, "gaming_energia": True, "gaming_preparar": 0, "gaming_limitar_fundo": True,
+          "gaming_unidades_fundo": [], "gaming_excecoes": [],
+          "nice_jogo": -6, "nice_obs": -5, "nice_fundo": 8, "jogos_extras": [], "fundo_extras": []}
+
+CSS = f"""
+.gj {{ background-color: alpha(#0a1430, 0.88); color: #e8ecf6; }}
+.gj.opaco {{ background-color: #0a1430; }}
+.gj headerbar {{ background: transparent; border: none; box-shadow: none; min-height: 40px; }}
+.gj.opaco headerbar {{ background-color: #0a1430; background-image: none; }}
+.gj-titulo {{ font-size: 22pt; font-weight: 800; color: white; }}
+.gj-sub {{ color: alpha(#e8ecf6, 0.70); }}
+.gj-rotulo {{ font-family: "JetBrains Mono", monospace; font-size: 8.5pt; letter-spacing: 2px;
+              color: alpha(#e8ecf6, 0.55); }}
+.gj-card {{ background-color: alpha(white, 0.045); border: 1px solid alpha(white, 0.09);
+            border-radius: 14px; padding: 16px 18px; }}
+.gj-card.alerta {{ border-color: alpha(#ff8a80, 0.55); }}
+.gj-card.bom {{ border-color: alpha(#6fdc8c, 0.45); }}
+.gj stackswitcher button {{ background: none; border: none; box-shadow: none; color: alpha(white, 0.65);
+                            border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 12px; }}
+.gj stackswitcher button:checked {{ color: white; border-bottom-color: {AMARELO}; }}
+.gj button.gj-primario {{ background-image: none; background-color: {AMARELO}; color: #0c1a42;
+                          font-weight: 800; border: none; border-radius: 10px; padding: 8px 20px; }}
+.gj button.gj-secundario {{ background-image: none; background-color: alpha(white, 0.08); color: white;
+                            border: 1px solid alpha(white, 0.12); border-radius: 10px; padding: 8px 16px; }}
+.gj switch {{ background-image: none; background-color: alpha(white, 0.15); border: none; }}
+.gj switch:checked {{ background-color: {COBALTO}; }}
+.gj switch slider {{ background-image: none; background-color: white; border: none; }}
+.gj radiobutton {{ color: white; font-weight: 700; margin-top: 6px; }}
+.gj radiobutton radio {{ background-image: none; background-color: alpha(white, 0.12); border: 1px solid alpha(white, 0.25); }}
+.gj radiobutton radio:checked {{ background-color: {AMARELO}; border-color: {AMARELO}; color: #0c1a42; }}
+.gj-ok {{ color: #6fdc8c; font-weight: 700; }}
+.gj-erro {{ color: #ff8a80; font-weight: 700; }}
+.gj-info {{ color: {AMARELO}; font-weight: 700; }}
+.gj list, .gj list row {{ background-color: transparent; }}
+.gj list {{ border: 1px solid alpha(white, 0.08); border-radius: 10px; padding: 4px; }}
+.gj list row:hover {{ background-color: alpha(white, 0.05); }}
+.gj list row:selected {{ background-color: alpha(#4f7bd9, 0.35); }}
+.gj-mono {{ font-family: "JetBrains Mono", monospace; font-size: 9.5pt; }}
+.gj textview, .gj textview text {{ background-color: alpha(black, 0.25); color: #e8ecf6; }}
+"""
+
+
+def rotulo(texto, classe="", xalign=0.0, wrap=True, markup=False):
+    l = Gtk.Label(xalign=xalign)
+    (l.set_markup if markup else l.set_text)(texto)
+    l.set_line_wrap(wrap)
+    for c in classe.split():
+        l.get_style_context().add_class(c)
+    return l
+
+
+def card(*filhos, classe=""):
+    c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    for k in ("gj-card " + classe).split():
+        c.get_style_context().add_class(k)
+    for f in filhos:
+        c.pack_start(f, False, False, 0)
+    return c
+
+
+def botao(texto, classe, acao):
+    b = Gtk.Button(label=texto)
+    b.get_style_context().add_class(classe)
+    b.connect("clicked", lambda *_: acao())
+    return b
+
+
+def ler_pref():
+    pref = dict(PADRAO)
+    try:
+        pref.update(json.load(open(PREF, encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    return pref
+
+
+def gravar_pref(pref):
+    os.makedirs(CFG, exist_ok=True)
+    tmp = PREF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(pref, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, PREF)
+
+
+class Nucleos(Gtk.DrawingArea):
+    """Barras de uso por núcleo; o núcleo reservado ao fundo aparece em cobalto."""
+
+    def __init__(self):
+        super().__init__()
+        self.set_size_request(-1, 130)
+        self.uso, self.fundo = [], None
+        self.connect("draw", self.desenhar)
+
+    def definir(self, uso, fundo):
+        self.uso, self.fundo = uso or [], fundo
+        self.queue_draw()
+
+    def desenhar(self, _w, cr):
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        n = max(len(self.uso), 1)
+        larg = min(90, (w - 12 * (n - 1)) / n)
+        for i, u in enumerate(self.uso or [0]):
+            x = i * (larg + 12)
+            cr.set_source_rgba(1, 1, 1, 0.06)
+            cr.rectangle(x, 0, larg, h - 22)
+            cr.fill()
+            alt = (h - 22) * min(u, 100) / 100
+            if i == self.fundo:
+                cr.set_source_rgba(0x4f / 255, 0x7b / 255, 0xd9 / 255, 0.9)
+            else:
+                cr.set_source_rgba(0xF6 / 255, 0xB8 / 255, 0, 0.35 + 0.6 * min(u, 100) / 100)
+            cr.rectangle(x, h - 22 - alt, larg, alt)
+            cr.fill()
+            cr.set_source_rgba(1, 1, 1, 0.7)
+            cr.set_font_size(11)
+            cr.move_to(x + 4, h - 6)
+            cr.show_text(f"CPU{i} {u:.0f}%" + (" · fundo" if i == self.fundo else ""))
+        return False
+
+
+class Janela(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Gurim Jogos")
+        self.set_default_size(980, 700)
+        self.set_icon_name("gurim-jogos")
+        self.get_style_context().add_class("gj")
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS.encode())
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        tela = self.get_screen()
+        # Gurim: apps nossos ficam opacos em azul-marinho (sem compositor por trás: nada de janela
+        # nítida atrás, faixa branca na barra ou rastro). GURIM_APPS_TRANSLUCIDOS=1 volta o vidro.
+        if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and tela.get_rgba_visual() is not None and tela.is_composited():
+            self.set_visual(tela.get_rgba_visual())
+            self.set_app_paintable(True)
+        else:
+            self.get_style_context().add_class("opaco")
+
+        self.pref = ler_pref()
+        self.connect("delete-event", self.fechar_gaming)
+        barra = Gtk.HeaderBar(show_close_button=True)
+        AP.botao(barra, self)
+        AP.preparar(self, barra, "gj")
+        self.paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        sw = Gtk.StackSwitcher(stack=self.paginas)
+        barra.set_custom_title(sw)
+
+        self.paginas.add_titled(self.rolavel(self.pagina_gaming()), "modo", "Modo jogo")
+        self.paginas.add_titled(self.rolavel(self.pagina_discos()), "discos", "Discos e Proton")
+        self.paginas.add_titled(self.rolavel(self.pagina_gpu()), "gpu", "Placa de vídeo")
+        sobre = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=24,
+                        valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        icone = Gtk.Image.new_from_icon_name("gurim-jogos", Gtk.IconSize.DIALOG)
+        icone.set_pixel_size(82)
+        sobre.add(icone)
+        sobre.add(rotulo("Gurim Jogos", "gj-titulo", xalign=0.5))
+        sobre.add(rotulo(f"Versão {VERSAO}", "gj-sub", xalign=0.5))
+        resumo = rotulo("Configure o modo jogo, os discos para o Proton e a placa de vídeo.", xalign=0.5)
+        resumo.set_justify(Gtk.Justification.CENTER)
+        resumo.set_max_width_chars(44)
+        sobre.add(resumo)
+        sobre.add(rotulo("Gurim OS  ·  GNU GPL v3", "gj-sub", xalign=0.5))
+        self.paginas.add_titled(sobre, "sobre", "Sobre")
+        AP.adicionar(self, self.paginas)
+        self.show_all()
+        if self.pref.get("perfil_gaming"):
+            self.paginas.set_visible_child_name("modo")
+        GLib.timeout_add_seconds(2, self.atualizar_estado)
+        self.atualizar_estado()
+
+    @staticmethod
+    def rolavel(filho):
+        s = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=28)
+        caixa.pack_start(filho, False, False, 0)
+        s.add(caixa)
+        return s
+
+    # ------------------------------------------------------------------ modo jogo
+    def opcao(self, chave, titulo, desc):
+        linha = Gtk.Box(spacing=14)
+        textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        textos.pack_start(rotulo(titulo, wrap=False), False, False, 0)
+        textos.pack_start(rotulo(desc, "gj-sub"), False, False, 0)
+        linha.pack_start(textos, True, True, 0)
+        sw = Gtk.Switch(active=bool(self.pref.get(chave)), valign=Gtk.Align.CENTER)
+
+        def mudou(s, _p):
+            self.pref[chave] = s.get_active()
+            gravar_pref(self.pref)
+        sw.connect("notify::active", mudou)
+        if not hasattr(self, "controles"):
+            self.controles = {}
+        self.controles[chave] = sw
+        linha.pack_end(sw, False, False, 0)
+        return linha
+
+    def fechar_gaming(self, *_):
+        try:
+            os.unlink(f"/run/user/{os.getuid()}/gurim-gaming-lease.json")
+        except OSError:
+            pass
+        return False
+
+    def pagina_gaming(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        caixa.pack_start(rotulo("MODO JOGO · PERFIL GAMING EXPERIMENTAL", "gj-rotulo"), False, False, 0)
+        caixa.pack_start(rotulo("Pronto para jogar", "gj-titulo"), False, False, 0)
+        caixa.pack_start(rotulo("Com o automático ligado, os ajustes entram assim que um jogo é identificado. "
+                                "Use Aplicar agora para solicitar Desempenho antes de abrir o jogo. "
+                                "Os ajustes temporários são restaurados ao terminar a partida.", "gj-sub"), False, False, 0)
+        caixa.pack_start(card(self.opcao("gaming_automatico", "Aplicar ajustes automaticamente ao abrir um jogo",
+                             "Prioriza o grupo do jogo e solicita Desempenho. Não exige cadastrar serviços para isso."),
+                             self.opcao("gaming_energia", "Solicitar perfil Desempenho",
+                             "Usa o serviço de energia quando disponível; libera a solicitação ao encerrar."),
+                             self.opcao("gaming_limitar_fundo", "Limitar serviços dispensáveis a 1% da CPU total",
+                             "Só indexadores e serviços de fundo verificados. Não limita jogo, OBS, áudio ou processos desconhecidos."),
+                             self.opcao("prioridade_obs", "Prioridade para o OBS durante o jogo",
+                             "Prioriza o grupo do OBS quando identificado, preservando o áudio e os demais aplicativos.")), False, False, 0)
+        acoes = Gtk.Box(spacing=12)
+        acoes.pack_start(botao("Aplicar agora", "gj-primario", self.aplicar_gaming), True, True, 0)
+        acoes.pack_start(botao("Restaurar ajustes / observar", "gj-secundario", self.restaurar_gaming), True, True, 0)
+        caixa.pack_start(acoes, False, False, 0)
+        caixa.pack_start(rotulo("Aplicar agora prepara o perfil por até 5 minutos enquanto você abre o jogo. "
+                                "Ao detectar o jogo, mantém os ajustes até ele fechar. O automático funciona mesmo com esta janela fechada.", "gj-sub"), False, False, 0)
+        self.gaming_estado = rotulo("Aguardando observação do serviço…", "gj-info")
+        self.gaming_monitor = rotulo("CPU e GPU: aguardando amostra", "gj-sub")
+        self.estado_txt = self.gaming_estado
+        self.grafico = Nucleos()
+        caixa.pack_start(card(self.gaming_estado, self.gaming_monitor, self.grafico), False, False, 0)
+        self.gaming_unidades = Gtk.Entry()
+        self.gaming_unidades.set_placeholder_text("ex.: meu-indexador.service")
+        self.gaming_unidades.set_text(", ".join(self.pref.get("gaming_unidades_fundo", [])))
+        self.gaming_excecoes = Gtk.Entry()
+        self.gaming_excecoes.set_placeholder_text("unidade.service, /caminho/absoluto/do/executável")
+        self.gaming_excecoes.set_text(", ".join(self.pref.get("gaming_excecoes", [])))
+        self.gaming_config = rotulo("Proteções de sistema, comunicação, captura e Gurim prevalecem sobre autorizações.", "gj-sub")
+        caixa.pack_start(card(rotulo("OPCIONAL · TAREFAS DE FUNDO E EXCEÇÕES", "gj-rotulo"),
+            rotulo("O jogo já recebe prioridade automaticamente. Esta lista opcional permite reduzir tarefas de fundo "
+                   "verificadas quando houver concorrência por CPU ou disco. Proteções de sistema continuam obrigatórias.", "gj-sub"),
+            rotulo("Unidades de fundo autorizadas (separadas por vírgula)"), self.gaming_unidades,
+            rotulo("Sempre manter (unidades ou caminhos de executáveis)"), self.gaming_excecoes,
+            botao("Salvar listas", "gj-secundario", self.salvar_gaming), self.gaming_config), False, False, 0)
+        self.gaming_relatorio = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
+                                            wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_min_content_height(320)
+        scroll.add(self.gaming_relatorio)
+        caixa.pack_start(card(rotulo("PROCESSOS, THREADS E JUSTIFICATIVAS", "gj-rotulo"), scroll), False, False, 0)
+        caixa.pack_start(rotulo("Nesta etapa: sem suspensão, encerramento, adiamento, ajuste de threads, "
+                                "afinidade ou integração adicional com GameMode. A utilização de threads "
+                                "não permite inferir sua função. Não há promessa de aumento de FPS.", "gj-sub"), False, False, 0)
+        caixa.pack_start(self.pagina_ferramentas_jogo(), False, False, 0)
+        return caixa
+
+    def configurar_gaming(self, aplicar):
+        self.pref.update(perfil_gaming=True, gaming_automatico=aplicar,
+                         gaming_preparar=time.time() if aplicar else 0)
+        for chave in ("perfil_gaming", "gaming_automatico"):
+            if chave in self.controles:
+                self.controles[chave].set_active(bool(self.pref[chave]))
+        gravar_pref(self.pref)
+        self.gaming_estado.set_text("Aplicação solicitada; aguardando confirmação do serviço…" if aplicar else
+                                   "Restauração solicitada; aguardando confirmação do serviço…")
+
+    def aplicar_gaming(self):
+        self.configurar_gaming(True)
+
+    def restaurar_gaming(self):
+        self.configurar_gaming(False)
+
+    def salvar_gaming(self):
+        import re
+        unidades = [x.strip() for x in self.gaming_unidades.get_text().split(",") if x.strip()]
+        excecoes = [x.strip() for x in self.gaming_excecoes.get_text().split(",") if x.strip()]
+        if (len(unidades) > 128 or len(excecoes) > 128 or
+                any(not re.fullmatch(r"[A-Za-z0-9_.:@\\-]+\.service", x) for x in unidades) or
+                any(not (x.startswith("/") or re.fullmatch(r"[A-Za-z0-9_.:@\\-]+\.(service|scope)", x)) for x in excecoes)):
+            self.gaming_config.set_text("Use nomes completos de unidades .service e caminhos absolutos nas exceções.")
+            return
+        self.pref.update(gaming_unidades_fundo=unidades, gaming_excecoes=excecoes)
+        gravar_pref(self.pref)
+        self.gaming_config.set_text("Listas salvas. A classificação e as proteções continuam obrigatórias.")
+
+    def atualizar_gaming(self, e):
+        if not e.get("gaming"):
+            self.gaming_estado.set_text("Perfil Gaming desativado · funcionamento anterior em uso")
+            return
+        pendentes = e.get("pendentes_restauracao", 0)
+        energia = e.get("energia", {})
+        ativos = e.get("ajustes_ativos", [])
+        txt = f"{e.get('perfil')} · {e.get('modo')} · " + (", ".join(e.get("jogos", [])) or "nenhum jogo identificado")
+        if pendentes:
+            txt += f" · {pendentes} unidade(s) com ajuste registrado"
+        falhas = [v for v in e.get("eventos", []) if v.get("acao") == "falha na restauração"]
+        if falhas:
+            txt += " · ATENÇÃO: falha de restauração registrada; veja o relatório"
+        if energia.get("ativo"):
+            txt += " · Desempenho ativo"
+        if not energia.get("ativo") and not ativos and e.get("automatico_habilitado"):
+            txt += " · " + ("aguardando jogo" if not e.get("jogando") and not e.get("preparando") else "nenhum ajuste confirmado — veja o motivo abaixo")
+        self.gaming_estado.set_text(txt)
+        gpu = "; ".join(f"{g.get('nome')}: " + (f"{g['uso']:.0f}%" if g.get("uso") is not None else "uso indisponível")
+                        for g in e.get("gpu", [])) or "indisponível neste hardware/driver"
+        self.gaming_monitor.set_text(f"CPU total: {e.get('uso_cpu', 0):.1f}% · GPU: {gpu}")
+        linhas = ["AJUSTES CONFIRMADOS PELO SERVIÇO", energia.get("motivo", "Energia: aguardando estado.")]
+        for ajuste in ativos:
+            linhas.append(ajuste.get("papel", "Jogo" if ajuste.get("jogo") else "Fundo") + " · " + ajuste["cgroup"])
+            for recurso, valores in ajuste["recursos"].items():
+                linhas.append(f"  {recurso}: {valores['antes']} → {valores['aplicado']}")
+        if not ativos:
+            linhas.append("Nenhum peso de processo alterado neste momento.")
+        linhas.append("\nPROCESSOS E JUSTIFICATIVAS")
+        for r in sorted(e.get("processos", []), key=lambda r: (not r.get("jogo"), -(r.get("cpu") or 0), r["pid"])):
+            cpu = f"{r['cpu']:.1f}%" if r.get("cpu") is not None else "aguardando amostra"
+            linhas.append(f"PID {r['pid']} · UID {r.get('uid')} · {r['nome']} · categoria {r['categoria']} · CPU {cpu} · threads {r.get('threads')}\n"
+                          f"{r['acao']} · sugestão: {r['sugerida']}\n{r['motivo']}\nUnidade: {r.get('unidade') or 'não identificada'}\n")
+        linhas.append("THREADS (amostra limitada, CPU em % de um núcleo; sem inferir função)")
+        for t in sorted(e.get("threads", []), key=lambda t: -(t.get("cpu") or 0))[:32]:
+            cpu = f"{t['cpu']:.1f}%" if t.get("cpu") is not None else "aguardando"
+            linhas.append(f"PID {t['pid']} · TID {t['tid']} · {t['nome']} · {cpu}")
+        linhas.append("\nREGISTRO RECENTE (histórico completo: journalctl -u gurim-nucleos)")
+        for v in e.get("eventos", [])[-40:]:
+            linhas.append(f"{v.get('acao')} · {v.get('cgroup', v.get('pid', ''))}: {v.get('motivo')}")
+        self.gaming_relatorio.get_buffer().set_text("\n".join(linhas))
+
+    def pagina_ferramentas_jogo(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        caixa.pack_start(self.card_meus_jogos(), False, False, 0)
+
+        mango =Gtk.Switch(active=os.path.exists(ENV_MANGO), valign=Gtk.Align.CENTER)
+        mango.connect("notify::active", self.alternar_mangohud)
+        linha = Gtk.Box(spacing=14)
+        tx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        tx.pack_start(rotulo("Mostrar FPS em todos os jogos (MangoHud)", wrap=False), False, False, 0)
+        tx.pack_start(rotulo("Vale para jogos abertos depois da próxima entrada na sessão. "
+                             "Atalho no jogo: Shift Direito + F12.", "gj-sub"), False, False, 0)
+        linha.pack_start(tx, True, True, 0)
+        linha.pack_end(mango, False, False, 0)
+        caixa.pack_start(card(rotulo("SOBREPOSIÇÃO", "gj-rotulo"), linha), False, False, 0)
+
+        dica = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR, monospace=True)
+        dica.get_buffer().set_text(
+            "Opções de inicialização na Steam (Propriedades > Geral):\n"
+            "  Qualquer jogo:   gamemoderun %command%\n"
+            "  Ver FPS:         mangohud gamemoderun %command%\n"
+            "  Jogo não reconhecido como jogo:   GURIM_JOGO=1 %command%")
+        caixa.pack_start(card(rotulo("DICA", "gj-rotulo"), dica), False, False, 0)
+        return caixa
+
+    # Jogos fora da Steam/Lutris/Heroic (o que o ProGamer fazia): cadastrar o executável real e
+    # abrir o jogo já marcado com GURIM_JOGO=1. O serviço reconhece o caminho mesmo aberto por fora.
+    def card_meus_jogos(self):
+        self.lista_jogos = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.lista_jogos.get_style_context().add_class("gj-mono")
+        vazio = rotulo("Nenhum jogo cadastrado.", "gj-sub")
+        vazio.show()
+        self.lista_jogos.set_placeholder(vazio)
+        self.preencher_jogos()
+        acoes = Gtk.Box(spacing=10)
+        acoes.pack_start(botao("Cadastrar jogo…", "gj-secundario", self.cadastrar_jogo), False, False, 0)
+        acoes.pack_start(botao("Remover", "gj-secundario", self.remover_jogo), False, False, 0)
+        acoes.pack_end(botao("Abrir jogo", "gj-primario", self.abrir_jogo), False, False, 0)
+        return card(rotulo("MEUS JOGOS", "gj-rotulo"),
+                    rotulo("Jogo que o Gurim não reconheceu sozinho? Cadastre o executável: ele passa a "
+                           "contar como jogo sempre que abrir, por aqui ou por fora.", "gj-sub"),
+                    self.lista_jogos, acoes)
+
+    def jogos_cadastrados(self):
+        return [j for j in self.pref.get("jogos_extras", []) if "/" in j]
+
+    def preencher_jogos(self):
+        for f in self.lista_jogos.get_children():
+            self.lista_jogos.remove(f)
+        for caminho in self.jogos_cadastrados():
+            linha = Gtk.ListBoxRow()
+            linha.caminho = caminho
+            linha.add(rotulo(caminho, wrap=False))
+            self.lista_jogos.add(linha)
+        self.lista_jogos.show_all()
+
+    def cadastrar_jogo(self):
+        dlg = Gtk.FileChooserNative(title="Executável do jogo", transient_for=self,
+                                    action=Gtk.FileChooserAction.OPEN, accept_label="Cadastrar")
+        if dlg.run() == Gtk.ResponseType.ACCEPT:
+            caminho = os.path.realpath(dlg.get_filename())
+            extras = self.pref.setdefault("jogos_extras", [])
+            if caminho not in extras:
+                extras.append(caminho)
+                gravar_pref(self.pref)
+            self.preencher_jogos()
+        dlg.destroy()
+
+    def remover_jogo(self):
+        linha = self.lista_jogos.get_selected_row()
+        if linha:
+            self.pref["jogos_extras"] = [j for j in self.pref.get("jogos_extras", []) if j != linha.caminho]
+            gravar_pref(self.pref)
+            self.preencher_jogos()
+
+    def abrir_jogo(self):
+        linha = self.lista_jogos.get_selected_row()
+        if not linha:
+            return
+        amb = dict(os.environ, GURIM_JOGO="1")
+        try:
+            subprocess.Popen([linha.caminho], cwd=os.path.dirname(linha.caminho), env=amb, start_new_session=True)
+        except OSError as e:
+            aviso = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
+                                      buttons=Gtk.ButtonsType.OK, text="Não deu para abrir o jogo")
+            aviso.format_secondary_text(str(e))
+            aviso.run()
+            aviso.destroy()
+
+    def alternar_mangohud(self, sw, _p):
+        if sw.get_active():
+            os.makedirs(os.path.dirname(ENV_MANGO), exist_ok=True)
+            with open(ENV_MANGO, "w") as f:
+                f.write("# Gurim Jogos: MangoHud em todos os jogos Vulkan/OpenGL\nMANGOHUD=1\n")
+        elif os.path.exists(ENV_MANGO):
+            os.remove(ENV_MANGO)
+
+    def atualizar_estado(self):
+        # Lease curta: fechar ou travar a interface retira a autorização em até 8 s + ciclo.
+        try:
+            caminho = f"/run/user/{os.getuid()}/gurim-gaming-lease.json"
+            tmp = caminho + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"atualizado": time.time()}, f)
+            os.replace(tmp, caminho)
+        except OSError:
+            pass
+        try:
+            e = json.load(open(ESTADO))
+        except (OSError, ValueError):
+            self.estado_txt.set_text("Serviço gurim-nucleos parado. Ative com: sudo systemctl enable --now gurim-nucleos")
+            return True
+        if time.time() - e.get("atualizado", 0) > 12:
+            self.gaming_estado.set_text("Telemetria desatualizada. Verifique o serviço e os registros de restauração.")
+            self.estado_txt.set_text("Estado do serviço desatualizado")
+            return True
+        self.atualizar_gaming(e)
+        if e.get("gaming"):
+            self.grafico.definir(e.get("uso_nucleos"), None)
+            return True
+        if e.get("jogando"):
+            txt = f"Jogo em andamento: {', '.join(sorted(set(e.get('jogos', []))))} · perfil {e.get('perfil', '?')}"
+            if e.get("obs"):
+                txt += " · OBS priorizado"
+        else:
+            txt = f"Nenhum jogo aberto · perfil {e.get('perfil', '?')}"
+        self.estado_txt.set_text(txt)
+        self.grafico.definir(e.get("uso_nucleos"), e.get("nucleo_fundo"))
+        return True
+
+    # ------------------------------------------------------------------ discos e proton
+    def pagina_discos(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        caixa.pack_start(rotulo("JOGOS EM NTFS", "gj-rotulo"), False, False, 0)
+        caixa.pack_start(rotulo("Bibliotecas da Steam e prefixos do Proton", "gj-titulo"), False, False, 0)
+        caixa.pack_start(rotulo("Testa de verdade cada partição. Link simbólico só quando a partição "
+                                "não aguenta o prefixo do Proton; no Gurim (ntfs3) normalmente não precisa.",
+                                "gj-sub"), False, False, 0)
+        acoes = Gtk.Box(spacing=10)
+        acoes.pack_start(botao("Verificar de novo", "gj-secundario", self.carregar_discos), False, False, 0)
+        self.corrigir_btn = botao("Corrigir tudo", "gj-primario", self.corrigir_discos)
+        acoes.pack_end(self.corrigir_btn, False, False, 0)
+        caixa.pack_start(acoes, False, False, 0)
+        self.discos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        caixa.pack_start(self.discos, False, False, 0)
+        GLib.idle_add(self.carregar_discos)
+        return caixa
+
+    def carregar_discos(self):
+        for f in self.discos.get_children():
+            self.discos.remove(f)
+        self.discos.pack_start(rotulo("Verificando…", "gj-sub"), False, False, 0)
+        self.discos.show_all()
+
+        def tarefa():
+            rel = pn.diagnosticar()
+            GLib.idle_add(self.mostrar_discos, rel)
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def mostrar_discos(self, rel):
+        for f in self.discos.get_children():
+            self.discos.remove(f)
+        for b in rel["bibliotecas"]:
+            ruim = b["avisos"] or any(j["estado"] == "erro" for j in b["jogos"])
+            itens = [rotulo(f"{b['caminho']}", wrap=False),
+                     rotulo(f"{b['fs'] or '?'} · {b['dispositivo']}", "gj-mono gj-sub", wrap=False)]
+            if pn.eh_ntfs(b["fs"]):
+                if b.get("aguenta_prefixo"):
+                    itens.append(rotulo("✓ Prefixo do Proton funciona nesta partição (sem link).", "gj-ok"))
+                else:
+                    itens.append(rotulo(f"✗ Prefixo do Proton não funciona aqui: {b.get('motivo_prefixo')}.", "gj-erro"))
+            for a in b["avisos"]:
+                itens.append(rotulo("! " + a["texto"], "gj-info"))
+            for j in b["jogos"]:
+                cls = {"ok": "gj-ok", "info": "gj-info", "erro": "gj-erro"}[j["estado"]]
+                marca = {"ok": "✓", "info": "↺", "erro": "✗"}[j["estado"]]
+                itens.append(rotulo(f"{marca} {j['nome']}" + (f" — {j['texto']}" if j["texto"] else ""), cls))
+            self.discos.pack_start(card(*itens, classe="alerta" if ruim else "bom"), False, False, 0)
+        if not rel["bibliotecas"]:
+            self.discos.pack_start(rotulo("Nenhuma biblioteca da Steam encontrada.", "gj-sub"), False, False, 0)
+        self.corrigir_btn.set_sensitive(rel["problemas"] > 0 or any(
+            j["acao"] for b in rel["bibliotecas"] for j in b["jogos"]))
+        self.discos.show_all()
+        return False
+
+    def corrigir_discos(self):
+        self.corrigir_btn.set_sensitive(False)
+
+        def tarefa():
+            feitos = pn.corrigir()
+            GLib.idle_add(self.fim_correcao, feitos)
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def fim_correcao(self, feitos):
+        texto = "\n".join(f"{'✓' if ok else '✗'} {acao}: {alvo} — {msg}" for acao, alvo, ok, msg in feitos) \
+            or "Nada a corrigir."
+        d = Gtk.MessageDialog(transient_for=self, message_type=Gtk.MessageType.INFO,
+                              buttons=Gtk.ButtonsType.OK, text="Correção concluída")
+        d.format_secondary_text(texto)
+        d.run()
+        d.destroy()
+        self.carregar_discos()
+
+    # ------------------------------------------------------------------ gpu
+    def pagina_gpu(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        caixa.pack_start(rotulo("PLACA DE VÍDEO", "gj-rotulo"), False, False, 0)
+        caixa.pack_start(rotulo("Driver e ajustes", "gj-titulo"), False, False, 0)
+        try:
+            info = json.loads(subprocess.run(["gurim-gpu", "--json"], capture_output=True, text=True,
+                                             timeout=20).stdout or "{}")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            info = {}
+        for p in info.get("placas", []):
+            itens = [rotulo(p["nome"], wrap=True),
+                     rotulo(f"Driver recomendado: {p.get('plano') or '—'}", "gj-sub")]
+            if p["fabricante"] == "nvidia" and info.get("nvidia_carregado"):
+                itens.append(rotulo(f"✓ Driver NVIDIA {info['nvidia_carregado']} carregado", "gj-ok"))
+            caixa.pack_start(card(*itens), False, False, 0)
+        caixa.pack_start(rotulo(f"Secure Boot: {info.get('secure_boot', '?')}", "gj-sub"), False, False, 0)
+        acoes = Gtk.Box(spacing=10)
+        acoes.pack_start(botao("Instalar/atualizar driver e ajustes", "gj-primario",
+                               lambda: self.rodar(["pkexec", "gurim-gpu", "aplicar"])), False, False, 0)
+        acoes.pack_start(botao("Só os ajustes", "gj-secundario",
+                               lambda: self.rodar(["pkexec", "gurim-gpu", "ajustes"])), False, False, 0)
+        if shutil.which("nvidia-settings"):
+            acoes.pack_end(botao("Painel NVIDIA", "gj-secundario",
+                                 lambda: subprocess.Popen(["nvidia-settings"])), False, False, 0)
+        if shutil.which("gpu-pro"):
+            acoes.pack_end(botao("Gurim-GPU", "gj-secundario", lambda: subprocess.Popen(["gpu-pro"])), False, False, 0)
+        caixa.pack_start(acoes, False, False, 0)
+        if shutil.which("nvidia-smi"):
+            caixa.pack_start(self.card_energia(), False, False, 0)
+        self.saida_gpu = rotulo("", "gj-mono gj-sub")
+        caixa.pack_start(self.saida_gpu, False, False, 0)
+        return caixa
+
+    def card_energia(self):
+        """Modo de energia da NVIDIA pelo NVML (funciona no Wayland, onde o PowerMizer não muda)."""
+        try:
+            salvo = open("/etc/gurim/gpu-energia", encoding="utf-8").read().strip()
+        except OSError:
+            salvo = "equilibrado"
+        # Sem "desempenho" fixo: forçar a placa o tempo todo só gasta energia e esquenta.
+        # O desempenho máximo entra sozinho com jogo aberto (aba Modo jogo).
+        if salvo not in ("equilibrado", "economia"):
+            salvo = "equilibrado"
+        modos = [("equilibrado", "Equilibrado (recomendado)",
+                  "Economiza parada e acelera quando o jogo exige; com jogo aberto, o limite de energia vai ao máximo."),
+                 ("economia", "Economia", "Limite de energia em 75%: menos calor e barulho, um pouco menos de FPS.")]
+        itens = [rotulo("ENERGIA DA PLACA (NVIDIA)", "gj-rotulo")]
+        grupo = None
+        for chave, titulo, desc in modos:
+            r = Gtk.RadioButton.new_with_label_from_widget(grupo, titulo)
+            grupo = grupo or r
+            r.set_active(chave == salvo)
+            r.connect("toggled", lambda w, c=chave: w.get_active() and
+                      self.rodar(["pkexec", "gurim-gpu", "energia", c], depois=self.atualizar_energia))
+            itens += [r, rotulo(desc, "gj-sub")]
+        self.energia_txt = rotulo("", "gj-mono gj-sub", wrap=False)
+        itens.append(self.energia_txt)
+        self.atualizar_energia()
+        return card(*itens)
+
+    def atualizar_energia(self):
+        def tarefa():
+            try:
+                r = subprocess.run(["nvidia-smi", "--query-gpu=pstate,power.draw,power.limit,clocks.gr,temperature.gpu",
+                                    "--format=csv,noheader"], capture_output=True, text=True, timeout=10)
+                p = [x.strip() for x in r.stdout.splitlines()[0].split(",")]
+                txt = f"Agora: {p[0]} · {p[1]} de {p[2]} · {p[3]} · {p[4]} °C"
+            except (OSError, IndexError, subprocess.SubprocessError):
+                txt = ""
+            GLib.idle_add(self.energia_txt.set_text, txt)
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def rodar(self, cmd, depois=None):
+        self.saida_gpu.set_text("Trabalhando… (pode levar alguns minutos)")
+
+        def tarefa():
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            GLib.idle_add(self.saida_gpu.set_text, (r.stdout + r.stderr).strip()[-1500:] or "Concluído.")
+            if depois:
+                GLib.idle_add(depois)
+        threading.Thread(target=tarefa, daemon=True).start()
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="io.github.gurim.Jogos")
+
+    def do_activate(self):
+        (self.get_active_window() or Janela(self)).present()
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))

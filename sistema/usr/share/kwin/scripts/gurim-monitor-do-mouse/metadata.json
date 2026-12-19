@@ -1,0 +1,12 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Id": "gurim-monitor-do-mouse",
+        "Name": "Janelas no monitor do mouse",
+        "Description": "Gurim OS: janelas novas abrem no monitor em que está o mouse",
+        "EnabledByDefault": true,
+        "License": "GPL-3.0-only",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "javascript"
+}

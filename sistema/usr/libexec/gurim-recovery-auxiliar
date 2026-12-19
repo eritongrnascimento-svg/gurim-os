@@ -1,0 +1,363 @@
+#!/usr/bin/python3 -I
+"""Gurim Recovery — parte que roda como root (pkexec), no sistema instalado.
+
+  gurim-recovery-auxiliar estado                     (sem root) JSON com discos, partição e cópia
+  gurim-recovery-auxiliar plano [tamanho_MiB]        (sem root) onde a partição iria e o que muda
+  gurim-recovery-auxiliar criar [tamanho_MiB]        cria a partição de recuperação (com o plano refeito aqui)
+  gurim-recovery-auxiliar atualizar [--se-mudou]     cópia do boot + arranque + ambiente (gatilho do APT usa
+                                                     --se-mudou: só grava se kernel, GRUB, shim ou EFI mudaram)
+  gurim-recovery-auxiliar entradas                   "Gurim Recovery" na placa-mãe (no fim da ordem) e no GRUB
+  gurim-recovery-auxiliar testar                     próximo boot (só uma vez) pela partição de recuperação
+  gurim-recovery-auxiliar remover                    apaga a partição, a entrada da placa e a do GRUB
+
+Linhas "gurim-recovery: texto" contam o andamento ao app. Nada de partição é feito sem o plano refeito aqui
+dentro (o app não manda setores nem caminhos de disco).
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, "/usr/lib/gurim")
+PROJETO = os.environ.get("GURIM_RECOVERY_LIB")          # testes: libs do projeto
+if PROJETO and os.geteuid() != 0:
+    sys.path.insert(0, PROJETO)
+import gurim_recovery_boot as B      # noqa: E402
+import gurim_recovery_disco as D     # noqa: E402
+import gurim_recovery_fat as F       # noqa: E402
+
+AMBIENTE = "/usr/lib/gurim/recovery"           # recovery.squashfs, initrd.img, vmlinuz (gerados no build)
+ESTADO = "/var/lib/gurim/recovery-estado.json"
+GRUB_D = "/etc/grub.d/42_gurim-recovery"
+
+
+def avisar(texto):
+    print("gurim-recovery: " + texto, flush=True)
+
+
+def falhar(texto, codigo=1):
+    print("erro: " + texto, file=sys.stderr, flush=True)
+    sys.exit(codigo)
+
+
+def rodar(args, timeout=600, cwd=None):
+    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                       env={**os.environ, "LC_ALL": "C", "MTOOLS_SKIP_CHECK": "1"})
+    if r.returncode:
+        falhar(f"{args[0]}: {(r.stderr or r.stdout).strip()[-400:]}")
+    return r.stdout
+
+
+def precisa_root():
+    if os.geteuid() != 0:
+        falhar("precisa rodar como root (pkexec)", 2)
+
+
+def volume(p):
+    return F.Volume(p["path"])
+
+
+# ------------------------------------------------------------------ estado e plano (sem root)
+def estado_json():
+    e = D.estado()
+    rec = e["recovery"]
+    r = {"uefi": e["uefi"], "secure_boot": D.secure_boot(),
+         "disco": _resumo(e["disco"]), "raiz": _resumo(e["raiz"]), "esp": _resumo(e["esp"]),
+         "recovery": _resumo(rec), "entrada_uefi": e["entrada_uefi"], "grub": os.path.exists(GRUB_D),
+         "ambiente": {n: os.path.getsize(os.path.join(AMBIENTE, n)) for n in ("recovery.squashfs", "initrd.img", "vmlinuz")
+                      if os.path.isfile(os.path.join(AMBIENTE, n))},
+         "boot_ordem": e["boot"]["ordem"], "manifesto": None, "ambiente_gravado": None, "livre_rec": None}
+    if rec and os.access(rec["path"], os.R_OK):
+        v = volume(rec)
+        r["manifesto"] = B.ler_manifesto(v)
+        r["ambiente_gravado"] = B._ler_json(v, "gurim/ambiente.json")
+        try:
+            r["livre_rec"] = v.espaco_livre()
+        except F.ErroFat:
+            pass
+    try:
+        with open(ESTADO) as f:
+            r["ultimo"] = json.load(f)
+    except (OSError, ValueError):
+        r["ultimo"] = None
+    return r
+
+
+def _resumo(p):
+    if not p:
+        return None
+    return {k: p.get(k) for k in ("path", "size", "fstype", "label", "uuid", "partuuid", "partlabel", "partn",
+                                  "start", "model", "pttype", "ptuuid", "tran")}
+
+
+def plano(tamanho=D.TAMANHO_PADRAO):
+    e = D.estado()
+    if not e["uefi"]:
+        return {"modo": "impossivel", "motivo": "Este computador inicia em modo BIOS antigo (sem UEFI)."}
+    if e["recovery"]:
+        return {"modo": "existe", "motivo": f"A partição de recuperação já existe ({e['recovery']['path']})."}
+    if not e["disco"]:
+        return {"modo": "impossivel", "motivo": "Não achei o disco do sistema."}
+    livre = D.btrfs_livre("/") if (e["raiz"] or {}).get("fstype") == "btrfs" else None
+    p = D.plano_particao(e["disco"], e["raiz"], tamanho, livre)
+    p["disco"] = e["disco"]["path"]
+    p["raiz"] = (e["raiz"] or {}).get("path")
+    return p
+
+
+# ------------------------------------------------------------------ criar
+def conferir_fontes():
+    for nome in ("vmlinuz", "initrd.img", "recovery.squashfs"):
+        caminho = os.path.join(AMBIENTE, nome)
+        if not os.path.isfile(caminho) or not os.path.getsize(caminho):
+            falhar(f"Falta {nome}. Instale o pacote completo do Gurim Recovery.")
+    manifesto = os.path.join(AMBIENTE, "SHA256SUMS")
+    if not os.path.isfile(manifesto):
+        falhar("Sem SHA256SUMS. Reinstale o pacote completo do Gurim Recovery.")
+    with open(manifesto, encoding="ascii") as f:
+        itens = [linha[66:].strip() for linha in f]
+    if sorted(itens) != ["initrd.img", "recovery.squashfs", "vmlinuz"]:
+        falhar("Lista de integridade do Gurim Recovery incompleta.")
+    rodar(["sha256sum", "--check", "--strict", manifesto], cwd=AMBIENTE)
+
+
+def criar(tamanho):
+    precisa_root()
+    conferir_fontes()
+    p = plano(tamanho)
+    if p["modo"] not in ("livre", "encolher"):
+        falhar(p["motivo"])
+    e = D.estado()
+    disco, raiz = e["disco"], e["raiz"]
+    dev = disco["path"]
+    rodar(["sgdisk", "--backup=/var/lib/gurim/gpt-antes-da-recuperacao.bin", dev])
+    if p["modo"] == "encolher":
+        novo_fs = p["novo_tamanho_raiz"] - 64 * 1024 ** 2        # o Btrfs fica 64 MiB menor que a partição
+        avisar(f"encolhendo o sistema (Btrfs) para {novo_fs // 1024 ** 2} MiB, com ele ligado")
+        rodar(["btrfs", "filesystem", "resize", str(novo_fs), "/"], timeout=7200)
+        m = __import__("re").search(r"devid\s+\d+\s+size\s+(\d+)", rodar(["btrfs", "filesystem", "show", "--raw", "/"]))
+        if not m or int(m.group(1)) > p["novo_tamanho_raiz"]:
+            falhar("o Btrfs não encolheu o suficiente; nada foi mudado na tabela de partições")
+        n = int(raiz["partn"])
+        ini = int(raiz["start"])
+        fim = ini + p["novo_tamanho_raiz"] // D.SETOR - 1
+        avisar("diminuindo a partição do sistema na tabela")
+        info = rodar(["sgdisk", "-i", str(n), dev])
+        tipo = info.split("Partition GUID code: ")[1].split()[0]
+        nome = info.split("Partition name: '")[1].split("'")[0] if "Partition name: '" in info else ""
+        rodar(["sgdisk", f"-d{n}", f"-n{n}:{ini}:{fim}", f"-t{n}:{tipo}", f"-u{n}:{raiz['partuuid']}",
+               *([f"-c{n}:{nome}"] if nome else []), dev])
+        rodar(["partx", "-u", "--nr", str(n), dev])
+    avisar("criando a partição de recuperação")
+    livres = [i for i in range(1, 129) if all(int(q.get("partn") or 0) != i for q in disco["particoes"])]
+    n = livres[0]
+    ini, fim = p["inicio"] // D.SETOR, p["fim"] // D.SETOR - 1
+    rodar(["sgdisk", f"-n{n}:{ini}:{fim}", f"-t{n}:ef00", f"-c{n}:{D.ROTULO_GPT}", f"-A{n}:set:0",
+           f"-A{n}:set:63", dev])
+    subprocess.run(["partx", "-a", "--nr", str(n), dev], capture_output=True)
+    subprocess.run(["udevadm", "settle"], capture_output=True)
+    nova = f"{dev}p{n}" if dev[-1].isdigit() else f"{dev}{n}"
+    avisar(f"formatando {nova}")
+    F.formatar(nova, 0, 0, D.ROTULO_FAT)
+    subprocess.run(["udevadm", "settle"], capture_output=True)
+    atualizar(forcar=True)
+    entradas()
+    avisar("pronto")
+
+
+# ------------------------------------------------------------------ atualizar
+def kernels_do_sistema():
+    atual = os.uname().release
+    vers = sorted({n[8:] for n in os.listdir("/boot") if n.startswith("vmlinuz-")},
+                  key=lambda v: [int(x) for x in __import__("re").findall(r"\d+", v)], reverse=True)
+    ordem = [atual] + [v for v in vers if v != atual]
+    return [(v, f"/boot/vmlinuz-{v}", f"/boot/initrd.img-{v}") for v in ordem[:2]]
+
+
+def impressao():
+    """Hash do que importa para o boot: se não mudou, o gatilho do APT não regrava nada."""
+    h = hashlib.sha256(b"recovery-0.3.3")
+    for c in ("/boot/grub/grub.cfg", "/etc/fstab", "/etc/default/grub", "/usr/lib/shim/shimx64.efi.signed.latest",
+              "/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"):
+        try:
+            st = os.stat(c)
+            h.update(f"{c}{st.st_size}{st.st_mtime_ns}".encode())
+        except OSError:
+            pass
+    for v, vm, ini in kernels_do_sistema():
+        h.update(v.encode())
+        for c in (vm, ini):
+            try:
+                h.update(str(os.stat(c).st_mtime_ns).encode())
+            except OSError:
+                pass
+    for raiz_d, _d, arqs in os.walk("/boot/efi/EFI"):
+        for a in sorted(arqs):
+            try:
+                st = os.stat(os.path.join(raiz_d, a))
+                h.update(f"{a}{st.st_size}{st.st_mtime_ns}".encode())
+            except OSError:
+                pass
+    for n in ("recovery.squashfs", "initrd.img", "vmlinuz"):
+        try:
+            h.update(str(os.stat(os.path.join(AMBIENTE, n)).st_mtime_ns).encode())
+        except OSError:
+            pass
+    return h.hexdigest()
+
+
+def atualizar(forcar=False):
+    precisa_root()
+    e = D.estado()
+    rec = e["recovery"]
+    if not rec:
+        if forcar:
+            falhar("não há partição de recuperação")
+        return
+    imp = impressao()
+    try:
+        with open(ESTADO) as f:
+            anterior = json.load(f)
+    except (OSError, ValueError):
+        anterior = {}
+    if not forcar and anterior.get("impressao") == imp:
+        return
+    conferir_fontes()
+    rv = volume(rec)
+    avisar("copiando a partição EFI, a tabela de partições e as entradas da placa-mãe")
+    with tempfile.TemporaryDirectory(prefix="gurim-recovery-", dir="/var/tmp") as tmp:
+        gpt = os.path.join(tmp, "gpt.bin")
+        rodar(["sgdisk", f"--backup={gpt}", e["disco"]["path"]])
+        uefi = subprocess.run(["efibootmgr", "-v"], capture_output=True, text=True).stdout
+        palco = os.path.join(tmp, "palco")
+        kernels = kernels_do_sistema()
+        man = B.capturar(palco, volume(e["esp"]) if e["esp"] else None, e["esp"] or {}, e["disco"], e["raiz"] or {},
+                         uefi, gpt, kernels=kernels)
+        # se não couber tudo, guarda só o kernel em uso
+        tam = sum(os.path.getsize(os.path.join(r_, a)) for r_, _d, fs in os.walk(palco) for a in fs)
+        amb = sum(os.path.getsize(os.path.join(AMBIENTE, n)) for n in ("recovery.squashfs", "initrd.img", "vmlinuz")
+                  if os.path.isfile(os.path.join(AMBIENTE, n)))
+        livre = rv.espaco_livre() + _tamanho_atual(rv)
+        if tam + amb > livre * 0.95 and len(kernels) > 1:
+            avisar("pouco espaço: guardando só o kernel em uso")
+            man = B.capturar(palco, volume(e["esp"]) if e["esp"] else None, e["esp"] or {}, e["disco"],
+                             e["raiz"] or {}, uefi, gpt, kernels=kernels[:1])
+        avisar("gravando a cópia na partição de recuperação")
+        B.gravar_backup(rv, palco)
+    avisar("atualizando o arranque e o ambiente de recuperação")
+    _ro, serial_rec = rv.rotulo_e_serial()
+    serial_esp = (e["esp"] or {}).get("uuid") or ""
+    B.montar_arranque(rv, serial_rec, serial_esp,
+                      vmlinuz=os.path.join(AMBIENTE, "vmlinuz"), initrd=os.path.join(AMBIENTE, "initrd.img"),
+                      squashfs=os.path.join(AMBIENTE, "recovery.squashfs"))
+    erros = [r for r, s in (B.verificar(rv) or []) if s != "ok"]
+    if erros:
+        falhar("a cópia gravada não confere: " + ", ".join(erros[:5]))
+    os.makedirs(os.path.dirname(ESTADO), exist_ok=True)
+    with open(ESTADO, "w") as f:
+        json.dump({"impressao": impressao(), "data": man["data"], "kernels": man["kernels"]}, f)
+    avisar(f"cópia conferida ({len(man['arquivos'])} arquivos)")
+
+
+def _tamanho_atual(rv):
+    """Bytes que a cópia antiga ocupa (vão ser trocados pela nova)."""
+    m = B.ler_manifesto(rv)
+    return int((m or {}).get("bytes") or 0)
+
+
+# ------------------------------------------------------------------ entradas
+def entradas():
+    precisa_root()
+    e = D.estado()
+    rec, dr = e["recovery"], e["disco_recovery"]
+    if not rec:
+        falhar("não há partição de recuperação")
+    if not e["entrada_uefi"]:
+        avisar("registrando \"Gurim Recovery\" na placa-mãe (sem mudar a ordem de boot)")
+        ordem = e["boot"]["ordem"]
+        rodar(["efibootmgr", "-q", "-c", "-d", dr["path"], "-p", str(rec["partn"]), "-L", D.NOME_ENTRADA,
+               "-l", D.CAMINHO_EFI])
+        novo = D.ler_efibootmgr()
+        num = (D.entrada_recovery(novo, rec["partuuid"]) or {}).get("num")
+        if ordem and num:      # o efibootmgr -c põe a nova em primeiro: volta a ordem e põe ela no fim
+            rodar(["efibootmgr", "-q", "-o", ",".join([x for x in ordem if x != num] + [num])])
+    if not os.path.exists(GRUB_D):
+        avisar("pondo \"Gurim Recovery\" no menu do GRUB")
+        with open(GRUB_D, "w") as f:
+            f.write(B.script_grub_d())
+        os.chmod(GRUB_D, 0o755)
+        subprocess.run(["update-grub"], capture_output=True, timeout=600)
+
+
+def testar():
+    precisa_root()
+    e = D.estado()
+    if not e["recovery"]:
+        falhar("Não há partição de recuperação.")
+    conferir_fontes()
+    rv = volume(e["recovery"])
+    serial = rv.rotulo_e_serial()[1]
+    avisar("Conferindo o kernel, o initrd e o ambiente antes de reiniciar")
+    B.montar_arranque(rv, serial, (e["esp"] or {}).get("uuid") or "",
+                      vmlinuz=os.path.join(AMBIENTE, "vmlinuz"),
+                      initrd=os.path.join(AMBIENTE, "initrd.img"),
+                      squashfs=os.path.join(AMBIENTE, "recovery.squashfs"))
+    ent = e["entrada_uefi"]
+    if not ent:
+        entradas()
+        ent = D.entrada_recovery(D.ler_efibootmgr(), e["recovery"]["partuuid"])
+    if not ent:
+        falhar("a placa-mãe não aceitou a entrada do Gurim Recovery")
+    rodar(["efibootmgr", "-q", "-n", ent["num"]])
+    avisar(f"o próximo boot (só ele) vai pela recuperação (Boot{ent['num']})")
+
+
+def remover():
+    precisa_root()
+    e = D.estado()
+    rec, dr = e["recovery"], e["disco_recovery"]
+    if e["entrada_uefi"]:
+        rodar(["efibootmgr", "-q", "-b", e["entrada_uefi"]["num"], "-B"])
+    if os.path.exists(GRUB_D):
+        os.unlink(GRUB_D)
+        subprocess.run(["update-grub"], capture_output=True, timeout=600)
+    if rec:
+        avisar(f"apagando {rec['path']}")
+        rodar(["sgdisk", f"-d{rec['partn']}", dr["path"]])
+        subprocess.run(["partx", "-d", "--nr", str(rec["partn"]), dr["path"]], capture_output=True)
+    try:
+        os.unlink(ESTADO)
+    except OSError:
+        pass
+    avisar("partição de recuperação removida (o espaço ficou livre no disco)")
+
+
+def principal(a):
+    if not a:
+        print(__doc__)
+        return 2
+    cmd = a[0]
+    if cmd == "estado":
+        print(json.dumps(estado_json(), ensure_ascii=False, default=str))
+    elif cmd == "plano":
+        tam = int(a[1]) * 1024 ** 2 if len(a) > 1 else D.TAMANHO_PADRAO
+        print(json.dumps(plano(tam), ensure_ascii=False, default=str))
+    elif cmd == "criar":
+        criar(int(a[1]) * 1024 ** 2 if len(a) > 1 else D.TAMANHO_PADRAO)
+    elif cmd == "atualizar":
+        atualizar(forcar="--se-mudou" not in a)
+    elif cmd == "entradas":
+        entradas()
+    elif cmd == "testar":
+        testar()
+    elif cmd == "remover":
+        remover()
+    else:
+        falhar("comando desconhecido", 2)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(principal(sys.argv[1:]))

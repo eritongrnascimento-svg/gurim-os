@@ -1,0 +1,31 @@
+[Unit]
+Description=Gurim OS — contagem anônima de instalação (uma vez só)
+Documentation=https://gurimos.cloud/privacidade/
+After=network-online.target
+Wants=network-online.target
+# só no sistema instalado (na sessão live, não), só até contar, e nunca se a pessoa recusou
+ConditionKernelCommandLine=!boot=casper
+ConditionPathExists=!/var/lib/gurim/instalacao-contada
+ConditionPathExists=!/etc/gurim/sem-contagem
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/gurim/gurim-contar-instalacao
+TimeoutStartSec=25min
+Nice=10
+# só precisa de rede e de escrever em /var/lib/gurim
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gurim
+StateDirectory=gurim
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

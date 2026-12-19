@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+"""Gurim OS (sessão live): cada monitor na resolução nativa.
+
+Na live não há configuração de tela guardada. Quando a placa sobe com um modo que não é o preferido
+do monitor (o que o EDID manda), ou o KWin escolhe uma escala que deixa a área útil pequena demais,
+as janelas (as boas-vindas, o instalador) ficam maiores que a tela. Aqui:
+  * monitor fora do modo preferido → modo preferido (o primeiro da lista do EDID);
+  * escala acima de 1 com menos de 1280 px lógicos de largura → escala 1.
+Sem driver de vídeo de verdade (framebuffer do firmware, "modo de vídeo seguro") só existe um modo:
+nada a fazer, e as janelas do Gurim se ajustam sozinhas ao tamanho da tela.
+Rodado pelas boas-vindas antes de abrir a janela. Registro em ~/.cache/gurim/live-tela.log.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+
+def registrar(texto):
+    pasta = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "gurim")
+    try:
+        os.makedirs(pasta, exist_ok=True)
+        with open(os.path.join(pasta, "live-tela.log"), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S ") + texto + "\n")
+    except OSError:
+        pass
+
+
+def saidas():
+    try:
+        r = subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True, timeout=8)
+        return json.loads(r.stdout).get("outputs", [])
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
+def ajustes(lista):
+    """Argumentos do kscreen-doctor para deixar cada monitor na resolução nativa."""
+    args = []
+    for o in lista:
+        if not (o.get("connected") and o.get("enabled")):
+            continue
+        nome = o.get("name")
+        modos = {m.get("id"): m for m in o.get("modes", [])}
+        preferidos = [p for p in o.get("preferredModes") or [] if p in modos]
+        atual = o.get("currentModeId")
+        modo = modos.get(atual) or {}
+        if preferidos and atual not in preferidos:
+            p = modos[preferidos[0]]
+            args.append(f"output.{nome}.mode.{preferidos[0]}")
+            registrar(f"{nome}: {modo.get('size')} → {p.get('size')} (modo preferido do monitor)")
+            modo = p
+        largura = (modo.get("size") or {}).get("width") or 0
+        escala = float(o.get("scale") or 1)
+        if escala > 1 and largura and largura / escala < 1280:
+            args.append(f"output.{nome}.scale.1")
+            registrar(f"{nome}: escala {escala} → 1 ({largura} px de largura)")
+    return args
+
+
+def main():
+    lista = []
+    for _ in range(10):   # o KScreen pode demorar a responder logo no começo da sessão
+        lista = saidas()
+        if lista:
+            break
+        time.sleep(0.5)
+    args = ajustes(lista)
+    if args:
+        subprocess.run(["kscreen-doctor", *args], capture_output=True, timeout=15)
+        time.sleep(1)   # o KWin aplica e avisa as janelas
+    else:
+        registrar("telas já na resolução nativa" if lista else "kscreen-doctor não respondeu")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

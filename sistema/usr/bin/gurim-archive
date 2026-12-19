@@ -1,0 +1,1734 @@
+#!/usr/bin/python3
+"""Gurim Archive — o compactador do Gurim OS (no lugar do Ark).
+
+Abre, navega e extrai zip, 7z, rar, tar (gz, bz2, xz, zst, lz4), gz/xz/bz2/zst/lz4 soltos, iso, cab,
+cpio, deb e rpm; cria zip, 7z, tar.gz, tar.xz e tar.zst com nível, senha (AES-256; no 7z também os
+nomes), volumes e comentário. Ver sem extrair, arrastar para dentro e para fora, adicionar, excluir e
+renomear dentro do arquivo, testar, localizar e informações. Tudo pesado roda em segundo plano, com
+progresso e "Cancelar".
+
+  gurim-archive [arquivos...]                abre (um por janela)
+  gurim-archive --extrair-aqui ARQ...        extrai ao lado do arquivo (menu do Dolphin)
+  gurim-archive --extrair-para ARQ...        pergunta a pasta (--destino PASTA para não perguntar)
+  gurim-archive --compactar ITENS...         abre o diálogo "Compactar"
+  gurim-archive --compactar-como FMT ITENS...  zip, 7z, tar.gz, tar.xz ou tar.zst, sem perguntar
+  --sem-janela                               (com os de cima) só no terminal, para scripts
+"""
+import json
+import os
+import sys
+import threading
+
+for _p in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "../lib/gurim"), "/usr/lib/gurim"):
+    if os.path.isfile(os.path.join(_p, "gurim_archive_motor.py")):
+        sys.path.insert(0, os.path.abspath(_p))
+        break
+
+import gurim_archive_formatos as F  # noqa: E402
+import gurim_archive_motor as A  # noqa: E402
+
+APP_ID = "io.github.gurim.Archive"
+NOME = "Gurim Archive"
+VERSAO = "1.0.0"
+
+_CFG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gurim")
+CONFIG = os.path.join(_CFG_DIR, "archive.json")
+
+
+def ler_cfg():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            c = json.load(f)
+    except (OSError, ValueError):
+        c = {}
+    c.setdefault("recentes", [])
+    c.setdefault("formato", "zip")
+    c.setdefault("nivel", 5)
+    c.setdefault("politica", "renomear")
+    c.setdefault("abrir_pasta", True)
+    c.setdefault("ultima_pasta", "")
+    return c
+
+
+def gravar_cfg(c):
+    os.makedirs(_CFG_DIR, exist_ok=True)
+    c["recentes"] = c.get("recentes", [])[:12]
+    tmp = CONFIG + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(c, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, CONFIG)
+
+
+def nome_de_saida(itens, fmt):
+    """Nome do arquivo novo para "Compactar como": o item, ou a pasta onde estão os vários itens."""
+    itens = [os.path.abspath(i) for i in itens]
+    if len(itens) == 1:
+        base = os.path.basename(itens[0].rstrip("/")) or "arquivo"
+    else:
+        base = os.path.basename(os.path.dirname(itens[0])) or "arquivo"
+    return F.nome_livre(os.path.join(os.path.dirname(itens[0]), base + F.FORMATOS[fmt]["ext"]))
+
+
+# ======================================================================= modo terminal (--sem-janela)
+def tarefa_terminal(args):
+    def prog(f, texto):
+        if f is not None:
+            sys.stderr.write(f"\r{texto} {f * 100:5.1f}%")
+            sys.stderr.flush()
+    t = A.Tarefa(prog)
+    try:
+        if args["acao"] == "compactar-como":
+            saida = nome_de_saida(args["itens"], args["formato"])
+            A.criar(args["itens"], saida, args["formato"], nivel=5, tarefa=t)
+            sys.stderr.write(f"\r{saida}\n")
+        elif args["acao"] in ("extrair-aqui", "extrair-para"):
+            for arq in args["itens"]:
+                if args["acao"] == "extrair-para" and args.get("destino"):
+                    a = A.Arquivo(arq)
+                    a.listar(t)
+                    r = a.extrair(args["destino"], tarefa=t)
+                else:
+                    r = A.extrair_aqui(arq, tarefa=t)
+                sys.stderr.write(f"\r{arq}: {r.extraidos} itens em {r.destino}\n")
+                for p in r.perigosos:
+                    sys.stderr.write(f"  barrado por segurança: {p}\n")
+        else:
+            sys.stderr.write("gurim-archive: --sem-janela vale para --extrair-aqui, --extrair-para --destino e "
+                             "--compactar-como\n")
+            return 2
+    except (A.ErroArquivo, F.FormatoDesconhecido, OSError) as e:
+        sys.stderr.write(f"\ngurim-archive: {e}\n")
+        return 1
+    return 0
+
+
+def ler_argumentos(argv):
+    """Opções de tarefa (menus do Dolphin). None se for o modo normal (abrir arquivos)."""
+    acoes = {"--extrair-aqui": "extrair-aqui", "--extrair-para": "extrair-para", "--compactar": "compactar",
+             "--compactar-como": "compactar-como"}
+    args = {"acao": None, "itens": [], "sem_janela": False, "destino": None, "formato": None}
+    i = 1
+    resto = []
+    while i < len(argv):
+        a = argv[i]
+        if a in acoes:
+            args["acao"] = acoes[a]
+            if a == "--compactar-como":
+                i += 1
+                args["formato"] = argv[i] if i < len(argv) else ""
+        elif a == "--sem-janela":
+            args["sem_janela"] = True
+        elif a == "--destino":
+            i += 1
+            args["destino"] = argv[i] if i < len(argv) else None
+        elif a.startswith("--destino="):
+            args["destino"] = a.split("=", 1)[1]
+        elif a == "--":
+            resto.extend(argv[i + 1:])
+            break
+        else:
+            resto.append(a)
+        i += 1
+    if args["acao"] is None:
+        return None
+    args["itens"] = [os.path.abspath(x[7:] if x.startswith("file://") else x) for x in resto]
+    if args["acao"] == "compactar-como" and args["formato"] not in F.CRIAR:
+        sys.stderr.write(f"gurim-archive: formato inválido: {args['formato']} (use {', '.join(F.CRIAR)})\n")
+        sys.exit(2)
+    if not args["itens"]:
+        sys.stderr.write("gurim-archive: nenhum arquivo\n")
+        sys.exit(2)
+    return args
+
+
+# ======================================================================= interface
+def _interface():
+    """Importa o GTK só quando precisa (o modo terminal não depende de tela)."""
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
+    import gurim_aparencia as AP
+    import gurim_motor as M
+    import gurim_archive_dialogos as D
+    return Gdk, Gio, GLib, GObject, Gtk, Pango, AP, M, D
+
+
+Gdk = Gio = GLib = GObject = Gtk = Pango = AP = M = D = None
+
+
+def montar_classes():
+    global Gdk, Gio, GLib, GObject, Gtk, Pango, AP, M, D
+    Gdk, Gio, GLib, GObject, Gtk, Pango, AP, M, D = _interface()
+    _definir_classes()
+
+
+_tipos = {}
+
+
+def tipo_de(nome):
+    """(descrição, ícone) pelo nome, guardado por extensão (100 mil itens sem custo)."""
+    ext = os.path.splitext(nome)[1].lower()
+    t = _tipos.get(ext)
+    if t is None:
+        ct, _incerto = Gio.content_type_guess(nome, None)
+        desc = Gio.content_type_get_description(ct) or "Arquivo"
+        icone = Gio.content_type_get_icon(ct)
+        nomes = icone.get_names() if hasattr(icone, "get_names") else []
+        tema = Gtk.IconTheme.get_default()
+        nome_icone = next((n for n in nomes if tema.has_icon(n)), "text-x-generic")
+        if not ext:
+            desc, nome_icone = "Arquivo", "text-x-generic"
+        t = _tipos[ext] = (desc, nome_icone)
+    return t
+
+
+def _definir_classes():
+    global ModeloLista, Janela, App, JanelaProgresso
+
+    class ModeloLista(GObject.Object, Gtk.TreeModel, Gtk.TreeDragSource):
+        """Modelo da lista que só calcula as linhas que aparecem na tela (100 mil itens sem travar)."""
+        COLUNAS = (str, str, str, str, str, str, str, str)
+        SUBIR = object()
+
+        def __init__(self, itens, busca=False, subir=False):
+            super().__init__()
+            self.itens = ([ModeloLista.SUBIR] if subir else []) + itens
+            self.busca = busca
+            self.stamp = id(self) & 0x7FFFFFFF
+
+        def item(self, it_ou_caminho):
+            if isinstance(it_ou_caminho, Gtk.TreePath):
+                i = it_ou_caminho.get_indices()[0]
+            else:
+                i = (it_ou_caminho.user_data or 1) - 1
+            if 0 <= i < len(self.itens):
+                x = self.itens[i]
+                return None if x is ModeloLista.SUBIR else x
+            return None
+
+        def _iter(self, i):
+            it = Gtk.TreeIter()
+            it.stamp = self.stamp
+            it.user_data = i + 1         # 0 viraria None
+            return it
+
+        def do_get_flags(self):
+            return Gtk.TreeModelFlags.LIST_ONLY | Gtk.TreeModelFlags.ITERS_PERSIST
+
+        def do_get_n_columns(self):
+            return len(self.COLUNAS)
+
+        def do_get_column_type(self, n):
+            return GObject.TYPE_STRING
+
+        def do_get_iter(self, caminho):
+            i = caminho.get_indices()[0]
+            if 0 <= i < len(self.itens):
+                return True, self._iter(i)
+            return False, None
+
+        def do_get_path(self, it):
+            return Gtk.TreePath.new_from_indices([(it.user_data or 1) - 1])
+
+        def do_get_value(self, it, col):
+            i = (it.user_data or 1) - 1
+            x = self.itens[i] if 0 <= i < len(self.itens) else None
+            if x is ModeloLista.SUBIR:
+                return ("go-up", "..", "", "", "Pasta acima", "", "", "")[col]
+            if x is None:
+                return ""
+            if col == 0:
+                return "folder" if x.pasta else tipo_de(x.nome)[1]
+            if col == 1:
+                return x.caminho if self.busca else x.nome
+            if col == 2:
+                if x.pasta:
+                    return F.tamanho_humano(x.tamanho) if x.n else ""
+                return F.tamanho_humano(x.tamanho)
+            if col == 3:
+                if x.pasta:
+                    return F.tamanho_humano(x.compactado) if x.compactado > 0 else ""
+                return F.tamanho_humano(x.compactado) if x.compactado >= 0 else "—"
+            if col == 4:
+                if x.pasta:
+                    return f"Pasta · {x.n} itens" if x.n else "Pasta"
+                if x.link:
+                    return "Link" + (f" → {x.link}" if x.link != "→" else "")
+                return tipo_de(x.nome)[0]
+            if col == 5:
+                return x.mtime[:16]
+            if col == 6:
+                return x.crc
+            if col == 7:
+                if x.perigoso:
+                    return "dialog-warning-symbolic"
+                return "object-locked-symbolic" if x.cifrado else ""
+            return ""
+
+        def do_iter_next(self, it):
+            i = (it.user_data or 1)          # índice do próximo
+            if i < len(self.itens):
+                it.user_data = i + 1
+                return True
+            return False
+
+        def do_iter_previous(self, it):
+            i = (it.user_data or 1) - 1
+            if i > 0:
+                it.user_data = i
+                return True
+            return False
+
+        def do_iter_children(self, pai):
+            if pai is None and self.itens:
+                return True, self._iter(0)
+            return False, None
+
+        def do_iter_has_child(self, it):
+            return False
+
+        def do_iter_n_children(self, it):
+            return len(self.itens) if it is None else 0
+
+        def do_iter_nth_child(self, pai, n):
+            if pai is None and 0 <= n < len(self.itens):
+                return True, self._iter(n)
+            return False, None
+
+        def do_iter_parent(self, filho):
+            return False, None
+
+        # arrastar para fora: os dados vêm do sinal drag-data-get da lista
+        def do_row_draggable(self, caminho):
+            return self.item(caminho) is not None
+
+        def do_drag_data_get(self, caminho, dados):
+            return False
+
+        def do_drag_data_delete(self, caminho):
+            return False
+
+    # ------------------------------------------------------------------ janela de progresso (menus do Dolphin)
+    class JanelaProgresso(Gtk.Window):
+        def __init__(self, titulo, tarefa):
+            super().__init__(title=NOME)
+            self.set_default_size(440, -1)
+            self.set_icon_name("gurim-archive")
+            self.set_position(Gtk.WindowPosition.CENTER)
+            D.estilizar(self)
+            M.aplicar(self, D.CSS)
+            self.tarefa = tarefa
+            cabeca = Gtk.HeaderBar(show_close_button=False, title=NOME)
+            self.set_titlebar(cabeca)
+            c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            c.get_style_context().add_class("progresso-janela")
+            self.titulo = D.rotulo(titulo, "", elipse=True)
+            self.titulo.set_max_width_chars(48)
+            c.pack_start(self.titulo, False, False, 0)
+            self.barra = Gtk.ProgressBar()
+            c.pack_start(self.barra, False, False, 4)
+            self.texto = D.rotulo("", "mono")
+            c.pack_start(self.texto, False, False, 0)
+            b = D.botao_texto("Cancelar", "secundario", self._cancelar)
+            b.set_halign(Gtk.Align.END)
+            c.pack_start(b, False, False, 4)
+            self.add(c)
+            self.connect("delete-event", lambda *_: (self._cancelar(), True)[1])
+
+        def _cancelar(self):
+            self.tarefa.cancelar()
+            self.texto.set_text("Cancelando…")
+
+        def progresso(self, f, texto):
+            if f is None:
+                self.barra.pulse()
+            else:
+                self.barra.set_fraction(f)
+                self.texto.set_text(f"{texto} {f * 100:.0f}%".strip())
+            return False
+
+    # ------------------------------------------------------------------ janela principal
+    class Janela(Gtk.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title=NOME)
+            self.cfg = ler_cfg()
+            self.set_default_size(1100, 700)
+            self.set_icon_name("gurim-archive")
+            self.get_style_context().add_class("garq")
+            M.aplicar(self, D.CSS)
+            tela = self.get_screen()
+            if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and tela.get_rgba_visual() is not None \
+                    and tela.is_composited():
+                self.set_visual(tela.get_rgba_visual())
+                self.set_app_paintable(True)
+            else:
+                self.get_style_context().add_class("opaco")
+            self.arq = None
+            self.arvore = None
+            self.pasta = ""
+            self.historico = []
+            self.ordem = (1, False)
+            self.tarefa = None
+            self._aviso_id = 0
+            self._aviso_acao = None
+            self._temps = []
+            self._monitores = []
+            self._busca = ""
+
+            # ---- barra de título
+            barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+            self.barra = barra
+            barra.pack_start(D.botao("document-open-symbolic", "Abrir arquivo compactado (Ctrl+O)", self.abrir_dialogo))
+            barra.pack_start(D.botao("document-new-symbolic", "Novo: compactar arquivos (Ctrl+N)",
+                                     lambda: self.escolher_para_compactar(False)))
+            menu = Gtk.MenuButton(image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON),
+                                  tooltip_text="Menu", valign=Gtk.Align.CENTER)
+            menu.get_style_context().add_class("plano")
+            menu.set_popup(D.menu_de([
+                ("Abrir…", self.abrir_dialogo),
+                ("Compactar arquivos…", lambda: self.escolher_para_compactar(False)),
+                ("Compactar uma pasta…", lambda: self.escolher_para_compactar(True)),
+                None,
+                ("Extrair tudo para…", lambda: self.extrair_para(tudo=True)),
+                ("Extrair tudo ao lado do arquivo", self.extrair_aqui),
+                ("Testar integridade", self.testar),
+                ("Informações", self.informacoes),
+                None,
+                ("Nova janela", lambda: self.get_application().nova_janela()),
+                ("Aparência da janela…", lambda: AP.dialogo(self)),
+                ("Atalhos de teclado", self.atalhos),
+                ("Sobre o Gurim Archive", self.sobre),
+            ]))
+            barra.pack_end(menu)
+            AP.preparar(self, barra, "garq", menus="motor")
+
+            # ---- barra grande de ferramentas (WinRAR)
+            ferr = Gtk.Box(spacing=2)
+            ferr.get_style_context().add_class("ferramentas")
+            self.ferr = ferr
+            self.b_adicionar = D.ferramenta("adicionar", "Adicionar", "Adicionar arquivos ao arquivo compactado "
+                                            "(ou criar um novo)", self.adicionar)
+            self.b_extrair = D.ferramenta("extrair", "Extrair para", "Extrair os selecionados (ou tudo) para uma "
+                                          "pasta (Ctrl+E)", self.extrair_para)
+            self.b_testar = D.ferramenta("testar", "Testar", "Conferir a integridade do arquivo (Ctrl+T)", self.testar)
+            self.b_ver = D.ferramenta("ver", "Ver", "Abrir o item sem extrair (Enter)", self.ver)
+            self.b_excluir = D.ferramenta("excluir", "Excluir", "Excluir os selecionados de dentro do arquivo "
+                                          "(Delete)", self.excluir)
+            self.b_localizar = D.ferramenta("localizar", "Localizar", "Procurar pelo nome em todo o arquivo (Ctrl+F)",
+                                            self.localizar)
+            self.b_info = D.ferramenta("informacoes", "Informações", "Formato, tamanho, taxa de compressão, senha "
+                                       "(Ctrl+I)", self.informacoes)
+            for i, b in enumerate((self.b_adicionar, self.b_extrair, self.b_testar, self.b_ver, self.b_excluir,
+                                   self.b_localizar, self.b_info)):
+                if i in (3, 5):
+                    ferr.pack_start(D.separador(), False, False, 0)
+                ferr.pack_start(b, False, False, 0)
+            self.b_compactar = D.ferramenta("compactar", "Compactar", "Criar um arquivo novo com arquivos do disco "
+                                            "(Ctrl+N)", lambda: self.escolher_para_compactar(False))
+            ferr.pack_end(self.b_compactar, False, False, 0)
+
+            # ---- caminho dentro do arquivo
+            nav = Gtk.Box(spacing=4)
+            nav.get_style_context().add_class("caminho-barra")
+            self.b_voltar = D.botao("go-previous-symbolic", "Voltar (Alt+←)", self.voltar)
+            self.b_subir = D.botao("go-up-symbolic", "Pasta acima (Backspace)", self.subir)
+            nav.pack_start(self.b_voltar, False, False, 0)
+            nav.pack_start(self.b_subir, False, False, 0)
+            self.migalhas = Gtk.Box(spacing=0)
+            self.migalhas.get_style_context().add_class("migalhas")
+            nav.pack_start(self.migalhas, True, True, 4)
+            self.busca = Gtk.SearchEntry(placeholder_text="Localizar no arquivo (nome, * e ?)", width_chars=28,
+                                         no_show_all=True)
+            self.busca.connect("search-changed", self._buscar)
+            self.busca.connect("stop-search", lambda *_: self.fechar_busca())
+            nav.pack_end(self.busca, False, False, 0)
+            self.nav = nav
+
+            # ---- lista
+            self.tree = Gtk.TreeView(enable_search=False, fixed_height_mode=True, rubber_banding=True)
+            self.tree.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+            self.tree.get_selection().connect("changed", lambda *_: self._selecao_mudou())
+            self.tree.connect("row-activated", self._ativado)
+            self.tree.connect("button-press-event", self._clique)
+            self.tree.connect("key-press-event", self._tecla_lista)
+            self.colunas = []
+            mono = "JetBrains Mono 8.5"
+            for i, (titulo, largura, alinhar) in enumerate((("Nome", 360, 0), ("Tamanho", 92, 1),
+                                                            ("Compactado", 100, 1), ("Tipo", 170, 0),
+                                                            ("Modificado", 132, 0), ("CRC32", 88, 0))):
+                col = Gtk.TreeViewColumn(title=titulo.upper())
+                col.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+                col.set_fixed_width(largura)
+                col.set_resizable(True)
+                col.set_clickable(True)
+                col.connect("clicked", self._ordenar_por, i + 1)
+                if i == 0:
+                    ic = Gtk.CellRendererPixbuf(stock_size=Gtk.IconSize.MENU, xpad=4)
+                    col.pack_start(ic, False)
+                    col.add_attribute(ic, "icon-name", 0)
+                    tx = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.MIDDLE)
+                    col.pack_start(tx, True)
+                    col.add_attribute(tx, "text", 1)
+                    cad = Gtk.CellRendererPixbuf(stock_size=Gtk.IconSize.MENU, xpad=4)
+                    col.pack_end(cad, False)
+                    col.add_attribute(cad, "icon-name", 7)
+                    col.set_expand(True)
+                else:
+                    tx = Gtk.CellRendererText(xalign=alinhar, font=mono if i != 3 else None,
+                                              ellipsize=Pango.EllipsizeMode.END)
+                    if i == 3:
+                        tx.set_property("ellipsize", Pango.EllipsizeMode.END)
+                    col.pack_start(tx, True)
+                    col.add_attribute(tx, "text", i + 1)
+                    if alinhar:
+                        col.set_alignment(1.0)
+                self.tree.append_column(col)
+                self.colunas.append(col)
+            # arrastar para fora
+            self.tree.enable_model_drag_source(Gdk.ModifierType.BUTTON1_MASK,
+                                               [Gtk.TargetEntry.new("text/uri-list", 0, 0)], Gdk.DragAction.COPY)
+            self.tree.connect_after("drag-data-get", self._arrastar_dados)
+            self.tree.connect("drag-begin", lambda *_: setattr(self, "_arrastando", True))
+            self.tree.connect("drag-end", lambda *_: setattr(self, "_arrastando", False))
+            rol = Gtk.ScrolledWindow()
+            rol.add(self.tree)
+
+            # ---- estado
+            estado = Gtk.Box(spacing=10)
+            estado.get_style_context().add_class("estado")
+            self.estado_sel = D.rotulo("")
+            self.estado_total = D.rotulo("", xalign=1)
+            estado.pack_start(self.estado_sel, True, True, 0)
+            estado.pack_end(self.estado_total, False, False, 0)
+
+            lista = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            lista.pack_start(nav, False, False, 0)
+            lista.pack_start(rol, True, True, 0)
+            lista.pack_start(estado, False, False, 0)
+
+            self.pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+            self.inicio = self._tela_inicial()
+            self.pilha.add_named(self.inicio, "inicio")
+            self.pilha.add_named(lista, "lista")
+            sobre = Gtk.Overlay()
+            sobre.add(self.pilha)
+            self.aviso = Gtk.Revealer(halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=34,
+                                      transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
+            caixa_a = Gtk.Box(spacing=10)
+            caixa_a.get_style_context().add_class("aviso")
+            self.caixa_aviso = caixa_a
+            self.aviso_texto = D.rotulo("", wrap=True)
+            self.aviso_texto.set_max_width_chars(70)
+            self.aviso_progresso = Gtk.ProgressBar(valign=Gtk.Align.CENTER, no_show_all=True)
+            self.aviso_progresso.set_size_request(180, -1)
+            self.aviso_botao = Gtk.Button(no_show_all=True)
+            self.aviso_botao.get_style_context().add_class("secundario")
+            self.aviso_botao.connect("clicked", self._aviso_clicado)
+            caixa_a.pack_start(self.aviso_texto, True, True, 0)
+            caixa_a.pack_start(self.aviso_progresso, False, False, 0)
+            caixa_a.pack_start(self.aviso_botao, False, False, 0)
+            self.aviso.add(caixa_a)
+            sobre.add_overlay(self.aviso)
+            corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            corpo.pack_start(ferr, False, False, 0)
+            corpo.pack_start(sobre, True, True, 0)
+            AP.adicionar(self, corpo)
+
+            # arrastar para dentro (abrir, compactar ou adicionar)
+            self.drag_dest_set(Gtk.DestDefaults.ALL, [Gtk.TargetEntry.new("text/uri-list", 0, 0)],
+                               Gdk.DragAction.COPY)
+            self.connect("drag-data-received", self._soltou)
+            self.connect("key-press-event", self._tecla)
+            self.connect("destroy", lambda *_: self._limpar_temps())
+            self._arrastando = False
+            self.show_all()
+            self._atualizar()
+
+        # ---------------------------------------------------------------- tela inicial
+        def _tela_inicial(self):
+            fora = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER,
+                           spacing=10)
+            fora.set_size_request(560, -1)
+            icone = Gtk.Image.new_from_icon_name("gurim-archive", Gtk.IconSize.DIALOG)
+            icone.set_pixel_size(96)
+            fora.pack_start(icone, False, False, 0)
+            fora.pack_start(D.rotulo("Gurim Archive", "titulo-grande", xalign=0.5), False, False, 0)
+            fora.pack_start(D.rotulo("Abra zip, 7z, rar, tar, iso, deb e outros, ou compacte arquivos em zip, 7z e "
+                                     "tar. Arraste arquivos para esta janela.", "suave", xalign=0.5, wrap=True),
+                            False, False, 0)
+            botoes = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, margin_top=8)
+            botoes.pack_start(D.botao_texto("Abrir arquivo…", "primario", self.abrir_dialogo), False, False, 0)
+            botoes.pack_start(D.botao_texto("Compactar arquivos…", "secundario",
+                                            lambda: self.escolher_para_compactar(False)), False, False, 0)
+            fora.pack_start(botoes, False, False, 0)
+            self.titulo_recentes = D.rotulo("Recentes", "mono")
+            self.titulo_recentes.set_margin_top(22)
+            fora.pack_start(self.titulo_recentes, False, False, 0)
+            self.lista_recentes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            fora.pack_start(self.lista_recentes, False, False, 0)
+            dica = D.rotulo("Solte aqui arquivos compactados para abrir, ou qualquer arquivo para compactar.",
+                            "suave", xalign=0.5, wrap=True)
+            caixa = Gtk.Box()
+            caixa.get_style_context().add_class("soltar")
+            caixa.pack_start(dica, True, True, 0)
+            caixa.set_margin_top(18)
+            fora.pack_start(caixa, False, False, 0)
+            return fora
+
+        def _recentes(self):
+            for f in self.lista_recentes.get_children():
+                f.destroy()
+            recentes = [r for r in self.cfg["recentes"] if os.path.isfile(r)][:5]
+            self.titulo_recentes.set_visible(bool(recentes))
+            for r in recentes:
+                b = Gtk.Button()
+                b.get_style_context().add_class("recente")
+                cx = Gtk.Box(spacing=12)
+                cx.pack_start(Gtk.Image.new_from_icon_name(tipo_de(r)[1], Gtk.IconSize.LARGE_TOOLBAR),
+                              False, False, 0)
+                txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                txt.pack_start(D.rotulo(os.path.basename(r), elipse=True), False, False, 0)
+                txt.pack_start(D.rotulo(os.path.dirname(r).replace(os.path.expanduser("~"), "~", 1), "rotulo-caminho",
+                                        elipse=True), False, False, 0)
+                cx.pack_start(txt, True, True, 0)
+                try:
+                    cx.pack_end(D.rotulo(F.tamanho_humano(os.path.getsize(r)), "mono"), False, False, 0)
+                except OSError:
+                    pass
+                b.add(cx)
+                b.connect("clicked", lambda _b, r=r: self.abrir(r))
+                self.lista_recentes.pack_start(b, False, False, 0)
+            self.lista_recentes.show_all()
+
+        # ---------------------------------------------------------------- estado dos botões
+        def _atualizar(self):
+            aberto = self.arq is not None and self.arvore is not None
+            ocupado = self.tarefa is not None
+            self.pilha.set_visible_child_name("lista" if (aberto or self.arq is not None) else "inicio")
+            if not aberto and self.arq is None:
+                self._recentes()
+            sel = self.selecionados()
+            editar = aberto and self.arq.pode_editar
+            self.b_adicionar.set_sensitive(not ocupado and (editar or not aberto))
+            self.b_extrair.set_sensitive(aberto and not ocupado)
+            self.b_testar.set_sensitive(aberto and not ocupado)
+            self.b_ver.set_sensitive(aberto and not ocupado and len(sel) == 1)
+            self.b_excluir.set_sensitive(editar and not ocupado and bool(sel))
+            self.b_localizar.set_sensitive(aberto)
+            self.b_info.set_sensitive(aberto)
+            self.b_compactar.set_sensitive(not ocupado)
+            self.b_voltar.set_sensitive(aberto and bool(self.historico))
+            self.b_subir.set_sensitive(aberto and bool(self.pasta) and not self._busca)
+            if self.arq is not None:
+                self.barra.set_subtitle(f"{os.path.basename(self.arq.caminho)}  ·  {self.arq.info['nome']}"
+                                        + ("" if self.arq.pode_editar or not aberto else "  ·  SÓ LEITURA"))
+                self.set_title(f"{os.path.basename(self.arq.caminho)} — {NOME}")
+            else:
+                self.barra.set_subtitle(None)
+                self.set_title(NOME)
+
+        def _selecao_mudou(self):
+            sel = self.selecionados()
+            if sel:
+                tam = sum(max(it.tamanho, 0) for it in sel)
+                self.estado_sel.set_text(f"{len(sel)} selecionado{'s' if len(sel) > 1 else ''} · "
+                                         f"{F.tamanho_humano(tam)}")
+            elif self._busca and self.arvore is not None:
+                self.estado_sel.set_text(f"{len(self.tree.get_model().itens)} encontrados")
+            else:
+                self.estado_sel.set_text(f"/{self.pasta}" if self.pasta else "")
+            self._atualizar()
+
+        def _texto_total(self):
+            a = self.arvore
+            if a is None:
+                return ""
+            partes = [f"{a.n_arquivos} arquivo{'' if a.n_arquivos == 1 else 's'}",
+                      f"{a.n_pastas} pasta{'' if a.n_pastas == 1 else 's'}", F.tamanho_humano(a.total)]
+            try:
+                disco = os.path.getsize(self.arq.caminho)
+                if a.total and self.arq.formato != "partes":
+                    partes[-1] += f" → {F.tamanho_humano(disco)} ({min(disco / a.total, 9.99) * 100:.0f}%)"
+            except OSError:
+                pass
+            if self.arq.cabecalho_cifrado or self.arq.tem_cifrados:
+                partes.append("com senha")
+            return "  ·  ".join(partes)
+
+        # ---------------------------------------------------------------- abrir
+        def abrir_dialogo(self):
+            d = Gtk.FileChooserNative.new("Abrir arquivo compactado", self, Gtk.FileChooserAction.OPEN, "Abrir",
+                                          "Cancelar")
+            f = Gtk.FileFilter()
+            f.set_name("Arquivos compactados")
+            for m in F.MIMES:
+                f.add_mime_type(m)
+            for suf, _fmt in F._SUFIXOS:
+                f.add_pattern("*" + suf)
+            f.add_pattern("*.001")
+            d.add_filter(f)
+            todos = Gtk.FileFilter()
+            todos.set_name("Todos os arquivos")
+            todos.add_pattern("*")
+            d.add_filter(todos)
+            if self.cfg.get("ultima_pasta") and os.path.isdir(self.cfg["ultima_pasta"]):
+                d.set_current_folder(self.cfg["ultima_pasta"])
+            if d.run() == Gtk.ResponseType.ACCEPT:
+                caminho = d.get_filename()
+                d.destroy()
+                if self.arq is not None:
+                    self.get_application().abrir_arquivo(caminho)
+                else:
+                    self.abrir(caminho)
+                return
+            d.destroy()
+
+        def abrir(self, caminho, senha=None, manter=None):
+            """Abre (ou recarrega) o arquivo. manter = (pasta, busca) para voltar ao mesmo lugar."""
+            if self.tarefa is not None:
+                return
+            if manter is None or self.arq is None or self.arq.caminho != os.path.abspath(caminho):
+                try:
+                    arq = A.Arquivo(caminho, senha=senha)
+                except (F.FormatoDesconhecido, OSError) as e:
+                    self.erro("Não deu para abrir", e)
+                    return
+                if self.arq is not None and self.arq.caminho != arq.caminho:
+                    self._limpar_temps()
+                self.arq = arq
+                self.arvore = None
+                self.pasta = ""
+                self.historico = []
+                self.tree.set_model(None)
+            arq = self.arq
+
+            def pronto(itens, erro):
+                if isinstance(erro, (A.SenhaNecessaria, A.SenhaErrada)):
+                    s = D.pedir_senha(self, os.path.basename(arq.caminho), errada=isinstance(erro, A.SenhaErrada))
+                    if s is None:
+                        self.fechar_arquivo()
+                        return
+                    arq.senha = s
+                    GLib.idle_add(lambda: self.abrir(arq.caminho, manter=manter or ("", "")) and False)
+                    return
+                if erro is not None:
+                    if not isinstance(erro, A.Cancelado):
+                        self.erro(f"Não deu para abrir {os.path.basename(arq.caminho)}", erro)
+                    if manter is None or self.arvore is None:
+                        self.fechar_arquivo()
+                    return
+                self.arvore = F.Arvore(itens)
+                self._lembrar(arq.caminho)
+                pasta, busca = manter or ("", "")
+                if not self.arvore.existe_pasta(pasta):
+                    pasta = ""
+                self.estado_total.set_text(self._texto_total())
+                self.mostrar_pasta(pasta, historico=False)
+                if busca:
+                    self.busca.set_text(busca)
+                if any(it.perigoso for it in itens) and manter is None:
+                    n = sum(1 for it in itens if it.perigoso)
+                    self.avisar(f"Atenção: {n} itens têm caminho perigoso (../ ou absoluto) e ficam de fora "
+                                "ao extrair.", erro=True)
+            self._atualizar()
+            self.executar("Abrindo…", lambda t: arq.listar(t), pronto, abrindo=True)
+
+        def fechar_arquivo(self):
+            self._limpar_temps()
+            self.arq = None
+            self.arvore = None
+            self.pasta = ""
+            self.historico = []
+            self.tree.set_model(None)
+            self.estado_total.set_text("")
+            self.estado_sel.set_text("")
+            self._atualizar()
+
+        def _lembrar(self, caminho):
+            r = [x for x in self.cfg["recentes"] if x != caminho]
+            self.cfg["recentes"] = [caminho] + r
+            self.cfg["ultima_pasta"] = os.path.dirname(caminho)
+            try:
+                gravar_cfg(self.cfg)
+            except OSError:
+                pass
+
+        # ---------------------------------------------------------------- navegação
+        def mostrar_pasta(self, pasta, historico=True, selecionar=None):
+            if self.arvore is None:
+                return
+            if self._busca:
+                self._busca = ""
+                self.busca.set_text("")
+                self.busca.hide()
+            if historico and pasta != self.pasta:
+                self.historico.append(self.pasta)
+                self.historico = self.historico[-60:]
+            self.pasta = pasta
+            self._preencher(self.arvore.filhos(pasta), subir=bool(pasta))
+            self._migalhas()
+            if selecionar:
+                m = self.tree.get_model()
+                for i, it in enumerate(m.itens):
+                    if it is not ModeloLista.SUBIR and it.nome == selecionar:
+                        self.tree.get_selection().select_path(Gtk.TreePath.new_from_indices([i]))
+                        self.tree.scroll_to_cell(Gtk.TreePath.new_from_indices([i]), None, False, 0, 0)
+                        break
+            self._selecao_mudou()
+
+        def _ordenados(self, itens):
+            col, desc = self.ordem
+            chaves = {1: lambda x: x.nome.casefold(), 2: lambda x: x.tamanho, 3: lambda x: x.compactado,
+                      4: lambda x: (tipo_de(x.nome)[0] if not x.pasta else "", x.nome.casefold()),
+                      5: lambda x: x.mtime, 6: lambda x: x.crc}
+            k = chaves.get(col, chaves[1])
+            if self._busca and col == 1:
+                k = lambda x: x.caminho.casefold()  # noqa: E731
+            pastas = sorted((x for x in itens if x.pasta), key=k, reverse=desc)
+            arqs = sorted((x for x in itens if not x.pasta), key=k, reverse=desc)
+            return pastas + arqs
+
+        def _preencher(self, itens, subir=False, busca=False):
+            modelo = ModeloLista(self._ordenados(itens), busca=busca, subir=subir)
+            self.tree.set_model(modelo)
+            for i, col in enumerate(self.colunas):
+                col.set_sort_indicator(i + 1 == self.ordem[0])
+                col.set_sort_order(Gtk.SortType.DESCENDING if self.ordem[1] else Gtk.SortType.ASCENDING)
+            if len(modelo.itens):
+                self.tree.set_cursor(Gtk.TreePath.new_from_indices([0]), None, False)
+                self.tree.get_selection().unselect_all()
+
+        def _ordenar_por(self, _col, n):
+            col, desc = self.ordem
+            self.ordem = (n, not desc if col == n else False)
+            if self._busca:
+                self._buscar(self.busca)
+            else:
+                self._preencher(self.arvore.filhos(self.pasta) if self.arvore else [], subir=bool(self.pasta))
+
+        def _migalhas(self):
+            for f in self.migalhas.get_children():
+                f.destroy()
+            if self.arq is None:
+                return
+            partes = self.pasta.split("/") if self.pasta else []
+            caminhos = ["/".join(partes[:i + 1]) for i in range(len(partes))]
+            b = Gtk.Button()
+            cx = Gtk.Box(spacing=5)
+            cx.pack_start(Gtk.Image.new_from_icon_name("package-x-generic-symbolic", Gtk.IconSize.MENU), False, False, 0)
+            cx.pack_start(Gtk.Label(label=os.path.basename(self.arq.caminho)), False, False, 0)
+            b.add(cx)
+            b.connect("clicked", lambda *_: self.mostrar_pasta(""))
+            if not partes:
+                b.get_style_context().add_class("atual")
+            self.migalhas.pack_start(b, False, False, 0)
+            inicio = max(0, len(partes) - 5)
+            if inicio:
+                self.migalhas.pack_start(self._seta("›  …"), False, False, 0)
+            for i in range(inicio, len(partes)):
+                self.migalhas.pack_start(self._seta("›"), False, False, 0)
+                b = Gtk.Button(label=partes[i])
+                b.connect("clicked", lambda _b, c=caminhos[i]: self.mostrar_pasta(c))
+                if i == len(partes) - 1:
+                    b.get_style_context().add_class("atual")
+                self.migalhas.pack_start(b, False, False, 0)
+            self.migalhas.show_all()
+
+        def _seta(self, t):
+            l = Gtk.Label(label=t)
+            l.get_style_context().add_class("seta")
+            return l
+
+        def subir(self):
+            if self.pasta and not self._busca:
+                velha = self.pasta
+                self.mostrar_pasta(F.pai(self.pasta), selecionar=velha.rpartition("/")[2])
+
+        def voltar(self):
+            if self.historico:
+                p = self.historico.pop()
+                self.mostrar_pasta(p if self.arvore and self.arvore.existe_pasta(p) else "", historico=False)
+
+        def selecionados(self):
+            m = self.tree.get_model()
+            if m is None:
+                return []
+            _m, caminhos = self.tree.get_selection().get_selected_rows()
+            return [x for x in (m.item(c) for c in caminhos) if x is not None]
+
+        def _ativado(self, _tree, caminho, _col):
+            m = self.tree.get_model()
+            it = m.item(caminho)
+            if it is None:
+                self.subir()
+            elif it.pasta:
+                self.mostrar_pasta(it.caminho)
+            else:
+                self.ver(it)
+
+        def _clique(self, tree, ev):
+            if ev.type == Gdk.EventType.BUTTON_PRESS and ev.button == 3:
+                r = tree.get_path_at_pos(int(ev.x), int(ev.y))
+                sel = tree.get_selection()
+                if r and not sel.path_is_selected(r[0]):
+                    sel.unselect_all()
+                    sel.select_path(r[0])
+                self._menu_contexto(ev)
+                return True
+            if ev.type == Gdk.EventType.BUTTON_PRESS and ev.button == 8:
+                self.voltar()
+                return True
+            return False
+
+        def _menu_contexto(self, ev):
+            sel = self.selecionados()
+            if self.arq is None:
+                return
+            editar = self.arq.pode_editar and self.tarefa is None
+            livre = self.tarefa is None
+            um = len(sel) == 1
+            itens = [
+                ("Abrir pasta" if um and sel[0].pasta else "Ver", (lambda: self._ativar_item(sel[0])) if um and livre
+                 else None),
+                ("Extrair para…", self.extrair_para if livre else None),
+                ("Extrair ao lado do arquivo", (lambda: self.extrair_aqui(selecao=True)) if livre else None),
+                None,
+                ("Renomear… (F2)", self.renomear if um and editar else None),
+                ("Excluir (Delete)", self.excluir if sel and editar else None),
+                ("Adicionar arquivos aqui…", (lambda: self.adicionar_arquivos(False)) if editar else None),
+                None,
+                ("Copiar nome", (lambda: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(
+                    "\n".join(x.caminho for x in sel), -1)) if sel else None),
+                ("Informações", self.informacoes),
+            ]
+            menu = D.menu_de(itens)
+            menu.attach_to_widget(self.tree, None)
+            menu.popup_at_pointer(ev)
+
+        def _ativar_item(self, it):
+            if it.pasta:
+                self.mostrar_pasta(it.caminho)
+            else:
+                self.ver(it)
+
+        def _tecla_lista(self, _w, ev):
+            k = ev.keyval
+            if k == Gdk.KEY_BackSpace:
+                self.subir()
+                return True
+            if k == Gdk.KEY_Delete:
+                self.excluir()
+                return True
+            if k == Gdk.KEY_F2:
+                self.renomear()
+                return True
+            if k == Gdk.KEY_Menu:
+                self._menu_contexto(ev)
+                return True
+            return False
+
+        def _tecla(self, _w, ev):
+            ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+            alt = ev.state & Gdk.ModifierType.MOD1_MASK
+            k = Gdk.keyval_to_lower(ev.keyval)
+            mapa = {Gdk.KEY_o: self.abrir_dialogo, Gdk.KEY_n: lambda: self.escolher_para_compactar(False),
+                    Gdk.KEY_e: self.extrair_para, Gdk.KEY_t: self.testar, Gdk.KEY_f: self.localizar,
+                    Gdk.KEY_i: self.informacoes, Gdk.KEY_w: self.close, Gdk.KEY_q: self.close}
+            if ctrl and k in mapa:
+                if k in (Gdk.KEY_o, Gdk.KEY_n, Gdk.KEY_w, Gdk.KEY_q) or (self.arvore is not None):
+                    mapa[k]()
+                return True
+            if alt and k == Gdk.KEY_Left:
+                self.voltar()
+                return True
+            if alt and k == Gdk.KEY_Up:
+                self.subir()
+                return True
+            if k == Gdk.KEY_Escape and self._busca:
+                self.fechar_busca()
+                return True
+            return False
+
+        # ---------------------------------------------------------------- localizar
+        def localizar(self):
+            if self.arvore is None:
+                return
+            self.busca.show()
+            self.busca.grab_focus()
+
+        def _buscar(self, entrada):
+            texto = entrada.get_text().strip()
+            if self.arvore is None:
+                return
+            if not texto:
+                if self._busca:
+                    self._busca = ""
+                    self._preencher(self.arvore.filhos(self.pasta), subir=bool(self.pasta))
+                    self._migalhas()
+                    self._selecao_mudou()
+                return
+            self._busca = texto
+            self._preencher(self.arvore.buscar(texto), busca=True)
+            self._selecao_mudou()
+
+        def fechar_busca(self):
+            self.busca.set_text("")
+            self.busca.hide()
+            self.tree.grab_focus()
+
+        # ---------------------------------------------------------------- trabalho em segundo plano
+        def executar(self, rotulo, funcao, pronto, abrindo=False):
+            """Roda funcao(tarefa) numa thread, com progresso e Cancelar no aviso. A janela continua
+            respondendo (navegar, localizar, informações); o que mexe no arquivo espera."""
+            if self.tarefa is not None:
+                return
+            self.tarefa = tarefa = A.Tarefa(lambda f, t: GLib.idle_add(self._progresso, tarefa, f, t))
+            self._atualizar()
+            self.avisar(rotulo, "Cancelar", tarefa.cancelar, fixo=True)
+            self.aviso_progresso.set_fraction(0)
+            self.aviso_progresso.show()
+
+            def rodar():
+                try:
+                    r, e = funcao(tarefa), None
+                except Exception as ex:  # noqa: BLE001
+                    r, e = None, ex
+                GLib.idle_add(fim, r, e)
+
+            def fim(r, e):
+                self.tarefa = None
+                self.aviso_progresso.hide()
+                self.esconder_aviso()
+                self._atualizar()
+                pronto(r, e)
+                return False
+            threading.Thread(target=rodar, daemon=True).start()
+
+        def _progresso(self, tarefa, f, texto):
+            if tarefa is not self.tarefa:
+                return False
+            if f is None:
+                self.aviso_progresso.pulse()
+            else:
+                self.aviso_progresso.set_fraction(f)
+            if texto:
+                self.aviso_texto.set_text(texto + ("" if f is None else f"  {f * 100:.0f}%"))
+            return False
+
+        def _repetir_com_senha(self, erro, repetir):
+            """Se o erro for de senha, pergunta e repete. True se tratou."""
+            if not isinstance(erro, (A.SenhaNecessaria, A.SenhaErrada)):
+                return False
+            s = D.pedir_senha(self, os.path.basename(self.arq.caminho),
+                              errada=isinstance(erro, A.SenhaErrada) and bool(self.arq.senha))
+            if s is not None:
+                self.arq.senha = s
+                GLib.idle_add(lambda: repetir() and False)
+            return True
+
+        def _precisa_senha_antes(self, itens):
+            """Pede a senha antes de começar se algum item for cifrado e ainda não houver senha."""
+            if self.arq.senha:
+                return True
+            cifrados = any(it.cifrado for it in (itens if itens is not None else self.arq.itens))
+            if not cifrados:
+                return True
+            s = D.pedir_senha(self, os.path.basename(self.arq.caminho))
+            if s is None:
+                return False
+            self.arq.senha = s
+            return True
+
+        def _recarregar(self):
+            if self.arq is not None:
+                self.abrir(self.arq.caminho, manter=(self.pasta, self._busca))
+
+        # ---------------------------------------------------------------- extrair
+        def _alvo(self, tudo=False):
+            """(itens, base, descrição) do que extrair: a seleção ou tudo."""
+            sel = [] if tudo else self.selecionados()
+            if not sel:
+                return None, "", None
+            return [it.caminho for it in sel], ("" if self._busca else self.pasta), len(sel)
+
+        def extrair_para(self, tudo=False):
+            if self.arvore is None or self.tarefa is not None:
+                return
+            itens, base, n = self._alvo(tudo)
+            pasta_arq = os.path.dirname(self.arq.caminho)
+            if not os.access(pasta_arq, os.W_OK):
+                pasta_arq = os.path.expanduser("~")
+            nome = F.nome_sem_extensao(self.arq.caminho)
+            d = D.DialogoExtrair(self, pasta_arq, nome, n, self.cfg.get("politica", "renomear"),
+                                 self.cfg.get("abrir_pasta", True))
+            # uma pasta só (ou tudo já dentro de uma pasta): não precisa criar outra
+            if (itens is None and self.arvore.raiz_unica()) or (n == 1 and self.selecionados()[0].pasta):
+                d.criar_pasta.set_active(False)
+            v = d.rodar()
+            if v is None:
+                return
+            self.cfg["politica"] = v["politica"]
+            self.cfg["abrir_pasta"] = v["abrir"]
+            try:
+                gravar_cfg(self.cfg)
+            except OSError:
+                pass
+            self._extrair(itens, base, v["destino"], v["politica"], v["abrir"])
+
+        def extrair_aqui(self, selecao=False):
+            """Extrai ao lado do arquivo, no jeito do "Extrair aqui" do Dolphin."""
+            if self.arvore is None or self.tarefa is not None:
+                return
+            itens, base, n = self._alvo(not selecao)
+            pasta = os.path.dirname(self.arq.caminho)
+            if itens is None and not (self.arvore.raiz_unica() or len(self.arvore.por_pasta[""]) == 1):
+                pasta = F.nome_livre(os.path.join(pasta, F.nome_sem_extensao(self.arq.caminho)))
+            self._extrair(itens, base, pasta, "renomear", False)
+
+        def _extrair(self, itens, base, destino, politica, abrir):
+            alvo = self.arvore.descendentes(itens) if itens is not None else None
+            if not self._precisa_senha_antes(alvo):
+                return
+            arq = self.arq
+
+            def pronto(r, erro):
+                if self._repetir_com_senha(erro, lambda: self._extrair(itens, base, destino, politica, abrir)):
+                    return
+                if erro is not None:
+                    if isinstance(erro, A.Cancelado):
+                        self.avisar("Extração cancelada. Nada ficou pela metade no destino.")
+                    else:
+                        self.erro("Não deu para extrair", erro)
+                    return
+                self._resultado_extracao(r, abrir)
+            self.executar(f"Extraindo para {destino.replace(os.path.expanduser('~'), '~', 1)}…",
+                          lambda t: arq.extrair(destino, itens, base, politica, t), pronto)
+
+        def _resultado_extracao(self, r, abrir):
+            uri = GLib.filename_to_uri(r.destino, None)
+            texto = f"Extraído em {r.destino.replace(os.path.expanduser('~'), '~', 1)}"
+            if r.pulados:
+                texto += f" · {r.pulados} já existiam (pulados)"
+            if r.perigosos:
+                texto += f" · {len(r.perigosos)} barrados por segurança"
+                self.avisar(texto, "Detalhes", lambda: D.mensagem(
+                    self, "Itens barrados", "Estes itens tentavam sair da pasta de destino (../, caminho "
+                    "absoluto ou link para fora) e não foram extraídos:", r.perigosos), erro=True)
+            else:
+                self.avisar(texto, "Abrir pasta", lambda: self._abrir_uri(uri))
+            if abrir:
+                self._abrir_uri(uri)
+
+        def _abrir_uri(self, uri):
+            if os.environ.get("GURIM_ARCHIVE_NAO_ABRIR") == "1":      # testes
+                self._aberto = uri
+                return
+            try:
+                Gtk.show_uri_on_window(self, uri, Gdk.CURRENT_TIME)
+            except GLib.Error as e:
+                self.erro("Não deu para abrir", e)
+
+        # ---------------------------------------------------------------- ver
+        def _temp(self, prefixo):
+            import tempfile
+            d = tempfile.mkdtemp(prefix=prefixo, dir=A.pasta_cache())
+            self._temps.append(d)
+            return d
+
+        def _limpar_temps(self):
+            import shutil
+            for m in self._monitores:
+                m.cancel()
+            self._monitores = []
+            for d in self._temps:
+                shutil.rmtree(d, ignore_errors=True)
+            self._temps = []
+
+        def ver(self, it=None):
+            if self.arvore is None or self.tarefa is not None:
+                return
+            if it is None:
+                sel = self.selecionados()
+                if len(sel) != 1:
+                    return
+                it = sel[0]
+            if it.pasta:
+                self.mostrar_pasta(it.caminho)
+                return
+            if not self._precisa_senha_antes([it]):
+                return
+            pasta = self._temp("ver-")
+            arq = self.arq
+
+            def pronto(r, erro):
+                if self._repetir_com_senha(erro, lambda: self.ver(it)):
+                    return
+                if erro is not None:
+                    if not isinstance(erro, A.Cancelado):
+                        self.erro(f"Não deu para abrir {it.nome}", erro)
+                    return
+                caminho = os.path.join(pasta, it.nome)
+                if not os.path.lexists(caminho):
+                    self.erro(f"Não deu para abrir {it.nome}", "o item não saiu do arquivo")
+                    return
+                # arquivo compactado dentro do arquivo: abre aqui mesmo, numa janela nova
+                try:
+                    F.detectar(caminho)
+                    self.get_application().abrir_arquivo(caminho)
+                    return
+                except F.FormatoDesconhecido:
+                    pass
+                if arq.pode_editar:
+                    self._vigiar(caminho, it)
+                self._abrir_uri(GLib.filename_to_uri(caminho, None))
+            self.executar(f"Abrindo {it.nome}…", lambda t: arq.extrair(pasta, [it.caminho], F.pai(it.caminho),
+                                                                        "substituir", t), pronto)
+
+        def _vigiar(self, caminho, it):
+            """O item aberto em outro app foi salvo: oferece atualizar dentro do arquivo."""
+            mon = Gio.File.new_for_path(caminho).monitor_file(Gio.FileMonitorFlags.NONE, None)
+
+            def mudou(_m, _f, _o, evento):
+                if evento == Gio.FileMonitorEvent.CHANGES_DONE_HINT and self.arq is not None:
+                    self.avisar(f"{it.nome} foi alterado.", "Atualizar no arquivo",
+                                lambda: self._atualizar_item(caminho, it), fixo=True)
+            mon.connect("changed", mudou)
+            self._monitores.append(mon)
+
+        def _atualizar_item(self, caminho, it):
+            arq = self.arq
+
+            def pronto(_r, erro):
+                if erro is not None:
+                    self.erro("Não deu para atualizar", erro)
+                    return
+                self.avisar(f"{it.nome} atualizado no arquivo.")
+                self._recarregar()
+            self.executar(f"Atualizando {it.nome}…", lambda t: arq.adicionar([caminho], F.pai(it.caminho), t), pronto)
+
+        # ---------------------------------------------------------------- testar
+        def testar(self):
+            if self.arvore is None or self.tarefa is not None:
+                return
+            if not self._precisa_senha_antes(None):
+                return
+            arq = self.arq
+
+            def pronto(problemas, erro):
+                if self._repetir_com_senha(erro, self.testar):
+                    return
+                if isinstance(erro, A.Cancelado):
+                    return
+                if erro is not None:
+                    D.mensagem(self, "Teste", "Não deu para testar o arquivo.", [str(erro)], erro=True)
+                    return
+                if problemas:
+                    D.mensagem(self, "Problemas encontrados", f"{os.path.basename(arq.caminho)} tem erros:",
+                               problemas, erro=True)
+                else:
+                    self.avisar(f"Nenhum erro encontrado em {os.path.basename(arq.caminho)}.")
+            self.executar("Testando…", lambda t: arq.testar(t), pronto)
+
+        # ---------------------------------------------------------------- editar
+        def adicionar(self):
+            menu = D.menu_de([("Arquivos…", lambda: self.adicionar_arquivos(False)),
+                              ("Pasta…", lambda: self.adicionar_arquivos(True))])
+            menu.attach_to_widget(self.b_adicionar, None)
+            menu.popup_at_widget(self.b_adicionar, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+
+        def _escolher_do_disco(self, pasta, titulo):
+            acao = Gtk.FileChooserAction.SELECT_FOLDER if pasta else Gtk.FileChooserAction.OPEN
+            d = Gtk.FileChooserNative.new(titulo, self, acao, "Escolher", "Cancelar")
+            d.set_select_multiple(True)
+            r = d.run()
+            saida = d.get_filenames() if r == Gtk.ResponseType.ACCEPT else []
+            d.destroy()
+            return saida
+
+        def adicionar_arquivos(self, pasta=False, arquivos=None):
+            if self.arvore is None:
+                self.escolher_para_compactar(pasta)
+                return
+            if self.tarefa is not None or not self.arq.pode_editar:
+                return
+            if arquivos is None:
+                arquivos = self._escolher_do_disco(pasta, f"Adicionar em {os.path.basename(self.arq.caminho)}")
+            if not arquivos:
+                return
+            destino = "" if self._busca else self.pasta
+            existentes = [os.path.basename(a) for a in arquivos
+                          if F.juntar(destino, os.path.basename(a)) in self.arvore.todos]
+            if existentes and not D.confirmar(self, "Substituir?", f"Já existe no arquivo: {', '.join(existentes[:5])}"
+                                              f"{'…' if len(existentes) > 5 else ''}. Substituir?", "Substituir",
+                                              perigoso=True):
+                return
+            if self.arq.tem_cifrados and not self.arq.senha and not self._precisa_senha_antes(None):
+                return
+            arq = self.arq
+
+            def pronto(_r, erro):
+                if self._repetir_com_senha(erro, lambda: self.adicionar_arquivos(pasta, arquivos)):
+                    return
+                if erro is not None:
+                    if not isinstance(erro, A.Cancelado):
+                        self.erro("Não deu para adicionar", erro)
+                    self._recarregar()
+                    return
+                self.avisar(f"{len(arquivos)} {'item adicionado' if len(arquivos) == 1 else 'itens adicionados'}.")
+                self._recarregar()
+            self.executar("Adicionando…", lambda t: arq.adicionar(arquivos, destino, t), pronto)
+
+        def excluir(self):
+            if self.arvore is None or self.tarefa is not None or not self.arq.pode_editar:
+                return
+            sel = self.selecionados()
+            if not sel:
+                return
+            nomes = ", ".join(it.nome for it in sel[:4]) + ("…" if len(sel) > 4 else "")
+            if not D.confirmar(self, "Excluir do arquivo?", f"{nomes} sai{'rão' if len(sel) > 1 else 'rá'} de "
+                               f"{os.path.basename(self.arq.caminho)}. Não dá para desfazer.", "Excluir",
+                               perigoso=True):
+                return
+            arq = self.arq
+            caminhos = [it.caminho for it in sel]
+
+            def pronto(_r, erro):
+                if self._repetir_com_senha(erro, self.excluir):
+                    return
+                if erro is not None and not isinstance(erro, A.Cancelado):
+                    self.erro("Não deu para excluir", erro)
+                else:
+                    self.avisar(f"{len(caminhos)} {'item excluído' if len(caminhos) == 1 else 'itens excluídos'}.")
+                self._recarregar()
+            self.executar("Excluindo…", lambda t: arq.excluir(caminhos, t), pronto)
+
+        def renomear(self):
+            if self.arvore is None or self.tarefa is not None or not self.arq.pode_editar:
+                return
+            sel = self.selecionados()
+            if len(sel) != 1:
+                return
+            it = sel[0]
+            novo = D.perguntar_nome(self, "Renomear", it.nome)
+            if not novo:
+                return
+            alvo = F.juntar(F.pai(it.caminho), novo)
+            if alvo in self.arvore.todos:
+                self.erro("Não deu para renomear", f"já existe {novo}")
+                return
+            arq = self.arq
+
+            def pronto(_r, erro):
+                if self._repetir_com_senha(erro, self.renomear):
+                    return
+                if erro is not None and not isinstance(erro, A.Cancelado):
+                    self.erro("Não deu para renomear", erro)
+                self._recarregar()
+            self.executar("Renomeando…", lambda t: arq.renomear(it.caminho, alvo, t), pronto)
+
+        # ---------------------------------------------------------------- compactar
+        def escolher_para_compactar(self, pasta):
+            arquivos = self._escolher_do_disco(pasta, "Escolha o que compactar")
+            if arquivos:
+                self.compactar(arquivos)
+
+        def compactar(self, arquivos):
+            if self.tarefa is not None:
+                return
+            d = D.DialogoCompactar(self, arquivos, {"formato": self.cfg.get("formato"), "nivel": self.cfg.get("nivel"),
+                                                    "pasta": os.path.dirname(arquivos[0])})
+            v = d.rodar()
+            if v is None:
+                return
+            self.cfg["formato"], self.cfg["nivel"] = v["formato"], v["nivel"]
+            try:
+                gravar_cfg(self.cfg)
+            except OSError:
+                pass
+
+            def fazer(t):
+                if v.get("substituir"):
+                    A._apagar_saida(v["saida"])
+                return A.criar(arquivos, v["saida"], v["formato"], v["nivel"], v["senha"] or None, v["cifrar_nomes"],
+                               v["volume"], v["comentario"], t)
+
+            def pronto(criados, erro):
+                if erro is not None:
+                    if isinstance(erro, A.Cancelado):
+                        self.avisar("Compactação cancelada. O arquivo pela metade foi apagado.")
+                    else:
+                        self.erro("Não deu para compactar", erro)
+                    return
+                if self.arq is None:
+                    self.abrir(criados[0])
+                    if v["senha"]:
+                        self.arq.senha = v["senha"]
+                saida = criados[0] if len(criados) == 1 else f"{len(criados)} volumes"
+                self.avisar(f"Criado: {os.path.basename(saida) if len(criados) == 1 else saida}", "Abrir pasta",
+                            lambda: self._abrir_uri(GLib.filename_to_uri(os.path.dirname(criados[0]), None)))
+            self.executar(f"Compactando em {os.path.basename(v['saida'])}…", fazer, pronto)
+
+        # ---------------------------------------------------------------- arrastar e soltar
+        def _arrastar_dados(self, _tree, _ctx, dados, _info, _tempo):
+            sel = self.selecionados()
+            if not sel or self.arq is None or self.tarefa is not None:
+                return
+            if not self._precisa_senha_antes(self.arvore.descendentes([it.caminho for it in sel])):
+                return
+            pasta = self._temp("arrastar-")
+            base = "" if self._busca else self.pasta
+            caminhos = [it.caminho for it in sel]
+            estado = {"fim": False, "r": None, "e": None}
+            self.avisar("Preparando os itens…", fixo=True)
+
+            def rodar():
+                try:
+                    estado["r"] = self.arq.extrair(pasta, caminhos, base, "renomear", A.Tarefa())
+                except Exception as e:  # noqa: BLE001
+                    estado["e"] = e
+                estado["fim"] = True
+                GLib.idle_add(lambda: False)        # acorda o laço abaixo
+            threading.Thread(target=rodar, daemon=True).start()
+            ctx = GLib.MainContext.default()
+            while not estado["fim"]:
+                ctx.iteration(True)
+            self.esconder_aviso()
+            if estado["e"] is not None:
+                self.erro("Não deu para arrastar", estado["e"])
+                return
+            uris = [GLib.filename_to_uri(c, None) for c in estado["r"].caminhos]
+            dados.set_uris(uris)
+
+        def _soltou(self, _w, ctx, _x, _y, dados, _info, _t):
+            if Gtk.drag_get_source_widget(ctx) is self.tree:
+                return            # arrastou da própria lista e soltou nela
+            arquivos = []
+            for u in dados.get_uris():
+                try:
+                    c, _h = GLib.filename_from_uri(u)
+                    arquivos.append(c)
+                except GLib.Error:
+                    continue
+            if not arquivos:
+                return
+            GLib.idle_add(lambda: self._tratar_soltos(arquivos) and False)
+
+        def _tratar_soltos(self, arquivos):
+            if self.arvore is None or self.arq is None:
+                if len(arquivos) == 1 and os.path.isfile(arquivos[0]):
+                    try:
+                        F.detectar(arquivos[0])
+                        self.abrir(arquivos[0])
+                        return
+                    except F.FormatoDesconhecido:
+                        pass
+                self.compactar(arquivos)
+                return
+            if not self.arq.pode_editar:
+                compactados = []
+                for a in arquivos:
+                    try:
+                        F.detectar(a)
+                        compactados.append(a)
+                    except (F.FormatoDesconhecido, IsADirectoryError):
+                        pass
+                for a in compactados:
+                    self.get_application().abrir_arquivo(a)
+                if not compactados:
+                    self.avisar(f"Arquivos {self.arq.info['nome']} não podem ser alterados. Use Compactar para "
+                                "criar um novo.", erro=True)
+                return
+            destino = "" if self._busca else self.pasta
+            n = len(arquivos)
+            if D.confirmar(self, "Adicionar?", f"{n} {'item' if n == 1 else 'itens'} em "
+                           f"{os.path.basename(self.arq.caminho)}{' / ' + destino if destino else ''}.", "Adicionar"):
+                self.adicionar_arquivos(arquivos=arquivos)
+
+        # ---------------------------------------------------------------- avisos e diálogos
+        def informacoes(self):
+            if self.arvore is None:
+                return
+            sel = self.selecionados()
+            D.dialogo_info(self, self.arq, self.arvore, sel[0] if len(sel) == 1 else None)
+
+        def avisar(self, texto, botao_texto=None, acao=None, fixo=False, erro=False):
+            if self._aviso_id:
+                GLib.source_remove(self._aviso_id)
+                self._aviso_id = 0
+            self.aviso_texto.set_text(texto)
+            sc = self.caixa_aviso.get_style_context()
+            (sc.add_class if erro else sc.remove_class)("erro")
+            self._aviso_acao = acao
+            if botao_texto and acao:
+                self.aviso_botao.set_label(botao_texto)
+                self.aviso_botao.show()
+            else:
+                self.aviso_botao.hide()
+            if not self.aviso_progresso.get_visible() or not fixo:
+                self.aviso_progresso.hide()
+            self.aviso.set_reveal_child(True)
+            if not fixo:      # um disparo só para esconder (nada de timer contínuo)
+                self._aviso_id = GLib.timeout_add_seconds(9 if erro else 6, self.esconder_aviso)
+
+        def esconder_aviso(self):
+            if self._aviso_id:
+                GLib.source_remove(self._aviso_id)
+            self._aviso_id = 0
+            self.aviso.set_reveal_child(False)
+            return False
+
+        def _aviso_clicado(self, *_):
+            a = self._aviso_acao
+            if self.tarefa is None:
+                self.esconder_aviso()
+            if a:
+                a()
+
+        def erro(self, titulo, e):
+            texto = e.message if isinstance(e, GLib.Error) else str(e)
+            print(f"gurim-archive: {titulo}: {texto}", file=sys.stderr)
+            self.avisar(f"{titulo}: {texto}", erro=True)
+
+        def atalhos(self):
+            linhas = [("Ctrl+O / Ctrl+N", "abrir, compactar arquivos novos"), ("Enter / duplo clique", "ver, entrar na pasta"),
+                      ("Backspace, Alt+↑", "pasta acima"), ("Alt+←", "voltar"), ("Ctrl+E", "extrair para"),
+                      ("Ctrl+T", "testar"), ("Ctrl+F", "localizar (aceita * e ?)"), ("Ctrl+I", "informações"),
+                      ("Delete / F2", "excluir, renomear dentro do arquivo"), ("Arrastar", "para fora extrai, para "
+                                                                               "dentro adiciona")]
+            d = D.dialogo_base(self, "Atalhos", ok=None, cancelar=None)
+            d.add_button("Fechar", Gtk.ResponseType.CLOSE)
+            g = Gtk.Grid(row_spacing=6, column_spacing=18)
+            for i, (k, t) in enumerate(linhas):
+                g.attach(D.rotulo(k, "mono"), 0, i, 1, 1)
+                g.attach(D.rotulo(t), 1, i, 1, 1)
+            d.caixa.add(g)
+            d.show_all()
+            d.run()
+            d.destroy()
+
+        def sobre(self):
+            d = Gtk.AboutDialog(transient_for=self, modal=True, program_name=NOME, version=VERSAO,
+                                logo_icon_name="gurim-archive", website="https://gurimos.cloud",
+                                comments="O compactador do Gurim OS.\n7-Zip, tarfile, zstd, xz e lz4.",
+                                license_type=Gtk.License.GPL_3_0)
+            D.estilizar(d)
+            d.run()
+            d.destroy()
+
+    # ------------------------------------------------------------------ aplicação
+    class App(Gtk.Application):
+        def __init__(self):
+            super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+            self.add_main_option("version", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Mostra a versão", None)
+            self.add_main_option("compactar-escolher", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
+                                 "Escolhe arquivos para compactar", None)
+            self._compactar = False
+
+        def do_startup(self):
+            Gtk.Application.do_startup(self)
+            a = Gio.SimpleAction.new("compactar", None)
+            a.connect("activate", lambda *_: GLib.idle_add(self._escolher))
+            self.add_action(a)
+
+        def _escolher(self):
+            j = self.abrir_arquivo_vazio()
+            j.escolher_para_compactar(False)
+            return False
+
+        def do_handle_local_options(self, opcoes):
+            if opcoes.contains("version"):
+                print(f"{NOME} {VERSAO}")
+                return 0
+            if opcoes.contains("compactar-escolher"):
+                self.register(None)
+                if self.get_is_remote():          # já tem um Gurim Archive aberto: ele mostra o diálogo
+                    self.activate_action("compactar", None)
+                    return 0
+                self._compactar = True
+            return -1
+
+        def abrir_arquivo_vazio(self):
+            for j in self.get_windows():
+                if isinstance(j, Janela) and j.arq is None and j.tarefa is None:
+                    j.present()
+                    return j
+            return self.nova_janela()
+
+        def nova_janela(self):
+            j = Janela(self)
+            j.present()
+            return j
+
+        def abrir_arquivo(self, caminho):
+            """Na janela vazia, se houver; senão numa janela nova."""
+            for j in self.get_windows():
+                if isinstance(j, Janela) and j.arq is None and j.tarefa is None:
+                    j.abrir(caminho)
+                    j.present()
+                    return j
+            j = self.nova_janela()
+            j.abrir(caminho)
+            return j
+
+        def do_activate(self):
+            ja = [j for j in self.get_windows() if isinstance(j, Janela)]
+            if ja:
+                ja[0].present()
+            else:
+                self.nova_janela()
+            if self._compactar:
+                self._compactar = False
+                GLib.idle_add(self._escolher)
+
+        def do_open(self, arquivos, _n, _dica):
+            for f in arquivos:
+                if f.get_path():
+                    self.abrir_arquivo(f.get_path())
+
+
+ModeloLista = Janela = App = JanelaProgresso = None
+
+
+# ======================================================================= tarefas com janela (Dolphin)
+def tarefa_com_janela(args):
+    Gtk.Window.set_default_icon_name("gurim-archive")
+    acao = args["acao"]
+    cfg = ler_cfg()
+    estado = {"codigo": 0}
+
+    def rodar_trabalho(titulo, trabalho, pronto):
+        """trabalho(tarefa) numa thread com a janela de progresso; pronto(r, erro) no fim."""
+        tarefa = A.Tarefa()
+        j = JanelaProgresso(titulo, tarefa)
+        tarefa._progresso = lambda f, t: GLib.idle_add(j.progresso, f, t)
+        j.show_all()
+        res = {}
+
+        def fio():
+            try:
+                res["r"] = trabalho(tarefa)
+            except Exception as e:  # noqa: BLE001
+                res["e"] = e
+            GLib.idle_add(Gtk.main_quit)
+        threading.Thread(target=fio, daemon=True).start()
+        Gtk.main()
+        j.destroy()
+        return pronto(res.get("r"), res.get("e"))
+
+    def mostrar_erro(titulo, e):
+        estado["codigo"] = 1
+        if not isinstance(e, A.Cancelado):
+            D.mensagem(None, titulo, str(e), erro=True)
+
+    if acao in ("extrair-aqui", "extrair-para"):
+        destino_base = args.get("destino")
+        if acao == "extrair-para" and not destino_base:
+            varios = len(args["itens"]) > 1
+            d = D.DialogoExtrair(None, os.path.dirname(args["itens"][0]),
+                                 "(nome de cada arquivo)" if varios else F.nome_sem_extensao(args["itens"][0]),
+                                 None, cfg.get("politica", "renomear"), cfg.get("abrir_pasta", True))
+            v = d.rodar()
+            if v is None:
+                return 1
+            escolha = v
+        else:
+            escolha = None
+        for caminho in args["itens"]:
+            senha = None
+            errada = False
+            while True:
+                def trabalho(t, caminho=caminho, senha=senha):
+                    a = A.Arquivo(caminho, senha=senha)
+                    t.progresso(None, "Lendo…", forcar=True)
+                    a.listar(t)
+                    if a.tem_cifrados and not senha:
+                        raise A.SenhaNecessaria("precisa de senha")
+                    if escolha is not None:
+                        destino = escolha["destino"]
+                        if len(args["itens"]) > 1 and escolha["destino"] != escolha["base"]:
+                            destino = os.path.join(escolha["base"], F.nome_sem_extensao(caminho))
+                        return a.extrair(destino, None, "", escolha["politica"], t)
+                    if destino_base:
+                        return a.extrair(destino_base, None, "", "renomear", t)
+                    return A.extrair_aqui(caminho, senha=senha, tarefa=t)
+                r, e = rodar_trabalho(f"Extraindo {os.path.basename(caminho)}", trabalho, lambda r, e: (r, e))
+                if isinstance(e, (A.SenhaNecessaria, A.SenhaErrada)):
+                    senha = D.pedir_senha(None, os.path.basename(caminho), errada=errada or isinstance(e, A.SenhaErrada)
+                                          and senha is not None)
+                    errada = True
+                    if senha is None:
+                        estado["codigo"] = 1
+                        break
+                    continue
+                if e is not None:
+                    mostrar_erro(f"Não deu para extrair {os.path.basename(caminho)}", e)
+                elif r.perigosos:
+                    D.mensagem(None, "Itens barrados", "Estes itens tentavam sair da pasta de destino e não foram "
+                               "extraídos:", r.perigosos, erro=True)
+                if e is None and escolha is not None and escolha.get("abrir"):
+                    try:
+                        Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(r.destino, None), None)
+                    except GLib.Error:
+                        pass
+                break
+        return estado["codigo"]
+
+    if acao == "compactar-como":
+        saida = nome_de_saida(args["itens"], args["formato"])
+        criados, e = rodar_trabalho(f"Compactando {os.path.basename(saida)}",
+                                    lambda t: A.criar(args["itens"], saida, args["formato"], cfg.get("nivel", 5),
+                                                      tarefa=t), lambda r, e: (r, e))
+        if e is not None:
+            mostrar_erro("Não deu para compactar", e)
+        return estado["codigo"]
+
+    if acao == "compactar":
+        d = D.DialogoCompactar(None, args["itens"], {"formato": cfg.get("formato"), "nivel": cfg.get("nivel"),
+                                                     "pasta": os.path.dirname(args["itens"][0])})
+        v = d.rodar()
+        if v is None:
+            return 1
+        cfg["formato"], cfg["nivel"] = v["formato"], v["nivel"]
+        try:
+            gravar_cfg(cfg)
+        except OSError:
+            pass
+
+        def trabalho(t):
+            if v.get("substituir"):
+                A._apagar_saida(v["saida"])
+            return A.criar(args["itens"], v["saida"], v["formato"], v["nivel"], v["senha"] or None, v["cifrar_nomes"],
+                           v["volume"], v["comentario"], t)
+        _c, e = rodar_trabalho(f"Compactando {os.path.basename(v['saida'])}", trabalho, lambda r, e: (r, e))
+        if e is not None:
+            mostrar_erro("Não deu para compactar", e)
+        return estado["codigo"]
+    return 2
+
+
+def main():
+    if "--version" in sys.argv[1:] and len(sys.argv) == 2:
+        print(f"{NOME} {VERSAO}")
+        return 0
+    args = ler_argumentos(sys.argv)
+    if args is not None and args["sem_janela"]:
+        return tarefa_terminal(args)
+    montar_classes()
+    GLib.set_prgname("gurim-archive")
+    GLib.set_application_name(NOME)
+    Gtk.Window.set_default_icon_name("gurim-archive")
+    if args is not None:
+        if not Gtk.init_check()[0]:
+            sys.stderr.write("gurim-archive: sem tela; use --sem-janela\n")
+            return tarefa_terminal(args)
+        win = Gtk.Window()          # só para ligar as cores do motor nos diálogos
+        M.aplicar(win, D.CSS)
+        win.destroy()
+        return tarefa_com_janela(args)
+    return App().run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

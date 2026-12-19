@@ -1,0 +1,16 @@
+[Unit]
+Description=Gurim Smart: troca de arquivos com o app do celular pela rede local
+Documentation=https://gurimos.cloud/atualizacoes/wiki/
+PartOf=graphical-session.target
+After=graphical-session.target network-online.target
+
+[Service]
+ExecStart=/usr/bin/gurim-smart --servico
+Slice=session.slice
+Nice=5
+MemoryHigh=96M
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

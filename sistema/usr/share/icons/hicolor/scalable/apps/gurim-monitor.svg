@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Gurim Monitor: base dos ícones do Gurim (cobalto → marinho), painel de vidro com o gráfico de
+       desempenho e a linha de memória no amarelo do gaturamo -->
+  <defs>
+    <linearGradient id="f" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1F3F8F"/><stop offset="1" stop-color="#0A1430"/>
+    </linearGradient>
+    <linearGradient id="area" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F6B800" stop-opacity="0.55"/><stop offset="1" stop-color="#F6B800" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="p" cx="0.4" cy="0.3" r="0.9">
+      <stop offset="0" stop-color="#FFD54A"/><stop offset="1" stop-color="#F6B800"/>
+    </radialGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#f)"/>
+  <rect x="12.5" y="12.5" width="231" height="231" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.14"/>
+  <!-- painel -->
+  <rect x="44" y="52" width="168" height="112" rx="10" fill="#ffffff" fill-opacity="0.10" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/>
+  <g stroke="#ffffff" stroke-opacity="0.12" stroke-width="2">
+    <line x1="56" y1="80" x2="200" y2="80"/><line x1="56" y1="108" x2="200" y2="108"/><line x1="56" y1="136" x2="200" y2="136"/>
+  </g>
+  <!-- área de memória e linha do processador -->
+  <path d="M56 150 L82 128 L106 136 L130 104 L154 112 L178 82 L200 92 L200 152 L56 152 Z" fill="url(#area)"/>
+  <path d="M56 150 L82 128 L106 136 L130 104 L154 112 L178 82 L200 92" fill="none" stroke="#F6B800" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M56 132 L80 140 L104 118 L128 128 L152 96 L176 104 L200 72" fill="none" stroke="#ffffff" stroke-opacity="0.85" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- barras dos núcleos -->
+  <g fill="#ffffff" fill-opacity="0.16">
+    <rect x="44" y="180" width="34" height="32" rx="6"/><rect x="88" y="180" width="34" height="32" rx="6"/>
+    <rect x="132" y="180" width="34" height="32" rx="6"/><rect x="176" y="180" width="36" height="32" rx="6"/>
+  </g>
+  <g fill="#ffffff" fill-opacity="0.85">
+    <rect x="44" y="196" width="34" height="16" rx="6"/><rect x="88" y="188" width="34" height="24" rx="6"/>
+    <rect x="132" y="202" width="34" height="10" rx="5"/>
+  </g>
+  <rect x="176" y="184" width="36" height="28" rx="6" fill="url(#p)"/>
+</svg>

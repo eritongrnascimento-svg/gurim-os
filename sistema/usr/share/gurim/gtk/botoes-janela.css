@@ -1,0 +1,36 @@
+/* Gurim OS: botões de fechar/minimizar/maximizar das janelas GTK (CSD).
+ * O kde-gtk-config desenha esses botões a partir da decoração do KWin, mas com o tema
+ * Aurorae do Gurim as imagens saem vazias e os botões ficam invisíveis. Aqui eles ganham
+ * as mesmas cores da decoração do Gurim (vermelho, amarelo, verde).
+ * Copiado para ~/.config/gtk-{3,4}.0/gurim-botoes/ e importado pelo gtk.css (gurim-botoes-gtk);
+ * caminhos relativos para valer também dentro dos Flatpak. */
+headerbar button.titlebutton, .titlebar button.titlebutton, windowcontrols > button {
+  min-width: 16px; min-height: 16px; padding: 0; margin: 0 3px;
+  border: none; border-radius: 99px; box-shadow: none; outline: none;
+  background-color: transparent; background-repeat: no-repeat;
+  background-position: center; background-size: 16px 16px;
+  color: transparent; -gtk-icon-shadow: none; }
+headerbar button.titlebutton image, .titlebar button.titlebutton image,
+windowcontrols > button image { opacity: 0; }
+windowcontrols > button > image { background: none; box-shadow: none; }
+
+headerbar button.titlebutton.close, .titlebar button.titlebutton.close { background-image: url("botoes/close.svg"); }
+headerbar button.titlebutton.close:hover, .titlebar button.titlebutton.close:hover { background-image: url("botoes/close-hover.svg"); }
+windowcontrols > button.close { background-image: url("botoes/close.svg"); }
+windowcontrols > button.close:hover { background-image: url("botoes/close-hover.svg"); }
+headerbar button.titlebutton.minimize, .titlebar button.titlebutton.minimize { background-image: url("botoes/minimize.svg"); }
+headerbar button.titlebutton.minimize:hover, .titlebar button.titlebutton.minimize:hover { background-image: url("botoes/minimize-hover.svg"); }
+windowcontrols > button.minimize { background-image: url("botoes/minimize.svg"); }
+windowcontrols > button.minimize:hover { background-image: url("botoes/minimize-hover.svg"); }
+headerbar button.titlebutton.maximize, .titlebar button.titlebutton.maximize { background-image: url("botoes/maximize.svg"); }
+headerbar button.titlebutton.maximize:hover, .titlebar button.titlebutton.maximize:hover { background-image: url("botoes/maximize-hover.svg"); }
+windowcontrols > button.maximize { background-image: url("botoes/maximize.svg"); }
+windowcontrols > button.maximize:hover { background-image: url("botoes/maximize-hover.svg"); }
+.maximized headerbar button.titlebutton.maximize:hover, .maximized .titlebar button.titlebutton.maximize:hover,
+window.maximized windowcontrols > button.maximize:hover { background-image: url("botoes/restore-hover.svg"); }
+headerbar button.titlebutton.close:backdrop:not(:hover),
+windowcontrols > button.close:backdrop:not(:hover),
+headerbar button.titlebutton.minimize:backdrop:not(:hover),
+windowcontrols > button.minimize:backdrop:not(:hover),
+headerbar button.titlebutton.maximize:backdrop:not(:hover),
+windowcontrols > button.maximize:backdrop:not(:hover) { background-image: url("botoes/inativo.svg"); }

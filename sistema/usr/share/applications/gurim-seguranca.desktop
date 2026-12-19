@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Segurança
+Name[en]=Gurim Security
+Comment=Verificações de segurança, firewall, saúde dos discos e temperaturas
+Comment[en]=Security checks, firewall, disk health and temperatures
+Exec=gurim-seguranca
+Icon=gurim-seguranca
+Terminal=false
+Categories=System;Security;Monitor;
+Keywords=segurança;firewall;ibus;digitação;método de entrada;antivírus;smart;disco;temperatura;rootkit;security;
+StartupWMClass=gurim-seguranca

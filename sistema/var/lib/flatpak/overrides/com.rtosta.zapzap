@@ -1,0 +1,6 @@
+[Context]
+devices=dri;!all;
+filesystems=!xdg-documents;!xdg-pictures;!host;!home;xdg-download;
+
+[Session Bus Policy]
+org.freedesktop.Flatpak=none

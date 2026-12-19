@@ -1,0 +1,712 @@
+#!/usr/bin/python3
+"""Gurim Agenda — calendário, alarmes, relógio mundial, cronômetro, temporizador, lembretes e datas especiais.
+
+Barra lateral com as seções; o calendário tem visões de dia, semana, mês e ano, eventos com cores por
+categoria, repetição e aviso antes. Alarmes, temporizadores, lembretes e avisos de evento funcionam com a
+janela fechada: quem toca é o serviço gurim-agenda --servico (unidade systemd --user gurim-agenda.service,
+começa com a sessão e recupera o que passou depois de desligar). Os dados ficam em
+~/.local/share/gurim-agenda/dados.json. Visual "vidro fino" (gurim_motor), claro e escuro.
+
+Uso: gurim-agenda [--pagina calendario|alarmes|relogio|cronometro|temporizador|lembretes|especiais|config]
+     gurim-agenda --servico     (o serviço em segundo plano)
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import date, datetime
+
+sys.path.insert(1, "/usr/lib/gurim")
+
+if "--servico" in sys.argv:
+    import gi
+    from gi.repository import GLib  # noqa: F401
+    import gurim_agenda_servico
+    sys.exit(gurim_agenda_servico.principal())
+
+import gi  # noqa: E402
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+import gurim_agenda_dados as D  # noqa: E402
+
+_cfg = D.ler()["config"]
+if _cfg.get("tema") in ("claro", "escuro") and not os.environ.get("GURIM_TEMA"):
+    os.environ["GURIM_TEMA"] = _cfg["tema"]
+
+import gurim_aparencia as AP  # noqa: E402
+import gurim_motor as M  # noqa: E402
+import gurim_agenda_calendario as CAL  # noqa: E402
+import gurim_agenda_paginas as PG  # noqa: E402
+from gurim_agenda_ui import classe, rotulo  # noqa: E402
+
+NOME = "Gurim Agenda"
+VERSAO = "1.0.1"
+APP_ID = "io.github.gurim.Agenda"
+SECOES = [("calendario", "Calendário", "x-office-calendar-symbolic"),
+          ("alarmes", "Alarmes", "alarm-symbolic"),
+          ("relogio", "Relógio mundial", "mark-location-symbolic"),
+          ("cronometro", "Cronômetro", "chronometer-symbolic"),
+          ("temporizador", "Temporizador", "preferences-system-time-symbolic"),
+          ("lembretes", "Lembretes", "checkbox-checked-symbolic"),
+          ("especiais", "Datas especiais", "starred-symbolic"),
+          ("config", "Configurações", "emblem-system-symbolic")]
+ICONES_RESERVA = {"chronometer-symbolic": "alarm-symbolic", "preferences-system-time-symbolic": "alarm-symbolic",
+                  "mark-location-symbolic": "applications-internet-symbolic"}
+
+CSS = """
+.ga { background-color: @m_pagina; color: @m_texto; }
+.ga.opaco { background-color: @m_opaco; }
+.ga headerbar { background: transparent; border: none; box-shadow: none; min-height: 40px; }
+.ga.opaco headerbar { background-color: @m_opaco; background-image: none; }
+.ga headerbar, .ga headerbar label, .ga headerbar button { color: @m_texto; }
+.ga label { color: @m_texto; }
+.ga-rotulo, .ga label.ga-rotulo { font-family: "JetBrains Mono", monospace; font-size: 7.5pt; letter-spacing: 2px;
+    color: @m_fraco; }
+.ga label.ga-sub, .ga label.ga-item-sub { color: @m_suave; }
+.ga label.ga-item-sub { font-size: 8.5pt; }
+.ga label.ga-item-titulo { font-weight: 600; }
+.ga label.ga-fraco, .ga image.ga-fraco { color: @m_fraco; }
+.ga-mono, .ga label.ga-mono { font-family: "JetBrains Mono", monospace; }
+.ga label.ga-titulo { font-size: 15pt; font-weight: 800; }
+.ga label.ga-medio { font-size: 12pt; font-weight: 700; }
+.ga label.ga-erro { color: @m_perigo; }
+.ga label.ga-ok { color: @m_ok; }
+.ga label.riscado { text-decoration-line: line-through; color: @m_fraco; }
+
+/* barra lateral */
+.ga-lateral { background-color: alpha(@m_texto, 0.03); border-right: 1px solid @m_linha; padding: 8px 6px; }
+.ga-lateral list { background: transparent; }
+.ga-lateral row { background-color: transparent; background-image: none; }
+.ga-lateral row { border-radius: 4px; padding: 7px 10px; margin: 1px 0; color: @m_suave; }
+.ga-lateral row label { color: @m_suave; }
+.ga-lateral row image { color: @m_suave; }
+.ga-lateral row:hover { background-color: @m_card; }
+.ga-lateral row:selected { background-color: @m_card2; box-shadow: inset 2px 0 @m_destaque; }
+.ga-lateral row:selected label { color: @m_texto; font-weight: 700; }
+.ga-lateral row:selected image { color: @m_destaque; }
+.ga-proximo { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 8px 10px; }
+.ga label.ga-proximo-hora { font-family: "JetBrains Mono", monospace; font-size: 15pt; font-weight: 700; }
+
+/* cards */
+.ga-card { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 12px 14px; }
+.ga-card.destaque { border-top: 2px solid @m_destaque; }
+.ga-card.sem-respiro { padding: 6px; }
+.ga-linha-card { background-image: none; background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px;
+    padding: 10px 14px; box-shadow: none; }
+button.ga-linha-card:hover, eventbox.ga-linha-card:hover { border-color: @m_linha2; background-color: @m_card2; }
+.ga-linha-card.desligado label { color: @m_fraco; }
+.ga-linha-card.prio-alta { box-shadow: inset 3px 0 @m_perigo; }
+.ga-linha-card.prio-media { box-shadow: inset 3px 0 @m_aviso; }
+.ga-linha-card.prio-baixa { box-shadow: inset 3px 0 @m_linha2; }
+.ga-tocando { padding: 10px 14px; }
+.ga label.ga-selo { font-family: "JetBrains Mono", monospace; font-size: 7pt; letter-spacing: 1px; padding: 2px 6px;
+    border-radius: 3px; border: 1px solid @m_linha2; color: @m_suave; }
+.ga label.ga-selo.prio2 { color: @m_perigo; border-color: alpha(@m_perigo, 0.5); }
+.ga label.ga-selo.prio1 { color: @m_aviso; border-color: alpha(@m_aviso, 0.5); }
+
+/* números grandes */
+.ga label.ga-hora-grande { font-family: "JetBrains Mono", monospace; font-size: 24pt; font-weight: 700; }
+.ga label.ga-relogio-grande { font-family: "JetBrains Mono", monospace; font-size: 30pt; font-weight: 700; }
+.ga label.ga-relogio { font-family: "JetBrains Mono", monospace; font-size: 22pt; font-weight: 700; }
+.ga label.ga-contagem { font-family: "JetBrains Mono", monospace; font-size: 20pt; font-weight: 800; color: @m_destaque; }
+.ga label.ga-contagem.hoje { font-size: 13pt; }
+.ga label.ga-icone-grande { font-size: 20pt; }
+.ga-hora-campo spinbutton { font-size: 26pt; font-weight: 700; }
+.ga-hora-campo label { font-size: 26pt; }
+
+/* botões */
+.ga button.ga-chip { background-image: none; background-color: transparent;
+    border: 1px solid @m_linha; border-radius: 4px; box-shadow: none; padding: 2px 9px; min-height: 22px; }
+.ga button.ga-chip label { font-family: "JetBrains Mono", monospace; font-size: 7.5pt; letter-spacing: 1px;
+    color: @m_suave; }
+.ga button.ga-chip:hover { border-color: @m_linha2; }
+.ga button.ga-chip:checked { border-color: @m_destaque; background-color: alpha(@m_destaque, 0.10); }
+.ga button.ga-chip:checked label { color: @m_destaque; }
+.ga button.ga-contorno { background-image: none; background-color: transparent; border: 1px solid @m_linha2;
+    border-radius: 4px; box-shadow: none; padding: 4px 10px; }
+.ga button.ga-contorno label { font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1px; }
+.ga button.ga-contorno:hover { border-color: @m_destaque; }
+.ga button.ga-contorno:disabled { opacity: 0.4; }
+.ga button.ga-principal { background-image: none; background-color: @m_destaque; border: 1px solid @m_destaque;
+    border-radius: 4px; box-shadow: none; padding: 4px 12px; }
+.ga button.ga-principal label { color: @m_sobre_destaque; font-family: "JetBrains Mono", monospace; font-size: 8pt;
+    letter-spacing: 1px; font-weight: 700; }
+.ga button.ga-principal:hover { background-color: shade(@m_destaque, 1.08); }
+.ga button.ga-largo { min-width: 110px; }
+.ga button.ga-perigo label { color: @m_perigo; }
+.ga button.ga-plano { background: none; border: none; box-shadow: none; padding: 2px 4px; min-height: 0; }
+.ga button.ga-plano:hover { background-color: @m_card2; }
+.ga button.ga-dia { background-image: none; background-color: transparent; border: 1px solid @m_linha2;
+    border-radius: 99px; min-width: 26px; min-height: 26px; padding: 0; box-shadow: none; }
+.ga button.ga-dia label { font-family: "JetBrains Mono", monospace; font-size: 8pt; color: @m_suave; }
+.ga button.ga-dia:checked { background-color: @m_destaque; border-color: @m_destaque; }
+.ga button.ga-dia:checked label { color: @m_sobre_destaque; font-weight: 700; }
+
+/* campos */
+.ga entry.ga-campo, .ga spinbutton.ga-campo { background-image: none; background-color: @m_campo; color: @m_texto;
+    border: 1px solid @m_linha; border-radius: 4px; box-shadow: none; min-height: 28px; }
+.ga entry.ga-campo { padding: 4px 8px; }
+.ga entry.ga-campo:focus, .ga spinbutton.ga-campo:focus { border-color: @m_destaque; }
+.ga entry.ga-grande { font-size: 13pt; font-weight: 600; }
+.ga .ga-campo-texto { border: 1px solid @m_linha; border-radius: 4px; }
+.ga .ga-campo-texto textview, .ga .ga-campo-texto textview text { background-color: @m_campo; color: @m_texto; }
+.ga combobox button { background-image: none; background-color: @m_campo; color: @m_texto;
+    border: 1px solid @m_linha; border-radius: 4px; box-shadow: none; }
+.ga-resultados { background: transparent; }
+.ga-resultados row { border-radius: 4px; }
+.ga-resultados row:hover { background-color: @m_card2; }
+.ga progressbar.ga-progresso trough { min-height: 4px; background-color: @m_linha; border: none; border-radius: 2px; }
+.ga progressbar.ga-progresso progress { min-height: 4px; background-color: @m_destaque; border: none;
+    border-radius: 2px; }
+.ga scale trough { background-color: @m_linha; }
+.ga scale highlight { background-color: @m_destaque; }
+.ga-volta { padding: 5px 2px; border-bottom: 1px solid @m_linha; }
+
+/* calendário: mês */
+.ga-mes { border-top: 1px solid @m_linha; border-left: 1px solid @m_linha; }
+.ga-celula { border-right: 1px solid @m_linha; border-bottom: 1px solid @m_linha; padding: 4px; }
+.ga-celula:hover { background-color: alpha(@m_texto, 0.03); }
+.ga-celula.fora label.ga-num { color: @m_fraco; }
+.ga-celula.fora { background-color: alpha(@m_texto, 0.015); }
+.ga-celula.escolhido { background-color: alpha(@m_destaque, 0.07); box-shadow: inset 0 0 0 1px alpha(@m_destaque, 0.5); }
+.ga label.ga-num { font-weight: 700; font-size: 9.5pt; padding: 1px 6px; border-radius: 99px; }
+.ga label.ga-num.hoje, .ga label.ga-num-grande.hoje { background-color: @m_destaque; color: @m_sobre_destaque; }
+.ga label.ga-num-grande { font-size: 14pt; font-weight: 800; padding: 0 6px; border-radius: 99px; }
+.ga label.ga-feriado { color: @m_perigo; font-size: 7.5pt; }
+.ga label.ga-comemorativa { color: @m_suave; font-size: 7.5pt; }
+.ga button.ga-pill { background-image: none; border: none; border-left: 3px solid @m_linha2; border-radius: 3px;
+    background-color: @m_card2; box-shadow: none; padding: 1px 5px; min-height: 0; }
+.ga button.ga-pill label { font-size: 8pt; }
+.ga button.ga-mais { background: none; border: none; box-shadow: none; padding: 0 5px; min-height: 0; }
+.ga button.ga-mais label { font-size: 7.5pt; color: @m_suave; }
+.ga button.ga-item-lateral { background: none; border: none; box-shadow: none; padding: 3px 2px; }
+.ga button.ga-item-lateral:hover { background-color: @m_card2; }
+.ga-barrinha { min-width: 3px; border-radius: 2px; background-color: @m_linha2; }
+.ga-ponto { min-width: 10px; min-height: 10px; border-radius: 99px; background-color: @m_linha2; }
+.ga-aviso-rapido { background-color: @m_opaco; border: 1px solid @m_linha2; border-radius: 4px; padding: 8px 14px;
+    margin-bottom: 14px; box-shadow: 0 4px 16px alpha(black, 0.25); }
+.ga.opaco .titlebar, .ga.opaco headerbar.titlebar { background-color: @m_opaco; background-image: none;
+    border: none; box-shadow: none; }
+.ga.opaco .titlebar label { color: @m_texto; }
+.ga-dialogo .dialog-action-area { margin: 0 18px 14px 18px; }
+"""
+
+
+def css_categorias(cfg):
+    cores = {c["id"]: c["cor"] for c in cfg.get("categorias", [])}
+    cores.update({"feriado": D.COR_FERIADO, "especial": D.COR_ESPECIAL, "lembrete": "#0EA5E9",
+                  "comemorativa": "#94A3B8", "outros": cores.get("outros", "#64748B")})
+    r = []
+    for ident, cor in cores.items():
+        r.append(f".ga button.ga-pill.cat-{ident} {{ border-left-color: {cor}; background-color: alpha({cor}, 0.20); }}\n"
+                 f".ga .ga-ponto.cat-{ident}, .ga .ga-barrinha.cat-{ident} {{ background-color: {cor}; }}\n")
+    return "".join(r)
+
+
+class ClienteServico:
+    """Conversa com o serviço em segundo plano pelo barramento de sessão."""
+
+    def __init__(self, ao_mudar):
+        self.tocando = []
+        self.ao_mudar = ao_mudar
+        self.desligado = os.environ.get("GURIM_AGENDA_SEM_SERVICO") == "1"
+        self.bus = None
+        if self.desligado:
+            return
+        try:
+            self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            self.bus.signal_subscribe(None, "io.github.gurim.Agenda.Servico", "Mudou", "/io/github/gurim/Agenda/Servico",
+                                      None, Gio.DBusSignalFlags.NONE, lambda *_: self.ler_estado())
+        except GLib.Error:
+            self.bus = None
+
+    def ativo(self):
+        if not self.bus:
+            return False
+        try:
+            r = self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                   "NameHasOwner", GLib.Variant("(s)", ("io.github.gurim.Agenda.Servico",)),
+                                   GLib.VariantType("(b)"), Gio.DBusCallFlags.NONE, 1000, None)
+            return r.unpack()[0]
+        except GLib.Error:
+            return False
+
+    def ligar(self):
+        """Liga o serviço: pelo systemd (que guarda para as próximas sessões) ou direto."""
+        if self.desligado or self.ativo():
+            return
+        if shutil.which("systemctl"):
+            r = subprocess.run(["systemctl", "--user", "enable", "--now", "gurim-agenda.service"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if r.returncode == 0:
+                return
+        subprocess.Popen([sys.argv[0] if os.path.isabs(sys.argv[0]) else "gurim-agenda", "--servico"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def chamar(self, metodo, params=None):
+        if not self.bus:
+            return None
+        try:
+            r = self.bus.call_sync("io.github.gurim.Agenda.Servico", "/io/github/gurim/Agenda/Servico",
+                                   "io.github.gurim.Agenda.Servico", metodo, params, None,
+                                   Gio.DBusCallFlags.NONE, 2000, None)
+            return r
+        except GLib.Error:
+            return None
+
+    def ler_estado(self):
+        r = self.chamar("Estado")
+        try:
+            self.tocando = json.loads(r.unpack()[0]) if r else []
+        except (ValueError, TypeError):
+            self.tocando = []
+        self.ao_mudar()
+
+
+class Janela(Gtk.ApplicationWindow):
+    def __init__(self, app, pagina=None):
+        super().__init__(application=app, title=NOME)
+        classe(self, "ga")
+        self.set_icon_name("gurim-agenda")
+        self.set_default_size(1180, 760)
+        self.set_size_request(860, 560)
+        M.aplicar(self, CSS)
+        tela = self.get_screen()
+        if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and tela.get_rgba_visual() is not None \
+                and tela.is_composited():
+            self.set_visual(tela.get_rgba_visual())
+            self.set_app_paintable(True)
+        else:
+            classe(self, "opaco")
+        self.css_cat = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self.css_cat,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        self.d = D.ler()
+        self._versao = self.d.get("versao")
+        self._css_categorias()
+        self.servico = ClienteServico(lambda: self._pagina_atual().tique())
+
+        barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+        self.busca = classe(Gtk.SearchEntry(placeholder_text="Procurar (Ctrl+F)", width_chars=24), "ga-campo")
+        self.busca.connect("search-changed", self._buscar)
+        barra.pack_end(self._menu())
+        barra.pack_end(self.busca)
+        barra.show_all()
+        AP.preparar(self, barra, "ga", menus="motor")
+
+        sobre = Gtk.Overlay()
+        AP.adicionar(self, sobre)
+        corpo = Gtk.Box()
+        sobre.add(corpo)
+        # aviso rápido (toast)
+        self.revelador = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP, halign=Gtk.Align.CENTER,
+                                      valign=Gtk.Align.END)
+        self.aviso_rot = rotulo("")
+        caixa_av = classe(Gtk.Box(), "ga-aviso-rapido")
+        caixa_av.pack_start(self.aviso_rot, False, False, 0)
+        self.revelador.add(caixa_av)
+        sobre.add_overlay(self.revelador)
+
+        lateral = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "ga-lateral")
+        lateral.set_size_request(206, -1)
+        self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE)
+        self.linhas = {}
+        tema = Gtk.IconTheme.get_default()
+        for i, (chave, nome, icone) in enumerate(SECOES, 1):
+            r = Gtk.ListBoxRow()
+            r._chave = chave
+            cx = Gtk.Box(spacing=10)
+            if not tema.has_icon(icone):
+                icone = ICONES_RESERVA.get(icone, "view-list-symbolic")
+            cx.pack_start(Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.MENU), False, False, 0)
+            cx.pack_start(rotulo(nome), False, False, 0)
+            r.add(cx)
+            r.set_tooltip_text(f"Ctrl+{i}")
+            self.lista.add(r)
+            self.linhas[chave] = r
+        self.lista.connect("row-selected", self._secao)
+        lateral.pack_start(self.lista, False, False, 0)
+        prox = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2), "ga-proximo")
+        prox.pack_start(rotulo("PRÓXIMO ALARME", "ga-rotulo"), False, False, 0)
+        self.prox_hora = rotulo("—", "ga-proximo-hora")
+        self.prox_sub = rotulo("", "ga-item-sub", ellipsize=True)
+        prox.pack_start(self.prox_hora, False, False, 0)
+        prox.pack_start(self.prox_sub, False, False, 0)
+        ev = Gtk.EventBox()
+        ev.add(prox)
+        ev.connect("button-press-event", lambda *_: self.ir("alarmes") or True)
+        lateral.pack_end(ev, False, False, 0)
+        corpo.pack_start(lateral, False, False, 0)
+
+        self.pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=100,
+                               margin=16, margin_top=6)
+        corpo.pack_start(self.pilha, True, True, 0)
+        self.paginas = {"calendario": CAL.Calendario(self), "alarmes": PG.Alarmes(self),
+                        "relogio": PG.RelogioMundial(self), "cronometro": PG.Cronometro(self),
+                        "temporizador": PG.Temporizador(self), "lembretes": PG.Lembretes(self),
+                        "especiais": PG.Especiais(self), "config": PG.Configuracoes(self), "busca": PG.Busca(self)}
+        for k, p in self.paginas.items():
+            self.pilha.add_named(p, k)
+        self.sujas = set(self.paginas)
+        self._antes_da_busca = "calendario"
+
+        self.connect("key-press-event", self._tecla)
+        M.ao_mudar(lambda *_: self.queue_draw())
+        sobre.show_all()
+        self.revelador.set_reveal_child(False)
+        self.ir(pagina if pagina in self.paginas else "calendario")
+        GLib.timeout_add(1000, self._tique)
+        self._quadro = None
+        self._vigiar_arquivo()
+        self._proximo_alarme()
+        if not self.servico.desligado:
+            GLib.idle_add(self._garantir_servico)
+
+    # ---------------------------------------------------------------- dados
+    def _vigiar_arquivo(self):
+        os.makedirs(D.PASTA, exist_ok=True)
+        self._monitor = Gio.File.new_for_path(D.ARQUIVO).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self._monitor.connect("changed", lambda *_: GLib.timeout_add(150, self._recarregar_do_disco))
+
+    def _recarregar_do_disco(self):
+        novo = D.ler()
+        if novo.get("versao") != self._versao:
+            self.d, self._versao = novo, novo.get("versao")
+            self._mudou_tudo()
+        return False
+
+    def alterar(self, funcao, recarregar=True):
+        self.d, r = D.alterar(funcao)
+        self._versao = self.d.get("versao")
+        if recarregar:
+            self._mudou_tudo()
+        return r
+
+    def _mudou_tudo(self):
+        self._css_categorias()
+        self.sujas = set(self.paginas)
+        self._atualizar_atual()
+        self._proximo_alarme()
+
+    def _css_categorias(self):
+        self.css_cat.load_from_data(css_categorias(self.d["config"]).encode())
+
+    def cor(self, nome):
+        ok, c = self.get_style_context().lookup_color(nome)
+        if ok:
+            return c
+        c = Gdk.RGBA()
+        c.parse(M.TOKENS[M.escuro()].get(nome, "#888888"))
+        return c
+
+    # ---------------------------------------------------------------- navegação
+    def _pagina_atual(self):
+        return self.paginas.get(self.pilha.get_visible_child_name() or "calendario")
+
+    def _atualizar_atual(self):
+        nome = self.pilha.get_visible_child_name()
+        if nome in self.sujas:
+            self.sujas.discard(nome)
+            self.paginas[nome].atualizar()
+
+    def ir(self, chave):
+        r = self.linhas.get(chave)
+        if r is not None and self.lista.get_selected_row() is not r:
+            self.lista.select_row(r)
+            return
+        self.pilha.set_visible_child_name(chave)
+        self._atualizar_atual()
+        self._ligar_quadro()
+
+    def _secao(self, _l, r):
+        if r is None:
+            return
+        if self.busca.get_text():
+            self.busca.set_text("")
+        self.pilha.set_visible_child_name(r._chave)
+        self._atualizar_atual()
+        self._ligar_quadro()
+
+    def _buscar(self, e):
+        t = e.get_text().strip()
+        if t:
+            if self.pilha.get_visible_child_name() != "busca":
+                self._antes_da_busca = self.pilha.get_visible_child_name()
+            self.pilha.set_visible_child_name("busca")
+            self.paginas["busca"].procurar(t)
+        elif self.pilha.get_visible_child_name() == "busca":
+            self.ir(self._antes_da_busca)
+
+    def abrir_item(self, tipo, item, quando=None):
+        if tipo == "evento":
+            cal = self.paginas["calendario"]
+            self.ir("calendario")
+            if quando:
+                cal.ir(quando.date())
+            CAL.editar_evento(self, item, quando)
+        elif tipo == "lembrete":
+            PG.editar_lembrete(self, item)
+        elif tipo == "alarme":
+            PG.editar_alarme(self, item)
+        elif tipo == "especial":
+            PG.editar_especial(self, item)
+        return True
+
+    # ---------------------------------------------------------------- relógio
+    def _tique(self):
+        p = self._pagina_atual()
+        if p:
+            p.tique()
+        seg = datetime.now().second
+        if seg == 0:
+            self._proximo_alarme()
+            if self.pilha.get_visible_child_name() == "calendario":
+                self.paginas["calendario"].grade_horas.queue_draw()
+            self.sujas.update({"alarmes", "calendario"} - {self.pilha.get_visible_child_name()})
+        if self._dia != date.today():
+            self._dia = date.today()
+            self._mudou_tudo()
+        return True
+
+    _dia = date.today()
+    _quadro = None
+
+    def _ligar_quadro(self):
+        quer = (self.pilha.get_visible_child_name() == "cronometro"
+                and self.d["config"].get("cron", {}).get("rodando"))
+        if quer and not self._quadro:
+            self._quadro = GLib.timeout_add(33, self._quadro_cron)
+        elif not quer and self._quadro:
+            GLib.source_remove(self._quadro)
+            self._quadro = None
+
+    def _quadro_cron(self):
+        if self.pilha.get_visible_child_name() != "cronometro" or not self.d["config"].get("cron", {}).get("rodando"):
+            self._quadro = None
+            return False
+        self.paginas["cronometro"].quadro()
+        return True
+
+    def _proximo_alarme(self):
+        p, al = D.proximo_de_todos(self.d)
+        if p:
+            self.prox_hora.set_text(D.hora_texto(p, self.d["config"].get("formato_24h", True)))
+            self.prox_sub.set_text(f"{D.dia_relativo(p.date())} · {al.get('nome') or 'Alarme'}")
+        else:
+            self.prox_hora.set_text("—")
+            self.prox_sub.set_text("nenhum ligado")
+
+    def _garantir_servico(self):
+        if not self.servico.ativo():
+            self.servico.ligar()
+        GLib.timeout_add(1500, lambda: self.servico.ler_estado() and False)
+        return False
+
+    # ---------------------------------------------------------------- avisos, tema, arquivos
+    def aviso(self, texto):
+        self.aviso_rot.set_text(texto)
+        self.revelador.set_reveal_child(True)
+        if getattr(self, "_av_fonte", None):
+            GLib.source_remove(self._av_fonte)
+        self._av_fonte = GLib.timeout_add(3500, self._fechar_aviso)
+
+    def _fechar_aviso(self):
+        self.revelador.set_reveal_child(False)
+        self._av_fonte = None
+        return False
+
+    def aplicar_tema(self):
+        t = self.d["config"].get("tema", "sistema")
+        if t in ("claro", "escuro"):
+            os.environ["GURIM_TEMA"] = t
+        else:
+            os.environ.pop("GURIM_TEMA", None)
+        M._mudou()
+        self.queue_draw()
+
+    def aparencia(self):
+        AP.dialogo(self)
+
+    def _arquivo(self, titulo, salvar, nome=None, filtro=None):
+        d = Gtk.FileChooserNative.new(titulo, self, Gtk.FileChooserAction.SAVE if salvar else Gtk.FileChooserAction.OPEN,
+                                      None, None)
+        if nome:
+            d.set_current_name(nome)
+            d.set_do_overwrite_confirmation(True)
+        if filtro:
+            f = Gtk.FileFilter()
+            f.set_name(filtro[0])
+            for p in filtro[1:]:
+                f.add_pattern(p)
+            d.add_filter(f)
+        r = d.run()
+        caminho = d.get_filename() if r == Gtk.ResponseType.ACCEPT else None
+        d.destroy()
+        return caminho
+
+    def exportar_backup(self):
+        c = self._arquivo("Exportar backup", True, f"gurim-agenda-{date.today().isoformat()}.json",
+                          ("Backup da agenda", "*.json"))
+        if c:
+            with open(c, "w", encoding="utf-8") as f:
+                json.dump(self.d, f, ensure_ascii=False, indent=1)
+            self.aviso("Backup salvo.")
+
+    def restaurar_backup(self):
+        c = self._arquivo("Restaurar backup", False, filtro=("Backup da agenda", "*.json"))
+        if not c:
+            return
+        try:
+            with open(c, encoding="utf-8") as f:
+                novo = json.load(f)
+            if not isinstance(novo, dict) or "eventos" not in novo:
+                raise ValueError
+        except (OSError, ValueError):
+            self.aviso("Esse arquivo não é um backup da Gurim Agenda.")
+            return
+        if not PG.confirmar(self, "Restaurar este backup?", "Os dados atuais serão trocados pelos do backup.",
+                            "Restaurar"):
+            return
+
+        def f(d):
+            d.clear()
+            d.update(D._completar(novo))
+        self.alterar(f)
+        self.aviso("Backup restaurado.")
+
+    def exportar_ics(self):
+        c = self._arquivo("Exportar eventos (.ics)", True, "gurim-agenda.ics", ("Calendário iCalendar", "*.ics"))
+        if c:
+            with open(c, "w", encoding="utf-8", newline="") as f:
+                f.write(D.exportar_ics(self.d))
+            self.aviso(f"{len(self.d['eventos'])} eventos exportados.")
+
+    def importar_ics(self):
+        c = self._arquivo("Importar eventos (.ics)", False, filtro=("Calendário iCalendar", "*.ics"))
+        if not c:
+            return
+        try:
+            with open(c, encoding="utf-8", errors="replace") as f:
+                evs = D.importar_ics(f.read())
+        except OSError:
+            evs = []
+        if not evs:
+            self.aviso("Nenhum evento encontrado nesse arquivo.")
+            return
+        self.alterar(lambda d: d["eventos"].extend(evs))
+        self.aviso(f"{len(evs)} evento{'s' if len(evs) > 1 else ''} importado{'s' if len(evs) > 1 else ''}.")
+
+    # ---------------------------------------------------------------- menu e teclado
+    def _menu(self):
+        menu = Gtk.Menu()
+        for texto, acao in (("Novo evento   Ctrl+N", lambda: (self.ir("calendario"), self.paginas["calendario"].novo())),
+                            ("Novo alarme", lambda: PG.editar_alarme(self, None)),
+                            ("Novo lembrete", lambda: PG.editar_lembrete(self, None)), (None, None),
+                            ("Importar .ics…", self.importar_ics), ("Exportar .ics…", self.exportar_ics),
+                            ("Exportar backup…", self.exportar_backup), (None, None),
+                            ("Atalhos de teclado   F1", self.atalhos),
+                            ("Aparência da janela…", self.aparencia), ("Sobre a Gurim Agenda", self.sobre)):
+            if texto is None:
+                menu.append(Gtk.SeparatorMenuItem())
+                continue
+            it = Gtk.MenuItem(label=texto)
+            it.connect("activate", lambda _i, a=acao: a())
+            menu.append(it)
+        menu.show_all()
+        b = Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.BUTTON))
+        b.set_can_focus(False)
+        classe(b, "ga-plano")
+        return b
+
+    def _tecla(self, _w, ev):
+        nome = Gdk.keyval_name(ev.keyval) or ""
+        ctrl = bool(ev.state & Gdk.ModifierType.CONTROL_MASK)
+        if nome == "F1":
+            self.atalhos()
+            return True
+        if ctrl and nome.isdigit() and 1 <= int(nome) <= len(SECOES):
+            self.ir(SECOES[int(nome) - 1][0])
+            return True
+        if ctrl and nome.lower() == "f":
+            self.busca.grab_focus()
+            return True
+        if ctrl and nome.lower() == "n":
+            self._pagina_atual().novo()
+            return True
+        if nome == "Escape" and self.busca.get_text():
+            self.busca.set_text("")
+            return True
+        if isinstance(self.get_focus(), (Gtk.Entry, Gtk.TextView)):
+            return False
+        p = self._pagina_atual()
+        if p and p.tecla(nome, ctrl):
+            self._ligar_quadro()
+            return True
+        return False
+
+    def atalhos(self):
+        linhas = [("Ctrl+1 … Ctrl+8", "Ir para cada seção da barra lateral"), ("Ctrl+F", "Procurar"),
+                  ("Ctrl+N", "Novo item na seção aberta"), ("Esc", "Fechar a busca"),
+                  ("CALENDÁRIO", None), ("T", "Hoje"), ("← → PgUp PgDn", "Anterior e próximo"),
+                  ("D S M A", "Visão de dia, semana, mês e ano"), ("Clique duplo", "Novo evento no dia ou hora"),
+                  ("CRONÔMETRO", None), ("Espaço", "Iniciar e pausar"), ("V", "Marcar volta"), ("R", "Zerar")]
+        d, g = PG.dialogo(self, "Atalhos de teclado", "Fechar")
+        for b in d.get_action_area().get_children():
+            if d.get_response_for_widget(b) == Gtk.ResponseType.CANCEL:
+                b.hide()
+                b.set_no_show_all(True)
+        for i, (k, t) in enumerate(linhas):
+            if t is None:
+                g.attach(rotulo(k, "ga-rotulo"), 0, i, 2, 1)
+            else:
+                g.attach(rotulo(k, "ga-mono", xalign=1), 0, i, 1, 1)
+                g.attach(rotulo(t, "ga-sub"), 1, i, 1, 1)
+        d.show_all()
+        d.run()
+        d.destroy()
+
+    def sobre(self):
+        d = Gtk.AboutDialog(transient_for=self, modal=True, program_name=NOME, version=VERSAO, logo_icon_name="gurim-agenda",
+                            comments="Calendário, alarmes, relógio mundial, cronômetro, temporizador, lembretes e datas "
+                                     "especiais. Os alarmes tocam mesmo com a janela fechada.",
+                            website="https://gurimos.cloud", website_label="gurimos.cloud",
+                            license_type=Gtk.License.GPL_3_0)
+        d.run()
+        d.destroy()
+
+
+class Aplicacao(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.janela = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        GLib.set_application_name(NOME)
+        Gtk.Window.set_default_icon_name("gurim-agenda")
+
+    def do_command_line(self, linha):
+        args = linha.get_arguments()
+        pagina = None
+        if "--pagina" in args and args.index("--pagina") + 1 < len(args):
+            pagina = args[args.index("--pagina") + 1]
+        if not self.janela:
+            self.janela = Janela(self, pagina)
+        elif pagina:
+            self.janela.ir(pagina)
+        self.janela.present()
+        return 0
+
+    def do_activate(self):
+        if not self.janela:
+            self.janela = Janela(self)
+        self.janela.present()
+
+
+if __name__ == "__main__":
+    sys.exit(Aplicacao().run(sys.argv))

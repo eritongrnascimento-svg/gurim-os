@@ -1,0 +1,148 @@
+#!/bin/bash
+# Gurim OS / Calamares: últimos ajustes no sistema instalado (roda fora do chroot).
+#  - remove o que só existe na sessão live (lista oficial da ISO: casper/filesystem.manifest-remove),
+#    mantendo os pacotes do idioma escolhido, como o instalador do Mint faz;
+#  - remove o Calamares e a configuração dele;
+#  - não deixa resto do /cdrom no apt.
+set -u
+ROOT=${1:?uso: finalizar /caminho/do/alvo}
+[[ $ROOT == /* && $ROOT != / && -d $ROOT/etc ]] || { echo "ERRO: alvo inválido: $ROOT"; exit 1; }
+export DEBIAN_FRONTEND=noninteractive
+na_raiz() { chroot "$ROOT" "$@"; }
+instalado() { na_raiz dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
+
+LANG_ALVO=$(sed -n 's/^LANG=//p' "$ROOT/etc/default/locale" 2>/dev/null | tr -d '"' | head -1)
+LANG_ALVO=${LANG_ALVO:-pt_BR.UTF-8}
+lingua=${LANG_ALVO%%_*}; lingua=${lingua%%.*}                                      # pt
+pais=$(sed -E 's/^[a-z]+_([A-Za-z]+).*/\1/' <<<"$LANG_ALVO" | tr 'A-Z' 'a-z')     # br
+case $lingua in
+    pt) dic="wportuguese wbrazilian" ;; en) dic="wbritish" ;; es) dic="wspanish" ;;
+    fr) dic="wfrench" ;; it) dic="witalian" ;; nl) dic="wdutch" ;; de) dic="wngerman wogerman wswiss" ;;
+    *) dic="" ;;
+esac
+
+do_idioma() {  # o pacote é do idioma escolhido?
+    local p=${1%%:*}
+    [[ " $dic " == *" $p "* ]] && return 0
+    [[ $p =~ -${lingua}(-base)?$ || $p =~ -${lingua}-${pais}$ || $p =~ -${lingua}-${pais}-frami$ ]]
+}
+
+# ------------------------------------------------------------ driver NVIDIA
+# Placa NVIDIA Turing em diante (RTX 20/GTX 16+): driver aberto com módulos pré-compilados e
+# assinados (Secure Boot ok), vindo do pool da ISO, sem internet. Sem o driver no pool ou em
+# placa antiga: tenta pela internet; senão, o gurim-gpu instala no primeiro boot com rede.
+nvidia_ids=$(lspci -nn -d 10de::0300 2>/dev/null; lspci -nn -d 10de::0302 2>/dev/null)
+if [[ -n $nvidia_ids ]]; then
+    moderna=0
+    while read -r id; do
+        [[ -n $id ]] && (( 16#$id >= 0x1e00 )) && moderna=1
+    done < <(grep -oP '\[10de:\K[0-9a-f]{4}(?=\])' <<<"$nvidia_ids")
+    POOL_NV=${GURIM_POOL:-/cdrom/pool}/non-free/n/nvidia-gurim
+    if (( moderna )) && ls "$POOL_NV"/nvidia-driver-*-open_*.deb > /dev/null 2>&1; then
+        echo "Placa NVIDIA encontrada: instalando o driver $(cat "$POOL_NV/SERIE" 2>/dev/null) da ISO"
+        mkdir -p "$ROOT/tmp/gurim-nvidia"
+        cp "$POOL_NV"/*.deb "$ROOT/tmp/gurim-nvidia/"
+        if na_raiz sh -c 'apt-get install -y -q --no-install-recommends /tmp/gurim-nvidia/*.deb'; then
+            echo "Driver NVIDIA instalado"
+        else
+            echo "aviso: driver NVIDIA não instalado agora; o gurim-gpu tenta no primeiro boot"
+        fi
+        rm -rf "$ROOT/tmp/gurim-nvidia"
+    elif curl -fsI --max-time 8 http://archive.ubuntu.com > /dev/null 2>&1; then
+        serie=580
+        if (( moderna )); then
+            serie=$(na_raiz apt-cache search --names-only '^nvidia-driver-[0-9]+-open$' | awk '{print $1}' \
+                | grep -oP '[0-9]+' | sort -n | tail -1)
+            pkgs=("nvidia-driver-$serie-open" "linux-modules-nvidia-$serie-open-generic")
+        else
+            pkgs=("nvidia-driver-$serie" "linux-modules-nvidia-$serie-generic")
+        fi
+        echo "Placa NVIDIA encontrada: baixando ${pkgs[*]}"
+        # DNS da sessão live dentro do sistema instalado, só durante o download
+        mv "$ROOT/etc/resolv.conf" "$ROOT/etc/resolv.conf.gurim-instalador" 2>/dev/null
+        cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null
+        na_raiz apt-get update -q > /dev/null 2>&1
+        na_raiz apt-get install -y -q --no-install-recommends "${pkgs[@]}" \
+            || echo "aviso: driver NVIDIA não instalado agora; o gurim-gpu tenta no primeiro boot"
+        rm -f "$ROOT/etc/resolv.conf"
+        mv "$ROOT/etc/resolv.conf.gurim-instalador" "$ROOT/etc/resolv.conf" 2>/dev/null
+    else
+        echo "Placa NVIDIA encontrada, sem internet: o driver é instalado no primeiro boot com rede"
+    fi
+    # Driver instalado: ajustes já valendo no primeiro login (modeset, cache de shaders, NVAPI).
+    # Marca o gurim-gpu como feito.
+    if na_raiz sh -c 'dpkg -l "nvidia-driver-*" 2>/dev/null | grep -q "^ii"'; then
+        na_raiz gurim-gpu ajustes || echo "aviso: ajustes da NVIDIA ficam para o primeiro boot"
+    fi
+else
+    # Sem placa NVIDIA (AMD, Intel, VM): o painel e o applet da NVIDIA, que a imagem traz para quem
+    # tem a placa, não ficam no menu nem na partida da sessão. Só eles; nada de driver é tocado.
+    sem_nvidia=()
+    for p in nvidia-settings nvidia-prime-applet; do
+        instalado "$p" && sem_nvidia+=("$p")
+    done
+    if ((${#sem_nvidia[@]})); then
+        echo "Sem placa NVIDIA: removendo ${sem_nvidia[*]}"
+        na_raiz apt-get purge -y -q "${sem_nvidia[@]}" || echo "aviso: ${sem_nvidia[*]} ficaram"
+    fi
+fi
+
+# ------------------------------------------------------------ entrada "Gurim OS" no firmware
+# O job bootloader roda grub-install --bootloader-id=ubuntu (o GRUB assinado só procura o
+# grub.cfg em \EFI\ubuntu) e o firmware passa a mostrar "ubuntu". Cria "Gurim OS" apontando
+# para o mesmo shim, no topo da ordem de boot, e só então apaga as entradas "ubuntu" desse disco.
+if [[ -d /sys/firmware/efi ]] && command -v efibootmgr > /dev/null; then
+    esp=$(findmnt -no SOURCE "$ROOT/boot/efi" 2>/dev/null)
+    disco=$( [[ -n $esp ]] && lsblk -no PKNAME "$esp" 2>/dev/null | head -1)
+    part=$( [[ -n $esp ]] && cat "/sys/class/block/${esp##*/}/partition" 2>/dev/null)
+    puuid=$( [[ -n $esp ]] && lsblk -no PARTUUID "$esp" 2>/dev/null | head -1)
+    shim='\EFI\ubuntu\shimx64.efi'
+    if [[ -n $disco && -n $part && -n $puuid && -f $ROOT/boot/efi/EFI/ubuntu/shimx64.efi ]]; then
+        if efibootmgr -q -c -d "/dev/$disco" -p "$part" -L "Gurim OS" -l "$shim"; then
+            for n in $(efibootmgr | grep -i "^Boot[0-9A-F]\{4\}\* ubuntu\s" | grep -i "$puuid" | cut -c5-8); do
+                efibootmgr -q -b "$n" -B
+            done
+            echo "Entrada de boot \"Gurim OS\" criada"
+        else
+            echo "aviso: entrada \"Gurim OS\" não criada; o firmware continua com \"ubuntu\""
+        fi
+    else
+        echo "aviso: partição EFI não identificada; entrada de boot fica como \"ubuntu\""
+    fi
+fi
+# Título "Gurim OS" no menu do GRUB já no primeiro boot (o serviço do Mint só corrige ao desligar)
+t=/usr/share/ubuntu-system-adjustments/systemd/adjust-grub-title
+[[ -x $ROOT$t && -f $ROOT/boot/grub/grub.cfg ]] && na_raiz "$t"
+
+remover=()
+lista=${GURIM_MANIFESTO_REMOVER:-/cdrom/casper/filesystem.manifest-remove}   # o gurim-atualizar-sistema aponta para a ISO nova
+if [[ -f $lista ]]; then
+    while read -r p _; do
+        [[ -z $p ]] && continue
+        do_idioma "$p" && continue
+        instalado "${p%%:*}" && remover+=("${p%%:*}")
+    done < "$lista"
+fi
+for p in calamares calamares-data libcalamares3.3 libcalamaresui3.3; do
+    instalado "$p" && remover+=("$p")
+done
+if ((${#remover[@]})); then
+    echo "Removendo da instalação: ${remover[*]}"
+    na_raiz apt-get purge -y -q "${remover[@]}" || echo "aviso: alguns pacotes da sessão live ficaram"
+    na_raiz apt-get autoremove --purge -y -q || true
+fi
+
+for d in etc/calamares usr/share/calamares usr/lib/gurim/calamares; do
+    [[ -d $ROOT/$d ]] && find "$ROOT/$d" -depth -delete
+done
+rm -f "$ROOT/usr/bin/gurim-instalar" "$ROOT/usr/lib/gurim/gurim-live-tela" \
+      "$ROOT/etc/apt/sources.list.d/cdrom.sources" "$ROOT/etc/apt/sources.list.d/cdrom.list"
+sed -i '/^deb cdrom:/d' "$ROOT/etc/apt/sources.list" 2>/dev/null || true
+
+# Log da instalação guardado no sistema (útil para relatar problemas)
+mkdir -p "$ROOT/var/log/installer"
+for f in /root/.cache/calamares/session.log /home/*/.cache/calamares/session.log; do
+    [[ -f $f ]] && cp "$f" "$ROOT/var/log/installer/calamares.log"
+done
+chmod -R go-rwx "$ROOT/var/log/installer"
+echo "Gurim OS pronto"

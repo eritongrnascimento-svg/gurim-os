@@ -1,0 +1,9 @@
+[Desktop Entry]
+X-KDE-Solid-Predicate=[ StorageDrive.removable == true AND StorageDrive.bus == 'Usb' ]
+Type=Service
+Actions=formatar;
+
+[Desktop Action formatar]
+Name=Formatar com o Gurim Pendrive
+Icon=gurim-pendrive
+Exec=gurim-pendrive --formatar %d

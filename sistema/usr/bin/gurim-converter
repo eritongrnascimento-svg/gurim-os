@@ -1,0 +1,129 @@
+#!/bin/bash
+# Gurim OS — edições e conversões rápidas do menu do Dolphin, sem abrir programas.
+# O resultado fica ao lado do original (o original nunca é alterado).
+#   gurim-converter <ação> arquivo...
+# Imagens: png jpg webp avif metade fullhd redimensionar comprimir girar-direita
+#          girar-esquerda espelhar cinza sem-metadados marca-dagua pdf
+#          borda-<cor> (amarelo azul branco preto escolher) — borda colorida, ~2% do lado menor
+# Vídeos:  mp4 webm mp3 gif comprimir-video 720p sem-audio girar-video quadro
+# Áudio:   audio-mp3 audio-ogg audio-flac
+set -u
+acao=${1:?informe a ação}; shift
+(( $# )) || exit 0
+avisar() { notify-send -a "Gurim" -i "$1" "$2" "$3"; }
+
+saida_livre() {   # saida_livre <base> <ext>: nome que ainda não existe
+    local alvo="$1.$2" n=2
+    while [[ -e $alvo ]]; do alvo="$1 ($n).$2"; n=$((n + 1)); done
+    printf '%s' "$alvo"
+}
+perguntar() {   # perguntar <título> <texto> <padrão>
+    kdialog --title "$1" --inputbox "$2" "$3" 2>/dev/null
+}
+
+# Ações que perguntam algo uma vez para todos os arquivos
+case $acao in
+    redimensionar)
+        medida=$(perguntar "Redimensionar imagens" \
+            "Nova largura em pixels (ex.: 1280) ou porcentagem (ex.: 50%):" "1280") || exit 0
+        [[ $medida =~ ^[0-9]+%?$ ]] || { avisar dialog-error "Redimensionar" "Medida inválida: $medida"; exit 1; } ;;
+    marca-dagua)
+        texto=$(perguntar "Marca d'água" "Texto da marca d'água:" "© $(id -un)") || exit 0
+        [[ -n $texto ]] || exit 0 ;;
+    borda-*)
+        case ${acao#borda-} in
+            amarelo) cor="#F6B800" ;; azul) cor="#1F3F8F" ;; branco) cor="#FFFFFF" ;; preto) cor="#000000" ;;
+            escolher)
+                # cor de destaque do sistema como sugestão
+                sugestao=$(kreadconfig6 --file kdeglobals --group General --key AccentColor 2>/dev/null)
+                [[ $sugestao =~ ^[0-9]+,[0-9]+,[0-9]+ ]] && sugestao=$(printf '#%02X%02X%02X' ${sugestao//,/ }) || sugestao="#F6B800"
+                cor=$(kdialog --title "Borda colorida" --getcolor --default "$sugestao" 2>/dev/null) || exit 0 ;;
+            *) echo "cor desconhecida" >&2; exit 2 ;;
+        esac
+        espessura=$(perguntar "Borda colorida" \
+            "Espessura: porcentagem do lado menor (ex.: 2%) ou pixels (ex.: 20):" "2%") || exit 0
+        [[ $espessura =~ ^[0-9]+(\.[0-9]+)?%?$ ]] || { avisar dialog-error "Borda" "Espessura inválida: $espessura"; exit 1; } ;;
+    pdf)
+        destino=$(saida_livre "$(dirname -- "$1")/Imagens" pdf)
+        if nice magick "$@" -auto-orient "$destino"; then
+            avisar emblem-default "PDF criado" "$# imagem(ns) em $(basename -- "$destino")."
+        else
+            avisar dialog-error "PDF" "Não foi possível juntar as imagens."; rm -f -- "$destino"
+        fi
+        exit 0 ;;
+esac
+
+ok=0; falhas=0
+avisar emblem-synchronizing "Processando" "$# arquivo(s)…"
+for arq in "$@"; do
+    [[ -f $arq ]] || continue
+    base=${arq%.*}; ext=${arq##*.}
+    ff=(nice ffmpeg -nostdin -loglevel error -i "$arq")
+    case $acao in
+        png|jpg|webp|avif)
+                        destino=$(saida_livre "$base" "$acao")
+                        nice magick "$arq" -auto-orient "$destino" ;;
+        metade)         destino=$(saida_livre "$base-metade" "$ext")
+                        nice magick "$arq" -auto-orient -resize 50% "$destino" ;;
+        fullhd)         destino=$(saida_livre "$base-1920" "$ext")
+                        nice magick "$arq" -auto-orient -resize '1920x1920>' "$destino" ;;
+        redimensionar)  destino=$(saida_livre "$base-${medida%\%}" "$ext")
+                        if [[ $medida == *% ]]; then r=$medida; else r="${medida}x"; fi
+                        nice magick "$arq" -auto-orient -resize "$r" "$destino" ;;
+        comprimir)      destino=$(saida_livre "$base-comprimida" jpg)
+                        nice magick "$arq" -auto-orient -strip -resize '2560x2560>' -quality 78 "$destino" ;;
+        girar-direita)  destino=$(saida_livre "$base-girada" "$ext")
+                        nice magick "$arq" -auto-orient -rotate 90 "$destino" ;;
+        girar-esquerda) destino=$(saida_livre "$base-girada" "$ext")
+                        nice magick "$arq" -auto-orient -rotate -90 "$destino" ;;
+        espelhar)       destino=$(saida_livre "$base-espelhada" "$ext")
+                        nice magick "$arq" -auto-orient -flop "$destino" ;;
+        cinza)          destino=$(saida_livre "$base-pb" "$ext")
+                        nice magick "$arq" -auto-orient -colorspace Gray "$destino" ;;
+        sem-metadados)  destino=$(saida_livre "$base-limpa" "$ext")
+                        nice magick "$arq" -auto-orient -strip "$destino" ;;
+        marca-dagua)    destino=$(saida_livre "$base-marca" "$ext")
+                        nice magick "$arq" -auto-orient \
+                            \( -background none -fill 'rgba(255,255,255,0.75)' -stroke 'rgba(0,0,0,0.35)' \
+                               -strokewidth 1 -font DejaVu-Sans-Bold -pointsize 48 label:"$texto" \) \
+                            -gravity southeast -geometry +24+24 -composite "$destino" ;;
+        borda-*)        destino=$(saida_livre "$base-borda" "$ext")
+                        if [[ $espessura == *% ]]; then
+                            read -r w h < <(magick identify -format '%w %h\n' "$arq[0]" 2>/dev/null)
+                            menor=$(( w < h ? w : h ))
+                            px=$(awk -v m="$menor" -v p="${espessura%\%}" 'BEGIN{v=int(m*p/100+0.5); print (v<2?2:v)}')
+                        else
+                            px=$espessura
+                        fi
+                        nice magick "$arq" -auto-orient -bordercolor "$cor" -compose Copy -border "${px}x${px}" "$destino" ;;
+        mp4)            destino=$(saida_livre "$base-convertido" mp4)
+                        "${ff[@]}" -c:v libx264 -preset medium -crf 21 -c:a aac -b:a 192k -movflags +faststart "$destino" ;;
+        webm)           destino=$(saida_livre "$base" webm)
+                        "${ff[@]}" -c:v libvpx-vp9 -crf 32 -b:v 0 -c:a libopus "$destino" ;;
+        comprimir-video) destino=$(saida_livre "$base-comprimido" mp4)
+                        "${ff[@]}" -c:v libx264 -preset slow -crf 28 -c:a aac -b:a 128k -movflags +faststart "$destino" ;;
+        720p)           destino=$(saida_livre "$base-720p" mp4)
+                        "${ff[@]}" -vf "scale=-2:'min(720,ih)'" -c:v libx264 -preset medium -crf 23 -c:a aac -b:a 160k -movflags +faststart "$destino" ;;
+        sem-audio)      destino=$(saida_livre "$base-mudo" "$ext")
+                        "${ff[@]}" -c:v copy -an "$destino" ;;
+        girar-video)    destino=$(saida_livre "$base-girado" mp4)
+                        "${ff[@]}" -vf transpose=1 -c:v libx264 -preset medium -crf 21 -c:a copy -movflags +faststart "$destino" ;;
+        quadro)         destino=$(saida_livre "$base-quadro" jpg)
+                        nice ffmpeg -nostdin -loglevel error -ss 1 -i "$arq" -frames:v 1 -q:v 2 "$destino" ;;
+        mp3|audio-mp3)  destino=$(saida_livre "$base" mp3)
+                        "${ff[@]}" -vn -c:a libmp3lame -q:a 2 "$destino" ;;
+        audio-ogg)      destino=$(saida_livre "$base" ogg)
+                        "${ff[@]}" -vn -c:a libvorbis -q:a 6 "$destino" ;;
+        audio-flac)     destino=$(saida_livre "$base" flac)
+                        "${ff[@]}" -vn -c:a flac "$destino" ;;
+        gif)            destino=$(saida_livre "$base" gif)
+                        "${ff[@]}" -vf "fps=15,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse" "$destino" ;;
+        *) echo "ação desconhecida: $acao" >&2; exit 2 ;;
+    esac
+    if [[ $? -eq 0 ]]; then ok=$((ok + 1)); else falhas=$((falhas + 1)); rm -f -- "$destino"; fi
+done
+if (( falhas )); then
+    avisar dialog-warning "Concluído com falhas" "$ok pronto(s), $falhas com erro."
+else
+    avisar emblem-default "Concluído" "$ok arquivo(s) pronto(s) ao lado dos originais."
+fi

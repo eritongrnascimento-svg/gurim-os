@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim — efeitos de áudio
+Comment=Easy Effects (microfone) e JamesDSP (saída) em segundo plano
+Exec=/usr/libexec/gurim-audio-efeitos
+Icon=audio-card
+NoDisplay=true
+X-KDE-autostart-phase=2

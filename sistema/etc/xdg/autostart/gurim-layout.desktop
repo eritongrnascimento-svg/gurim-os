@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim — layout da área de trabalho no primeiro login
+Exec=gurim-layout --primeiro-login
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-autostart-phase=2

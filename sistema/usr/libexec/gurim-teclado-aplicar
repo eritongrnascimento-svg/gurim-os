@@ -1,0 +1,15 @@
+#!/bin/bash
+# Gurim Teclado — grava a configuração da luz do teclado (via pkexec, polkit io.github.gurim.teclado).
+# Uso: gurim-teclado-aplicar <sempre|seguir|desligado> [notebook-sim|notebook-nao]
+set -eu
+modo=${1:-}
+case $modo in sempre|seguir|desligado) ;; *) echo "modo inválido" >&2; exit 2 ;; esac
+notebook=false
+case ${2:-notebook-nao} in notebook-sim) notebook=true ;; notebook-nao) ;; *) echo "opção inválida" >&2; exit 2 ;; esac
+install -d -m755 /etc/gurim
+printf '{"led": "%s", "notebook": %s}\n' "$modo" "$notebook" > /etc/gurim/teclado.json.tmp
+chmod 644 /etc/gurim/teclado.json.tmp
+mv /etc/gurim/teclado.json.tmp /etc/gurim/teclado.json
+systemctl enable --now gurim-teclado.service >/dev/null 2>&1 || true
+systemctl kill -s HUP gurim-teclado.service >/dev/null 2>&1 || true
+echo "ok"

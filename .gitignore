@@ -1,0 +1,13 @@
+# Artefatos gerados localmente; não são fontes de release.
+/dist/
+/terceiros/
+/pacotes-prontos/
+/pacotes-compilados/
+/temas/base/
+/ilha-gurim/
+/GPU-PRO/
+__pycache__/
+*.py[cod]
+*.iso
+*.deb
+*.log

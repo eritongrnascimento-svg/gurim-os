@@ -1,0 +1,972 @@
+#!/usr/bin/python3
+"""Gurim Segurança — verificações de segurança e monitoramento de saúde (discos e temperaturas).
+
+Recursos de segurança e monitoramento do FlowSetup, portados para o Gurim OS (apt/dpkg).
+A lógica fica em /usr/lib/gurim/gurim_seguranca.py; o que precisa de root passa pelo
+auxiliar /usr/libexec/gurim-seguranca-auxiliar (pkexec, comandos fixos).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/gurim")
+import gurim_seguranca as gs  # noqa: E402
+import gurim_aparencia as AP  # noqa: E402
+
+AMARELO, COBALTO = "#F6B800", "#1F3F8F"
+ESTADO = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")), "gurim")
+ULTIMA = os.path.join(ESTADO, "seguranca-ultima.json")
+REVISADOS = os.path.join(ESTADO, "seguranca-revisados.json")   # {id da verificação: [linhas marcadas]}
+CORES = {gs.GRAVE: "#ff8a80", gs.REVISAR: AMARELO, gs.INFO: "#8fb4ff", gs.OK: "#6fdc8c", gs.LIMITADO: "#a9b1c6"}
+ROTULOS = {gs.GRAVE: "Atenção", gs.REVISAR: "Revisar", gs.INFO: "Informativo", gs.OK: "Tudo certo",
+           gs.LIMITADO: "Não verificado"}
+ORDEM = [gs.GRAVE, gs.REVISAR, gs.LIMITADO, gs.INFO, gs.OK]
+
+CSS = f"""
+.gs {{ background-color: alpha(#0a1430, 0.88); color: #e8ecf6; }}
+.gs.opaco {{ background-color: #0a1430; }}
+.gs headerbar {{ background: transparent; border: none; box-shadow: none; min-height: 40px; }}
+.gs.opaco headerbar {{ background-color: #0a1430; background-image: none; }}
+.gs-titulo {{ font-size: 22pt; font-weight: 800; color: white; }}
+.gs-sub {{ color: alpha(#e8ecf6, 0.70); }}
+.gs-rotulo {{ font-family: "JetBrains Mono", monospace; font-size: 8.5pt; letter-spacing: 2px;
+              color: alpha(#e8ecf6, 0.55); }}
+.gs-card {{ background-color: alpha(white, 0.045); border: 1px solid alpha(white, 0.09);
+            border-radius: 14px; padding: 14px 16px; }}
+.gs-card.{gs.GRAVE} {{ border-color: alpha(#ff8a80, 0.55); background-color: alpha(#ff8a80, 0.06); }}
+.gs-card.{gs.REVISAR} {{ border-color: alpha({AMARELO}, 0.40); }}
+.gs-card.{gs.OK} {{ border-color: alpha(#6fdc8c, 0.30); }}
+.gs-metrica {{ font-size: 26pt; font-weight: 800; }}
+.gs-selo {{ font-size: 8.5pt; font-weight: 800; border-radius: 7px; padding: 2px 9px; }}
+.gs stackswitcher button {{ background: none; border: none; box-shadow: none; color: alpha(white, 0.65);
+                            border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 12px; }}
+.gs stackswitcher button:checked {{ color: white; border-bottom-color: {AMARELO}; }}
+.gs button.gs-primario {{ background-image: none; background-color: {AMARELO}; color: #0c1a42;
+                          font-weight: 800; border: none; border-radius: 10px; padding: 8px 20px; }}
+.gs button.gs-primario:disabled {{ background-color: alpha({AMARELO}, 0.35); color: alpha(#0c1a42, 0.6); }}
+.gs button.gs-secundario {{ background-image: none; background-color: alpha(white, 0.08); color: white;
+                            border: 1px solid alpha(white, 0.12); border-radius: 10px; padding: 7px 14px; }}
+.gs checkbutton check {{ background-image: none; background-color: alpha(white, 0.10);
+                         border: 1px solid alpha(white, 0.25); border-radius: 5px; }}
+.gs checkbutton check:checked {{ background-color: {COBALTO}; border-color: #4f7bd9; }}
+.gs list, .gs list row {{ background-color: transparent; }}
+.gs list {{ border: 1px solid alpha(white, 0.08); border-radius: 10px; padding: 4px; }}
+.gs list row:hover {{ background-color: alpha(white, 0.05); }}
+.gs list row:selected {{ background-color: alpha(#4f7bd9, 0.35); }}
+.gs-mono {{ font-family: "JetBrains Mono", monospace; font-size: 9pt; color: alpha(#e8ecf6, 0.85); }}
+.gs expander title {{ color: alpha(#e8ecf6, 0.8); }}
+.gs progressbar trough {{ min-height: 8px; border-radius: 5px; background-color: alpha(white, 0.10); border: none; }}
+.gs progressbar progress {{ min-height: 8px; border-radius: 5px; border: none;
+    background-image: linear-gradient(90deg, #4f7bd9, {AMARELO}); }}
+.gs-barra-temp trough {{ min-height: 6px; }}
+.gs-selo.fw-allow {{ background-color: alpha(#6fdc8c, 0.18); color: #6fdc8c; }}
+.gs-selo.fw-deny, .gs-selo.fw-reject {{ background-color: alpha(#ff8a80, 0.18); color: #ff8a80; }}
+.gs-selo.fw-limit {{ background-color: alpha({AMARELO}, 0.18); color: {AMARELO}; }}
+.gs-selo.boot-atual {{ background-color: alpha(#8fb4ff, 0.20); color: #8fb4ff; }}
+.gs-selo.boot-valida {{ background-color: alpha(#6fdc8c, 0.18); color: #6fdc8c; }}
+.gs-selo.boot-invalida {{ background-color: alpha(#ff8a80, 0.18); color: #ff8a80; }}
+.gs-selo.boot-duplicada {{ background-color: alpha({AMARELO}, 0.18); color: {AMARELO}; }}
+.gs-selo.boot-firmware {{ background-color: alpha(#a9b1c6, 0.16); color: #a9b1c6; }}
+.gs-boot-linha {{ padding: 8px 0; border-top: 1px solid alpha(white, 0.06); }}
+.gs entry, .gs combobox button {{ background-image: none; background-color: alpha(white, 0.06); color: #e8ecf6;
+                                  border: 1px solid alpha(white, 0.14); border-radius: 8px; }}
+.gs textview, .gs textview text {{ background-color: alpha(black, 0.25); color: #e8ecf6; }}
+.gs button.gs-escolher {{ background-image: none; background-color: alpha(white, 0.06); color: #e8ecf6;
+                         border: 1px solid alpha(white, 0.14); border-radius: 8px; padding: 4px 10px; }}
+.gs button.gs-escolher:hover {{ background-color: alpha(white, 0.10); }}
+.gs popover.gs-programas {{ background-color: #0a1430; color: #e8ecf6; border: 1px solid alpha(white, 0.18);
+                           border-radius: 10px; box-shadow: 0 8px 24px alpha(black, 0.45); }}
+.gs popover.gs-programas list, .gs popover.gs-programas row {{ background-color: transparent; color: #e8ecf6; }}
+.gs popover.gs-programas row {{ border-radius: 6px; }}
+.gs popover.gs-programas row:hover {{ background-color: alpha({AMARELO}, 0.16); }}
+"""
+
+
+def rotulo(texto, classe="", xalign=0.0, wrap=True, markup=False, selecionavel=False):
+    l = Gtk.Label(xalign=xalign)
+    (l.set_markup if markup else l.set_text)(texto)
+    l.set_line_wrap(wrap)
+    if wrap:
+        l.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    l.set_selectable(selecionavel)
+    for c in classe.split():
+        l.get_style_context().add_class(c)
+    return l
+
+
+def botao(texto, classe, acao):
+    b = Gtk.Button(label=texto)
+    b.get_style_context().add_class(classe)
+    b.connect("clicked", lambda *_: acao())
+    return b
+
+
+def selo(situacao):
+    s = rotulo(ROTULOS[situacao], "gs-selo", wrap=False)
+    cor = CORES[situacao]
+    prov = Gtk.CssProvider()
+    prov.load_from_data(f"label {{ color: {cor}; background-color: alpha({cor}, 0.16); }}".encode())
+    s.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    s.set_valign(Gtk.Align.CENTER)
+    return s
+
+
+def ler_revisados():
+    try:
+        with open(REVISADOS, encoding="utf-8") as f:
+            return {k: set(v) for k, v in json.load(f).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def gravar_revisados(rev):
+    os.makedirs(ESTADO, exist_ok=True)
+    with open(REVISADOS + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({k: sorted(v) for k, v in rev.items() if v}, f, ensure_ascii=False, indent=1)
+    os.chmod(REVISADOS + ".tmp", 0o600)
+    os.replace(REVISADOS + ".tmp", REVISADOS)
+
+
+def linhas_de(r):
+    """Cada linha da evidência é um item da lista de revisão."""
+    vistas, itens = set(), []
+    for l in (r.evidencia or "").splitlines():
+        l = l.rstrip()
+        if l.strip() and l not in vistas:
+            vistas.add(l)
+            itens.append(l)
+    return itens[:3000]
+
+
+def card(classe=""):
+    c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    for k in ("gs-card " + classe).split():
+        c.get_style_context().add_class(k)
+    return c
+
+
+class Acesso:
+    """Aba "Proteção e acesso": impressão digital (antes no Fingwit), idiomas e métodos de entrada.
+    O firewall tem a página própria (gurim_firewall)."""
+
+    DEDOS = [("right-index-finger", "Indicador direito"), ("right-thumb", "Polegar direito"),
+             ("right-middle-finger", "Médio direito"), ("left-index-finger", "Indicador esquerdo"),
+             ("left-thumb", "Polegar esquerdo"), ("left-middle-finger", "Médio esquerdo")]
+
+    def pagina_acesso(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        caixa.pack_start(rotulo("PROTEÇÃO E ACESSO", "gs-rotulo"), False, False, 0)
+        caixa.pack_start(rotulo("Impressão digital e idiomas", "gs-titulo"), False, False, 0)
+
+        # ---------------- impressão digital
+        dg = card()
+        dg.pack_start(rotulo("<b>Impressão digital</b>", markup=True, wrap=False), False, False, 0)
+        self.dg_estado = rotulo("", "gs-sub")
+        dg.pack_start(self.dg_estado, False, False, 0)
+        linha = Gtk.Box(spacing=8)
+        self.dg_dedo = Gtk.ComboBoxText()
+        for k, t in self.DEDOS:
+            self.dg_dedo.append(k, t)
+        self.dg_dedo.set_active(0)
+        linha.pack_start(self.dg_dedo, False, False, 0)
+        self.dg_btn = botao("Cadastrar dedo", "gs-primario", self.dg_cadastrar)
+        linha.pack_start(self.dg_btn, False, False, 0)
+        linha.pack_start(botao("Apagar todas as digitais", "gs-secundario", self.dg_apagar), False, False, 0)
+        dg.pack_start(linha, False, False, 0)
+        login = Gtk.Box(spacing=14)
+        tx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        tx.pack_start(rotulo("Usar a digital para entrar e confirmar a senha", wrap=False), False, False, 0)
+        tx.pack_start(rotulo("Na tela de bloqueio, no sudo e nas janelas de senha. A senha continua valendo.",
+                             "gs-sub"), False, False, 0)
+        login.pack_start(tx, True, True, 0)
+        self.dg_login = Gtk.Switch(valign=Gtk.Align.CENTER, active=self.dg_login_ligado())
+        self.dg_login.connect("state-set", self.dg_alternar_login)
+        login.pack_end(self.dg_login, False, False, 0)
+        dg.pack_start(login, False, False, 0)
+        caixa.pack_start(dg, False, False, 0)
+        GLib.idle_add(self.dg_atualizar)
+
+        # ---------------- idiomas e entrada
+        idi = card()
+        idi.pack_start(rotulo("<b>Idiomas e digitação</b>", markup=True, wrap=False), False, False, 0)
+        idi.pack_start(rotulo("Idioma do sistema, formatos (data, moeda) e métodos de entrada para escrever em "
+                              "outros alfabetos (japonês, chinês, emojis).", "gs-sub"), False, False, 0)
+        lin = Gtk.Box(spacing=8)
+        for texto, cmd in (("Idioma e formatos", ["systemsettings", "kcm_regionandlang"]),
+                           ("Pacotes de idioma", ["mintlocale"]),
+                           ("Métodos de entrada", None),
+                           ("Teclado", ["gurim-teclado"])):
+            if cmd is None:
+                lin.pack_start(botao(texto, "gs-secundario",
+                                     lambda: self.paginas.set_visible_child_name("digitacao")), False, False, 0)
+            elif shutil.which(cmd[0]):
+                lin.pack_start(botao(texto, "gs-secundario",
+                                     lambda c=cmd: subprocess.Popen(c, start_new_session=True)), False, False, 0)
+        idi.pack_start(lin, False, False, 0)
+        caixa.pack_start(idi, False, False, 0)
+        return caixa
+
+    def pagina_digitacao(self):
+        """Métodos de entrada (IBus): antes na janela "Preferências do IBus" (ibus-setup)."""
+        import gurim_ibus
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        caixa.pack_start(rotulo("DIGITAÇÃO", "gs-rotulo"), False, False, 0)
+        caixa.pack_start(rotulo("Métodos de entrada e emojis", "gs-titulo"), False, False, 0)
+        caixa.pack_start(gurim_ibus.PainelIBus(rotulo, botao, card,
+                                               lambda *a, tempo=1800: gs.auxiliar(*a, tempo=tempo)),
+                         False, False, 0)
+        return caixa
+
+    # impressão digital (fprintd: cada usuário cuida das próprias digitais, sem senha de administrador)
+    def dg_atualizar(self):
+        if not shutil.which("fprintd-list"):
+            self.dg_estado.set_text("O suporte a leitor de digital (fprintd) não está instalado.")
+            return False
+
+        def tarefa():
+            r = subprocess.run(["fprintd-list", os.environ.get("USER", "")], capture_output=True, text=True)
+            GLib.idle_add(fim, r.stdout + r.stderr)
+
+        def fim(saida):
+            if "No devices available" in saida or "No devices" in saida:
+                self.dg_estado.set_text("Nenhum leitor de digital encontrado neste computador.")
+                self.dg_btn.set_sensitive(False)
+                return False
+            nomes = dict(self.DEDOS)
+            dedos = [nomes.get(d, d) for d in re.findall(r"#\d+:\s*(\S+)", saida)]
+            self.dg_estado.set_text(("Digitais cadastradas: " + ", ".join(dedos)) if dedos
+                                    else "Nenhuma digital cadastrada ainda.")
+            return False
+        threading.Thread(target=tarefa, daemon=True).start()
+        return False
+
+    def dg_cadastrar(self):
+        dedo = self.dg_dedo.get_active_id()
+        self.dg_btn.set_sensitive(False)
+        self.dg_estado.set_text("Encoste o dedo no leitor e tire, várias vezes, até terminar…")
+        traducao = {"enroll-stage-passed": "Leitura aceita. De novo…",
+                    "enroll-retry-scan": "Não leu direito. Tente de novo.",
+                    "enroll-swipe-too-short": "Passou rápido demais. De novo.",
+                    "enroll-finger-not-centered": "Centralize o dedo e tente de novo.",
+                    "enroll-remove-and-retry": "Tire o dedo e encoste de novo.",
+                    "enroll-completed": "Digital cadastrada.",
+                    "enroll-duplicate": "Essa digital já está cadastrada.",
+                    "enroll-failed": "Não deu certo. Tente de novo."}
+
+        def tarefa():
+            p = subprocess.Popen(["fprintd-enroll", "-f", dedo], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+            for linha in p.stdout:
+                for chave, texto in traducao.items():
+                    if chave in linha:
+                        GLib.idle_add(self.dg_estado.set_text, texto)
+            p.wait()
+            GLib.idle_add(fim)
+
+        def fim():
+            self.dg_btn.set_sensitive(True)
+            GLib.timeout_add_seconds(2, self.dg_atualizar)
+            return False
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def dg_apagar(self):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.NONE, text="Apagar todas as suas digitais?")
+        d.format_secondary_text("Você continua entrando com a senha. Dá para cadastrar de novo depois.")
+        d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Apagar", Gtk.ResponseType.OK)
+        ok = d.run() == Gtk.ResponseType.OK
+        d.destroy()
+        if ok:
+            subprocess.run(["fprintd-delete", os.environ.get("USER", "")], capture_output=True)
+            self.dg_atualizar()
+
+    @staticmethod
+    def dg_login_ligado():
+        try:
+            return "pam_fprintd" in open("/etc/pam.d/common-auth", encoding="utf-8").read()
+        except OSError:
+            return False
+
+    def dg_alternar_login(self, sw, ligar):
+        def tarefa():
+            c, out, err = gs.auxiliar("digital-login", "ligar" if ligar else "desligar", tempo=120)
+            GLib.idle_add(fim, c, out + err)
+
+        def fim(c, saida):
+            if c:
+                self.aviso("A senha não foi confirmada." if gs.negou_senha(c)
+                           else f"Não deu certo:\n{saida.strip()[-600:]}")
+            sw.set_state(self.dg_login_ligado())
+            return False
+        threading.Thread(target=tarefa, daemon=True).start()
+        return True   # o estado só muda depois de confirmar
+
+
+class Janela(Acesso, Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Gurim Segurança")
+        self.set_default_size(1000, 720)
+        self.set_icon_name("gurim-seguranca")
+        self.get_style_context().add_class("gs")
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS.encode())
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        tela = self.get_screen()
+        # Gurim: apps nossos ficam opacos em azul-marinho (sem compositor por trás: nada de janela
+        # nítida atrás, faixa branca na barra ou rastro). GURIM_APPS_TRANSLUCIDOS=1 volta o vidro.
+        if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and tela.get_rgba_visual() is not None and tela.is_composited():
+            self.set_visual(tela.get_rgba_visual())
+            self.set_app_paintable(True)
+        else:
+            self.get_style_context().add_class("opaco")
+
+        self.resultados = {}
+        self.revisados = ler_revisados()
+        self.cancelar = False
+        self.rodando = False
+
+        barra = Gtk.HeaderBar(show_close_button=True)
+        AP.botao(barra, self)
+        AP.preparar(self, barra, "gs")
+        self.paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        barra.set_custom_title(Gtk.StackSwitcher(stack=self.paginas))
+        monitor = shutil.which("gurim-monitor") or shutil.which("plasma-systemmonitor")
+        if monitor:
+            barra.pack_end(botao("Monitor do sistema", "gs-secundario",
+                                 lambda: subprocess.Popen([monitor], start_new_session=True)))
+
+        self.paginas.add_titled(self.rolavel(self.pagina_seguranca()), "seguranca", "Segurança")
+        self.paginas.add_titled(self.rolavel(self.pagina_saude()), "saude", "Saúde do hardware")
+        import gurim_firewall
+        self.firewall = gurim_firewall.PaginaFirewall(self)
+        self.paginas.add_titled(self.rolavel(self.firewall), "firewall", "Firewall")
+        import gurim_boot
+        self.boot = gurim_boot.PaginaBoot(self)
+        self.paginas.add_titled(self.rolavel(self.boot), "boot", "Boot")
+        self.paginas.add_titled(self.rolavel(self.pagina_acesso()), "acesso", "Proteção e acesso")
+        self.paginas.add_titled(self.rolavel(self.pagina_digitacao()), "digitacao", "Digitação")
+        AP.adicionar(self, self.paginas)
+        self.show_all()
+        self.barra_prog.hide()
+        self.carregar_ultima()
+        GLib.timeout_add_seconds(3, self.atualizar_sensores)
+        self.atualizar_sensores()
+
+    @staticmethod
+    def rolavel(filho):
+        s = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=28)
+        caixa.pack_start(filho, True, True, 0)
+        s.add(caixa)
+        return s
+
+    # ================================================================== segurança
+    def pagina_seguranca(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        caixa.pack_start(rotulo("SEGURANÇA", "gs-rotulo"), False, False, 0)
+        caixa.pack_start(rotulo("Como está a proteção do seu computador", "gs-titulo"), False, False, 0)
+        caixa.pack_start(rotulo("Cada verificação explica o que encontrou, mostra a evidência e diz o que fazer. "
+                                "Nada é apagado nem alterado sem você pedir. Nenhuma ferramenta garante "
+                                "ausência total de ameaças.", "gs-sub"), False, False, 0)
+
+        # resumo: contagem por situação
+        self.resumo = Gtk.Box(spacing=12, homogeneous=True)
+        self.metricas = {}
+        for sit in (gs.GRAVE, gs.REVISAR, gs.OK):
+            c = card(sit)
+            n = rotulo("—", "gs-metrica", wrap=False)
+            prov = Gtk.CssProvider()
+            prov.load_from_data(f"label {{ color: {CORES[sit]}; }}".encode())
+            n.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            c.pack_start(n, False, False, 0)
+            c.pack_start(rotulo({gs.GRAVE: "pedem atenção", gs.REVISAR: "para revisar",
+                                 gs.OK: "tudo certo"}[sit], "gs-sub", wrap=False), False, False, 0)
+            self.metricas[sit] = n
+            self.resumo.pack_start(c, True, True, 0)
+        caixa.pack_start(self.resumo, False, False, 0)
+        self.quando = rotulo("Nenhuma verificação feita ainda.", "gs-sub")
+        caixa.pack_start(self.quando, False, False, 0)
+
+        # escolha das verificações
+        escolha = card()
+        escolha.pack_start(rotulo("O que verificar", wrap=False, markup=True), False, False, 0)
+        grade = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3,
+                            min_children_per_line=1, column_spacing=12, row_spacing=4, homogeneous=True)
+        self.marcas = {}
+        for v in gs.VERIFICACOES:
+            cb = Gtk.CheckButton(label=v.nome + (" (senha)" if v.admin else ""), active=v.padrao)
+            cb.set_tooltip_text(v.descricao)
+            self.marcas[v.id] = cb
+            grade.add(cb)
+        escolha.pack_start(grade, False, False, 0)
+        acoes = Gtk.Box(spacing=8)
+        self.btn_verificar = botao("Verificar agora", "gs-primario", self.verificar)
+        self.btn_cancelar = botao("Cancelar", "gs-secundario", self.parar)
+        self.btn_cancelar.set_sensitive(False)
+        acoes.pack_start(self.btn_verificar, False, False, 0)
+        acoes.pack_start(self.btn_cancelar, False, False, 0)
+        acoes.pack_end(botao("Exportar relatório", "gs-secundario", self.exportar), False, False, 0)
+        if shutil.which("freshclam"):
+            acoes.pack_end(botao("Atualizar base do ClamAV", "gs-secundario",
+                                 lambda: self.admin(["clamav-base"], "Base do ClamAV atualizada.")), False, False, 0)
+        escolha.pack_start(acoes, False, False, 0)
+        self.barra_prog = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.prog_texto = rotulo("", "gs-sub", wrap=False)
+        self.prog = Gtk.ProgressBar()
+        self.barra_prog.pack_start(self.prog_texto, False, False, 0)
+        self.barra_prog.pack_start(self.prog, False, False, 0)
+        escolha.pack_start(self.barra_prog, False, False, 0)
+        caixa.pack_start(escolha, False, False, 0)
+
+        self.lista = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        caixa.pack_start(self.lista, False, False, 0)
+        return caixa
+
+    def verificar(self):
+        ids = [i for i, cb in self.marcas.items() if cb.get_active()]
+        if not ids or self.rodando:
+            return
+        self.rodando, self.cancelar = True, False
+        self.btn_verificar.set_sensitive(False)
+        self.btn_cancelar.set_sensitive(True)
+        self.barra_prog.show_all()
+        self.resultados = {}
+        self.redesenhar()
+
+        def tarefa():
+            for n, i in enumerate(ids):
+                if self.cancelar:
+                    break
+                GLib.idle_add(self.progresso, n / len(ids), f"Verificando: {gs.POR_ID[i].nome}…")
+                r = gs.verificar(i, lambda: self.cancelar)
+                GLib.idle_add(self.chegou, r)
+            GLib.idle_add(self.terminou)
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def parar(self):
+        self.cancelar = True
+        self.prog_texto.set_text("Cancelando…")
+
+    def progresso(self, f, texto):
+        self.prog.set_fraction(f)
+        self.prog_texto.set_text(f"{texto}  {round(f * 100)}%")
+
+    def chegou(self, r):
+        self.resultados[r.id] = r
+        self.redesenhar()
+
+    def terminou(self):
+        self.rodando = False
+        self.btn_verificar.set_sensitive(True)
+        self.btn_cancelar.set_sensitive(False)
+        self.barra_prog.hide()
+        self.quando.set_text(("Verificação cancelada — resultados parciais. " if self.cancelar else "")
+                             + "Última verificação: " + time.strftime("%d/%m/%Y %H:%M"))
+        self.salvar_ultima()
+
+    def redesenhar(self):
+        for f in self.lista.get_children():
+            self.lista.remove(f)
+        contagem = {s: 0 for s in ORDEM}
+        for r in sorted(self.resultados.values(), key=lambda r: ORDEM.index(self.situacao(r))):
+            contagem[self.situacao(r)] += 1
+            self.lista.pack_start(self.cartao(r), False, False, 0)
+        for sit, n in self.metricas.items():
+            n.set_text(str(contagem[sit]) if self.resultados else "—")
+        self.lista.show_all()
+
+    def pendentes(self, r):
+        feitos = self.revisados.get(r.id, set())
+        return [l for l in linhas_de(r) if l not in feitos]
+
+    def situacao(self, r):
+        """Com todos os itens marcados como revisados, a verificação conta como "Tudo certo"."""
+        if r.situacao in (gs.GRAVE, gs.REVISAR, gs.INFO) and linhas_de(r) and not self.pendentes(r):
+            return gs.OK
+        return r.situacao
+
+    def cartao(self, r):
+        sit = self.situacao(r)
+        c = card(sit)
+        topo = Gtk.Box(spacing=10)
+        nome = rotulo(f"<b>{GLib.markup_escape_text(r.nome)}</b>", wrap=False, markup=True)
+        topo.pack_start(nome, False, False, 0)
+        topo.pack_start(selo(sit), False, False, 0)
+        total, falta = len(linhas_de(r)), len(self.pendentes(r))
+        titulo = r.titulo
+        if sit != r.situacao:
+            titulo = f"Revisado por você ({total} item(ns))"
+        elif r.situacao != gs.OK and total and falta < total:
+            titulo = f"{r.titulo} · {falta} de {total} para revisar"
+        topo.pack_end(rotulo(titulo, "gs-sub", xalign=1, wrap=False), False, False, 0)
+        c.pack_start(topo, False, False, 0)
+        c.pack_start(rotulo(r.explicacao, "gs-sub"), False, False, 0)
+        if sit != gs.OK:
+            c.pack_start(rotulo("<b>O que fazer:</b> " + GLib.markup_escape_text(r.recomendacao), markup=True),
+                         False, False, 0)
+        acoes = Gtk.Box(spacing=8)
+        if r.acao == "ativar-firewall":
+            acoes.pack_start(botao("Ativar o firewall", "gs-primario",
+                                   lambda: self.admin(["firewall-ativar"], "Firewall ativado.", "firewall")),
+                             False, False, 0)
+        elif r.acao.startswith("instalar:"):
+            pacote = r.acao.split(":", 1)[1]
+            acoes.pack_start(botao(f"Instalar {pacote}", "gs-primario",
+                                   lambda: self.admin(["instalar-ferramentas", pacote], f"{pacote} instalado.", r.id)),
+                             False, False, 0)
+        elif r.acao == "atualizar":
+            app = next((a for a in ("gurim-update", "lume-store", "plasma-discover") if shutil.which(a)), None)
+            if app:
+                acoes.pack_start(botao("Abrir o Gurim Update" if app == "gurim-update" else "Abrir atualizações",
+                                       "gs-primario", lambda: subprocess.Popen([app], start_new_session=True)),
+                                 False, False, 0)
+        elif r.acao == "reparar-pacotes":
+            acoes.pack_start(botao("Reparar pacotes", "gs-primario",
+                                   lambda: self.admin(["reparar-pacotes"], "Pacotes reparados.", r.id)),
+                             False, False, 0)
+        elif r.acao.startswith("reinstalar:"):
+            pacotes = [p for p in r.acao.split(":", 1)[1].split(",") if p]
+            b = botao(f"Reinstalar {len(pacotes)} pacote(s)", "gs-primario",
+                      lambda: self.confirmar_reinstalar(pacotes, r.id))
+            b.set_tooltip_text(", ".join(pacotes))
+            acoes.pack_start(b, False, False, 0)
+        if linhas_de(r):
+            checklist = r.situacao in (gs.GRAVE, gs.REVISAR, gs.INFO)
+            rotulo_btn = (f"Revisar ({len(self.pendentes(r))})" if checklist and self.pendentes(r)
+                          else "Ver a lista" if checklist else "Ver detalhes")
+            acoes.pack_end(botao(rotulo_btn, "gs-secundario", lambda: self.revisar(r, checklist)), False, False, 0)
+        if acoes.get_children():
+            c.pack_start(acoes, False, False, 0)
+        return c
+
+    def revisar(self, r, checklist):
+        """Janela com a lista da verificação; em pendências, cada item tem uma caixa "revisado"."""
+        d = Gtk.Dialog(title=r.nome, transient_for=self, modal=True, use_header_bar=True)
+        d.get_style_context().add_class("gs")
+        d.get_style_context().add_class("opaco")
+        d.set_default_size(820, 600)
+        area = d.get_content_area()
+        area.set_spacing(10)
+        area.set_border_width(16)
+        area.pack_start(rotulo(r.titulo, "gs-titulo"), False, False, 0)
+        area.pack_start(rotulo(("Marque cada item que você já conferiu. Os marcados saem das pendências; "
+                                "se aparecerem de novo iguais, continuam marcados." if checklist
+                                else r.explicacao), "gs-sub"), False, False, 0)
+        busca = Gtk.SearchEntry(placeholder_text="Filtrar a lista…")
+        area.pack_start(busca, False, False, 0)
+        feitos = set(self.revisados.get(r.id, set()))
+        lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        caixas = []
+        for linha in linhas_de(r):
+            item = Gtk.ListBoxRow(activatable=False)
+            item.texto = linha.lower()
+            if checklist:
+                cb = Gtk.CheckButton(active=linha in feitos)
+                cb.add(rotulo(linha, "gs-mono"))
+                cb.linha = linha
+                caixas.append(cb)
+                item.add(cb)
+            else:
+                item.add(rotulo(linha, "gs-mono", selecionavel=True))
+            lista.add(item)
+        lista.set_filter_func(lambda row: busca.get_text().lower() in row.texto)
+        busca.connect("search-changed", lambda *_: lista.invalidate_filter())
+        sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        sw.add(lista)
+        area.pack_start(sw, True, True, 0)
+        if checklist:
+            contador = rotulo("", "gs-sub", wrap=False)
+
+            def contar(*_):
+                n = sum(cb.get_active() for cb in caixas)
+                contador.set_text(f"{n} de {len(caixas)} revisado(s)")
+            for cb in caixas:
+                cb.connect("toggled", contar)
+            contar()
+            rodape = Gtk.Box(spacing=8)
+            rodape.pack_start(contador, False, False, 0)
+            rodape.pack_end(botao("Desmarcar todos", "gs-secundario",
+                                  lambda: [cb.set_active(False) for cb in caixas if cb.get_mapped()]), False, False, 0)
+            rodape.pack_end(botao("Marcar todos", "gs-secundario",
+                                  lambda: [cb.set_active(True) for cb in caixas if cb.get_mapped()]), False, False, 0)
+            area.pack_start(rodape, False, False, 0)
+            d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+            d.add_button("Salvar revisão", Gtk.ResponseType.OK).get_style_context().add_class("gs-primario")
+        else:
+            d.add_button("Fechar", Gtk.ResponseType.CLOSE)
+        d.show_all()
+        resp = d.run()
+        if checklist and resp == Gtk.ResponseType.OK:
+            # guarda as marcas desta lista sem perder as de itens que não apareceram agora
+            atuais = set(linhas_de(r))
+            antigos = self.revisados.get(r.id, set()) - atuais
+            self.revisados[r.id] = antigos | {cb.linha for cb in caixas if cb.get_active()}
+            try:
+                gravar_revisados(self.revisados)
+            except OSError as e:
+                self.aviso(f"Não deu para salvar a revisão: {e}")
+            self.redesenhar()
+        d.destroy()
+
+    def admin(self, args, sucesso, reverificar=None):
+        """Roda um comando do auxiliar (pede senha) e, se der certo, refaz a verificação ligada a ele."""
+        def tarefa():
+            c, out, err = gs.auxiliar(*args, tempo=1800)
+            GLib.idle_add(fim, c, out + err)
+
+        def fim(c, saida):
+            if gs.negou_senha(c):
+                self.aviso("A senha não foi confirmada.")
+            elif c:
+                self.aviso(f"Não deu certo:\n{saida.strip()[-800:]}")
+            else:
+                self.aviso(sucesso)
+                if reverificar:
+                    threading.Thread(target=lambda: GLib.idle_add(self.chegou, gs.verificar(reverificar)),
+                                     daemon=True).start()
+            return False
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def confirmar_reinstalar(self, pacotes, id_):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.NONE, text=f"Reinstalar {len(pacotes)} pacote(s)?")
+        d.format_secondary_text("Os programas voltam a ser os originais do pacote (baixados de novo). "
+                                "Configurações não são tocadas.\n\n" + ", ".join(pacotes))
+        d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Reinstalar", Gtk.ResponseType.OK)
+        ok = d.run() == Gtk.ResponseType.OK
+        d.destroy()
+        if ok:
+            self.admin(["reinstalar", *pacotes], "Pacotes reinstalados.", id_)
+
+    def aviso(self, texto):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.INFO,
+                              buttons=Gtk.ButtonsType.OK, text=texto)
+        d.run()
+        d.destroy()
+
+    def exportar(self):
+        if not self.resultados:
+            self.aviso("Faça uma verificação antes de exportar.")
+            return
+        d = Gtk.FileChooserNative(title="Salvar relatório", transient_for=self, action=Gtk.FileChooserAction.SAVE)
+        d.set_current_name(f"gurim-seguranca-{time.strftime('%Y%m%d-%H%M')}.txt")
+        d.set_do_overwrite_confirmation(True)
+        if d.run() == Gtk.ResponseType.ACCEPT:
+            texto = [f"Gurim Segurança — {time.strftime('%d/%m/%Y %H:%M')}\n"]
+            for r in sorted(self.resultados.values(), key=lambda r: ORDEM.index(r.situacao)):
+                texto.append("=" * 70 + "\n" + r.texto() + "\n")
+            with open(d.get_filename(), "w", encoding="utf-8") as f:
+                f.write("\n".join(texto))
+
+    def salvar_ultima(self):
+        try:
+            os.makedirs(ESTADO, mode=0o700, exist_ok=True)
+            dados = {"quando": time.time(), "resultados": [r.__dict__ for r in self.resultados.values()]}
+            with open(ULTIMA + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(dados, f, ensure_ascii=False)
+            os.chmod(ULTIMA + ".tmp", 0o600)
+            os.replace(ULTIMA + ".tmp", ULTIMA)
+        except OSError:
+            pass
+
+    def carregar_ultima(self):
+        try:
+            dados = json.load(open(ULTIMA, encoding="utf-8"))
+            self.resultados = {d["id"]: gs.Resultado(**d) for d in dados["resultados"] if d["id"] in gs.POR_ID}
+            self.quando.set_text("Última verificação: "
+                                 + time.strftime("%d/%m/%Y %H:%M", time.localtime(dados["quando"])))
+            self.redesenhar()
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    # ================================================================== saúde do hardware
+    def pagina_saude(self):
+        self.testes = {}          # disco -> {"velocidade": {...}, "blocos": {...}}
+        self.rotulos_teste = {}   # disco -> rótulo do resultado no card
+        self.smart_atual = {}
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        caixa.pack_start(rotulo("MONITORAMENTO", "gs-rotulo"), False, False, 0)
+        caixa.pack_start(rotulo("Saúde dos discos e temperaturas", "gs-titulo"), False, False, 0)
+        caixa.pack_start(rotulo("Dados lidos do próprio hardware (SMART e sensores). Desgaste e vida útil só "
+                                "aparecem quando o disco informa — nada é estimado sem dado real.", "gs-sub"),
+                         False, False, 0)
+
+        temps = card()
+        temps.pack_start(rotulo("Temperaturas agora", wrap=False), False, False, 0)
+        self.grade_temp = Gtk.Grid(column_spacing=14, row_spacing=6)
+        temps.pack_start(self.grade_temp, False, False, 0)
+        caixa.pack_start(temps, False, False, 0)
+
+        topo = Gtk.Box(spacing=8)
+        topo.pack_start(rotulo("Discos", wrap=False), False, False, 0)
+        self.btn_smart = botao("Ler saúde dos discos (SMART)", "gs-primario", self.ler_smart)
+        topo.pack_end(self.btn_smart, False, False, 0)
+        topo.pack_end(botao("Otimizar SSDs (TRIM)", "gs-secundario",
+                            lambda: self.admin(["trim"], "TRIM concluído nos volumes compatíveis.")), False, False, 0)
+        caixa.pack_start(topo, False, False, 0)
+        self.lista_discos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        caixa.pack_start(self.lista_discos, False, False, 0)
+        self.mostrar_discos({})
+        return caixa
+
+    def atualizar_sensores(self):
+        def tarefa():
+            dados = gs.sensores()
+            GLib.idle_add(desenhar, dados)
+
+        def desenhar(dados):
+            for f in self.grade_temp.get_children():
+                self.grade_temp.remove(f)
+            if not dados:
+                self.grade_temp.attach(rotulo("Nenhum sensor de temperatura disponível.", "gs-sub"), 0, 0, 1, 1)
+            # agrupa núcleos: mostra pacote/média da CPU e o resto individual
+            vistos = set()
+            linha = 0
+            for nome, c in dados:
+                if nome in vistos or (" · Core " in nome and len(dados) > 8):
+                    continue
+                vistos.add(nome)
+                col = (linha % 2) * 3
+                lin = linha // 2
+                self.grade_temp.attach(rotulo(nome, "gs-sub", wrap=False), col, lin, 1, 1)
+                barra = Gtk.ProgressBar(fraction=min(c / 100, 1), valign=Gtk.Align.CENTER, hexpand=True)
+                barra.get_style_context().add_class("gs-barra-temp")
+                barra.set_size_request(140, -1)
+                self.grade_temp.attach(barra, col + 1, lin, 1, 1)
+                cor = "#ff8a80" if c >= 85 else AMARELO if c >= 70 else "#e8ecf6"
+                self.grade_temp.attach(rotulo(f"<span foreground='{cor}'><b>{c:.0f} °C</b></span>",
+                                              markup=True, wrap=False), col + 2, lin, 1, 1)
+                linha += 1
+            self.grade_temp.show_all()
+            return False
+        threading.Thread(target=tarefa, daemon=True).start()
+        return True
+
+    def mostrar_discos(self, smart):
+        self.smart_atual = smart
+        for f in self.lista_discos.get_children():
+            self.lista_discos.remove(f)
+        try:
+            lista = gs.discos()
+        except RuntimeError as e:
+            self.lista_discos.pack_start(rotulo(str(e), "gs-sub"), False, False, 0)
+            self.lista_discos.show_all()
+            return
+        for d in lista:
+            s = smart.get(d["path"], {})
+            sit = s.get("situacao", gs.LIMITADO)
+            c = card(sit if s and "erro" not in s else "")
+            topo = Gtk.Box(spacing=10)
+            tipo = "NVMe" if d.get("tran") == "nvme" else "USB" if d.get("tran") == "usb" else \
+                "HD" if d.get("rota") else "SSD"
+            topo.pack_start(rotulo(f"<b>{GLib.markup_escape_text(d.get('model') or d['name'])}</b>  "
+                                   f"<span alpha='65%'>{d['path']} · {tipo} · {gs.gb(d.get('size'))}</span>",
+                                   markup=True, wrap=False), False, False, 0)
+            if s and "erro" not in s:
+                topo.pack_end(selo(sit), False, False, 0)
+            c.pack_start(topo, False, False, 0)
+            usado, livre, mps = gs.uso_disco(d)
+            if mps:
+                total = usado + livre
+                barra = Gtk.ProgressBar(fraction=usado / total if total else 0)
+                c.pack_start(barra, False, False, 0)
+                c.pack_start(rotulo(f"{gs.gb(usado)} usados · {gs.gb(livre)} livres · montado em "
+                                    f"{', '.join(mps[:3])}", "gs-sub"), False, False, 0)
+            if "erro" in s:
+                c.pack_start(rotulo(f"SMART indisponível: {s['erro']}", "gs-sub"), False, False, 0)
+            elif s:
+                g = Gtk.Grid(column_spacing=18, row_spacing=4)
+                itens = [("Integridade SMART", s["integridade"]), ("Temperatura", s["temperatura"]),
+                         ("Tempo ligado", s["horas"]), ("Ciclos de energia", s["ciclos"]),
+                         ("Desgaste", s["desgaste"]), ("Dados gravados", s["escrito"])]
+                for n, (k, v) in enumerate(itens):
+                    g.attach(rotulo(k, "gs-sub", wrap=False), (n % 2) * 2, n // 2, 1, 1)
+                    g.attach(rotulo(v, wrap=False, selecionavel=True), (n % 2) * 2 + 1, n // 2, 1, 1)
+                c.pack_start(g, False, False, 0)
+                if s["alertas"]:
+                    c.pack_start(rotulo("<b>Alertas:</b> " + GLib.markup_escape_text("; ".join(s["alertas"])),
+                                        markup=True), False, False, 0)
+                teste = Gtk.Box(spacing=8)
+                for rot, tipo_t in (("Teste rápido (2 min)", "curto"), ("Teste completo", "longo")):
+                    teste.pack_start(botao(rot, "gs-secundario",
+                                           lambda dev=d["path"], t=tipo_t: self.admin(
+                                               ["smart-teste", dev, t],
+                                               "Teste iniciado. Ele roda dentro do disco; leia o SMART de novo "
+                                               "depois para ver o resultado.")), False, False, 0)
+                c.pack_start(teste, False, False, 0)
+            c.pack_start(self.linha_testes(d["path"]), False, False, 0)
+            self.lista_discos.pack_start(c, False, False, 0)
+        self.lista_discos.show_all()
+
+    # ------------------------------------------------------------------ testes de disco
+    def linha_testes(self, dev):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        botoes = Gtk.Box(spacing=8)
+        rodando = self.testes.get(dev, {}).get("blocos", {}).get("rodando")
+        botoes.pack_start(botao("Testar velocidade", "gs-secundario", lambda: self.testar_velocidade(dev)),
+                          False, False, 0)
+        if rodando:
+            botoes.pack_start(botao("Parar a procura", "gs-secundario", lambda: self.parar_blocos(dev)),
+                              False, False, 0)
+        else:
+            botoes.pack_start(botao("Procurar blocos defeituosos", "gs-secundario",
+                                    lambda: self.procurar_blocos(dev)), False, False, 0)
+        caixa.pack_start(botoes, False, False, 0)
+        r = rotulo("", "gs-sub", selecionavel=True)
+        self.rotulos_teste[dev] = r
+        caixa.pack_start(r, False, False, 0)
+        self.texto_teste(dev)
+        return caixa
+
+    def texto_teste(self, dev):
+        t = self.testes.get(dev, {})
+        partes = []
+        v = t.get("velocidade")
+        if v:
+            if "erro" in v:
+                partes.append(f"Velocidade: não deu certo ({v['erro']})")
+            elif v.get("rodando"):
+                partes.append("Velocidade: testando… (cerca de 30 s)")
+            else:
+                txt = (f"Velocidade: leitura {v['leitura_seq']:.0f} MB/s · leitura aleatória 4K "
+                       f"{v['leitura_4k_iops']} IOPS ({v['leitura_4k']:.1f} MB/s)")
+                txt += (f" · escrita {v['escrita_seq']:.0f} MB/s (em {v['escrita_onde']})" if "escrita_seq" in v
+                        else f" · escrita não testada: {v.get('escrita_motivo', '')}")
+                partes.append(txt)
+        b = t.get("blocos")
+        if b:
+            ruins = len(b.get("ruins", []))
+            if b.get("rodando"):
+                partes.append(f"Blocos: procurando… {b.get('progresso', 0):.1f}% · {ruins} defeituoso(s) até agora "
+                              "(só leitura; pode levar horas em discos grandes)")
+            elif "erro" in b:
+                partes.append(f"Blocos: {b['erro']}")
+            elif ruins:
+                partes.append(f"Blocos: {ruins} bloco(s) defeituoso(s) encontrados. Faça backup já e "
+                              "troque o disco. Primeiros: " + ", ".join(b["ruins"][:10]))
+            else:
+                partes.append("Blocos: nenhum bloco defeituoso encontrado no disco inteiro.")
+        r = self.rotulos_teste.get(dev)
+        if r:
+            r.set_text("\n".join(partes))
+            r.set_visible(bool(partes))
+        return False
+
+    def testar_velocidade(self, dev):
+        if self.testes.get(dev, {}).get("velocidade", {}).get("rodando"):
+            return
+        self.testes.setdefault(dev, {})["velocidade"] = {"rodando": True}
+        self.texto_teste(dev)
+
+        def tarefa():
+            c, out, err = gs.auxiliar("velocidade", dev, tempo=600)
+            if gs.negou_senha(c):
+                res = {"erro": "a senha não foi confirmada"}
+            elif c:
+                res = {"erro": (err.strip().splitlines() or ["falha"])[-1]}
+            else:
+                try:
+                    res = json.loads(out.strip().splitlines()[-1])
+                except (ValueError, IndexError):
+                    res = {"erro": "resposta inválida do teste"}
+            self.testes[dev]["velocidade"] = res
+            GLib.idle_add(self.texto_teste, dev)
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def procurar_blocos(self, dev):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.NONE, text="Procurar blocos defeituosos?")
+        d.format_secondary_text("O disco inteiro é lido do começo ao fim (só leitura: nada é gravado nem "
+                                "apagado). Num SSD leva minutos; num HD grande pode levar horas e deixa o "
+                                "disco mais lento enquanto roda. Dá para parar quando quiser.")
+        d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Começar", Gtk.ResponseType.OK)
+        ok = d.run() == Gtk.ResponseType.OK
+        d.destroy()
+        if not ok:
+            return
+        estado = {"rodando": True, "progresso": 0.0, "ruins": [], "parar": False}
+        self.testes.setdefault(dev, {})["blocos"] = estado
+        self.mostrar_discos(self.smart_atual)
+
+        def tarefa():
+            try:
+                p = subprocess.Popen(["pkexec", gs.AUXILIAR, "blocos", dev], stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True)
+            except OSError as e:
+                estado.update(rodando=False, erro=str(e))
+                GLib.idle_add(self.mostrar_discos, self.smart_atual)
+                return
+            fim = None
+            for linha in p.stdout:
+                if estado["parar"]:
+                    break
+                partes = linha.split()
+                if partes[:1] == ["progresso"]:
+                    estado["progresso"] = float(partes[1])
+                elif partes[:1] == ["ruim"]:
+                    estado["ruins"].append(partes[1])
+                elif partes[:1] == ["fim"]:
+                    fim = int(partes[1])
+                GLib.idle_add(self.texto_teste, dev)
+            p.stdout.close()   # o auxiliar percebe e para o badblocks
+            erro = p.stderr.read()
+            p.wait()
+            estado["rodando"] = False
+            if estado["parar"]:
+                estado["erro"] = f"procura parada em {estado['progresso']:.1f}%"
+            elif gs.negou_senha(p.returncode):
+                estado["erro"] = "a senha não foi confirmada"
+            elif fim not in (0,) and not estado["ruins"]:
+                estado["erro"] = "não deu certo: " + ((erro.strip().splitlines() or ["falha"])[-1])
+            GLib.idle_add(self.mostrar_discos, self.smart_atual)
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def parar_blocos(self, dev):
+        b = self.testes.get(dev, {}).get("blocos")
+        if b:
+            b["parar"] = True
+            self.texto_teste(dev)
+
+    def ler_smart(self):
+        self.btn_smart.set_sensitive(False)
+        self.btn_smart.set_label("Lendo…")
+
+        def tarefa():
+            try:
+                r, e = gs.ler_smart_todos(), None
+            except Exception as ex:
+                r, e = {}, str(ex)
+            GLib.idle_add(fim, r, e)
+
+        def fim(r, e):
+            self.btn_smart.set_sensitive(True)
+            self.btn_smart.set_label("Ler saúde dos discos (SMART)")
+            if e:
+                self.aviso(e)
+            self.mostrar_discos(r)
+            return False
+        threading.Thread(target=tarefa, daemon=True).start()
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="io.github.gurim.Seguranca")
+
+    def do_activate(self):
+        (self.get_active_window() or Janela(self)).present()
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))

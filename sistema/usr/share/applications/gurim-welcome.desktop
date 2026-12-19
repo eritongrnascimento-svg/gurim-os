@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Boas-vindas
+Name[en]=Welcome
+Comment=Escolha navegador, apps, jogos e a aparência do Gurim OS
+Exec=gurim-welcome
+Icon=gurim-logo
+Terminal=false
+Categories=System;Settings;
+Keywords=boas-vindas;welcome;instalar;apps;chrome;steam;

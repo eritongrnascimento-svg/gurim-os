@@ -1,0 +1,13 @@
+# Gurim OS — Dock (Plank), usado no layout "Gurim Mac com Plank" (sessão X11).
+[net/launchpad/plank/docks/dock1]
+theme='Gurim-Glass-Dark'
+position='bottom'
+alignment='center'
+icon-size=46
+zoom-enabled=true
+zoom-percent=135
+hide-mode='window-dodge'
+show-dock-item=false
+lock-items=false
+pressure-reveal=false
+dock-items=['org.kde.dolphin.dockitem', 'lume-store.dockitem', 'org.kde.konsole.dockitem', 'gpu-pro.dockitem', 'gurim-jogos.dockitem', 'io.github.gurim.Captura.dockitem', 'systemsettings.dockitem', 'trash.dockitem']

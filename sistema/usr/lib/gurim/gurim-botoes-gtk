@@ -1,0 +1,17 @@
+#!/bin/bash
+# Gurim OS: botões de fechar/minimizar/maximizar visíveis nos apps GTK (CSD).
+# Copia os botões do Gurim para ~/.config/gtk-3.0 e gtk-4.0 e garante o @import no gtk.css
+# (o kde-gtk-config mantém linhas extras do gtk.css). Roda no login (autostart) e no
+# /etc/skel durante o build. Idempotente. Uso: gurim-botoes-gtk [pasta-de-config]
+CONFIG=${1:-${XDG_CONFIG_HOME:-$HOME/.config}}
+ORIGEM=/usr/share/gurim/gtk
+LINHA="@import 'gurim-botoes/botoes-janela.css';"
+[[ -f $ORIGEM/botoes-janela.css ]] || exit 0
+for v in 3 4; do
+    d=$CONFIG/gtk-$v.0
+    mkdir -p "$d/gurim-botoes"
+    cp -r "$ORIGEM/botoes-janela.css" "$ORIGEM/botoes" "$d/gurim-botoes/"
+    css=$d/gtk.css
+    [[ -f $css ]] || echo "@import 'colors.css';" > "$css"
+    grep -qF "$LINHA" "$css" || printf '\n%s\n' "$LINHA" >> "$css"
+done

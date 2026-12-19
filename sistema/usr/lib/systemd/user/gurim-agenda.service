@@ -1,0 +1,15 @@
+[Unit]
+Description=Gurim Agenda: alarmes, temporizadores e lembretes com a janela fechada
+Documentation=https://gurimos.cloud/atualizacoes/wiki/
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/gurim-agenda --servico
+Slice=session.slice
+MemoryHigh=64M
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

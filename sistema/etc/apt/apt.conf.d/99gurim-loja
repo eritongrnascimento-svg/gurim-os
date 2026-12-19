@@ -1,0 +1,3 @@
+// Gurim OS: a loja (pacote gurim-store, antes lume-store) continua "Gurim Store" com o ícone G depois de cada
+// instalação/atualização (ver /usr/lib/gurim/gurim-store-identidade). Idempotente e silencioso.
+DPkg::Post-Invoke { "if [ -x /usr/lib/gurim/gurim-store-identidade ]; then /usr/lib/gurim/gurim-store-identidade || true; fi"; };

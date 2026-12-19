@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Effects
+GenericName=Gerenciador de áudio
+Comment=Trate o microfone e equalize a saída do sistema
+Exec=gurim-effects
+Icon=gurim-effects
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=gurim-effects

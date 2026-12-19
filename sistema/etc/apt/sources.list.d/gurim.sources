@@ -1,0 +1,5 @@
+Types: deb
+URIs: https://eritongrnascimento-svg.github.io/gurim-apt
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/gurim-archive-keyring.gpg

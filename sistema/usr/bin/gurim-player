@@ -1,0 +1,2160 @@
+#!/usr/bin/python3
+"""Gurim Player — player de música e de vídeo do Gurim OS.
+
+Sem nada tocando (ou com música), é o player de música. Ao abrir um vídeo, a janela vira player de
+vídeo: página "Vídeo" com a imagem desenhada pela placa (gtkglsink; GURIM_PLAYER_SINK=gtk força o modo
+sem GL), tela cheia (duplo clique, F ou F11), controles que somem sozinhos e legenda com o mesmo nome.
+
+Biblioteca por pastas, álbuns, artistas e capas; playlists (criar, importar, exportar e
+compartilhar com as músicas); rádios reais (Radio Browser) e SomaFM; equalizador de 10 bandas
+com predefinições; visualizadores fixos ou aleatórios; letras sincronizadas e tradução;
+temas nas cores do gaturamo; controle pelo Plasma e pelas teclas de mídia (MPRIS).
+
+  gurim-player [arquivos ou pastas ou endereços de rádio...]
+"""
+import math
+import os
+import random
+import re
+import sys
+import threading
+import time
+
+for _p in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "../lib/gurim"), "/usr/lib/gurim"):
+    if os.path.isfile(os.path.join(_p, "gurim_player_servicos.py")):
+        sys.path.insert(0, os.path.abspath(_p))
+        break
+import gurim_player_servicos as sv  # noqa: E402
+
+# Vídeo pela placa: o GTK3 cria contexto OpenGL de desktop, e o GStreamer, sozinho, tenta GLES no EGL
+# (Wayland) — o contexto compartilhado falha (EGL_BAD_CONTEXT) e o vídeo caía para cópia pela CPU
+# (4K60: ~70 de 480 quadros). Com a mesma API dos dois lados: NVDEC/VA → textura → tela, 0 perdido.
+if "gles" not in os.environ.get("GDK_GL", ""):
+    os.environ.setdefault("GST_GL_API", "opengl3")
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("Gst", "1.0")
+gi.require_version("Pango", "1.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gst, Gtk, Pango  # noqa: E402
+import gurim_aparencia as AP  # noqa: E402  (depois das versões do GTK)
+
+APP_ID = "io.github.gurim.Player"
+NOME = "Gurim Player"
+VERSAO = "1.1.1"
+
+# Temas: (fundo, fundo2, texto, destaque, destaque2). "gaturamo" é o pássaro do Gurim:
+# azul-marinho profundo com o peito amarelo.
+TEMAS = {
+    "gaturamo": ("Gaturamo", "#0A1430", "#1F3F8F", "#E8ECF6", "#F6B800", "#3B6FE0"),
+    "ametista": ("Ametista", "#160D2A", "#4B2A86", "#EEE8FA", "#F6B800", "#B98CFF"),
+    "ceu":      ("Céu", "#0B2350", "#2E6BD6", "#EAF3FF", "#7FD4FF", "#F6B800"),
+    "noite":    ("Noite", "#070709", "#1A1A22", "#EDEDF2", "#F6B800", "#FF7A3D"),
+    "mata":     ("Mata", "#081C16", "#17573F", "#E6F5EE", "#F6B800", "#4FD18B"),
+    "claro":    ("Claro", "#F3F4F8", "#DCE3F5", "#0C1A42", "#1F3F8F", "#E0A300"),
+}
+VISUALIZADORES = [("aleatorio", "Aleatório"), ("barras", "Barras"), ("espelho", "Espelho"),
+                  ("onda", "Onda"), ("anel", "Anel"), ("particulas", "Partículas"), ("nenhum", "Desligado")]
+FAIXAS_ESPECTRO = 48
+
+
+def hex_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+def cor_da_capa(pixbuf, claro=False):
+    """Destaque tirado da capa, como o motor "vidro fino" tira da foto de fundo: média circular do matiz com peso
+    para os pixels vivos (sombras e brancos quase não contam). None se a capa for cinza."""
+    import colorsys
+    pb = pixbuf.scale_simple(24, 24, GdkPixbuf.InterpType.BILINEAR)
+    dados, n, passo, linha = pb.get_pixels(), pb.get_n_channels(), 24, pb.get_rowstride()
+    sx = sy = peso_total = 0.0
+    for y in range(passo):
+        for x in range(passo):
+            i = y * linha + x * n
+            h, l, sat = colorsys.rgb_to_hls(dados[i] / 255, dados[i + 1] / 255, dados[i + 2] / 255)
+            peso = sat * (1 - abs(2 * l - 1))          # vivo e de luz média
+            sx += math.cos(2 * math.pi * h) * peso
+            sy += math.sin(2 * math.pi * h) * peso
+            peso_total += peso
+    if peso_total < 24 * 24 * 0.06:
+        return None
+    h = (math.atan2(sy, sx) / (2 * math.pi)) % 1
+    amarelo_verde = 0.10 < h < 0.45
+    luz = (0.30 if amarelo_verde else 0.36) if claro else 0.68
+    rr, gg, bb = colorsys.hls_to_rgb(h, luz, 0.85)
+    return "#%02X%02X%02X" % (round(rr * 255), round(gg * 255), round(bb * 255))
+
+
+def css_tema(chave, destaque=None):
+    _n, f1, f2, txt, d1, d2 = TEMAS.get(chave, TEMAS["gaturamo"])
+    d1 = destaque or d1
+    claro = chave == "claro"
+    linha = "alpha(#0c1a42, 0.12)" if claro else "alpha(white, 0.08)"
+    linha2 = "alpha(#0c1a42, 0.20)" if claro else "alpha(white, 0.15)"
+    card = "alpha(white, 0.72)" if claro else f"mix(alpha(#151517, 0.55), alpha({f2}, 0.55), 0.18)"
+    sobre_destaque = "white" if claro else f1
+    return f"""
+@define-color gp_destaque {d1};
+@define-color gp_destaque2 {d2};
+.gp {{ background-image: linear-gradient(160deg, alpha({f1}, 0.94), alpha({f2}, 0.90)); color: {txt}; }}
+.gp.opaco {{ background-image: linear-gradient(160deg, {f1}, {f2}); }}
+.gp headerbar {{ background: transparent; border: none; box-shadow: none; min-height: 42px; color: {txt}; }}
+.gp.opaco headerbar {{ background-color: {f1}; background-image: none; }}
+.gp scrolledwindow, .gp viewport, .gp stack, .gp treeview, .gp list, .gp row {{ background: transparent; }}
+.gp treeview, .gp row, .gp list, .gp menuitem {{ color: {txt}; }}
+.gp treeview:selected, .gp row:selected {{ background-color: alpha({d1}, 0.22); color: {txt}; }}
+.gp treeview header button {{ background: none; border: none; box-shadow: none; color: alpha({txt}, 0.6);
+    font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1px; }}
+.gp .suave {{ color: alpha({txt}, 0.68); }}
+.gp .mono {{ font-family: "IBM Plex Mono", "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 2px;
+    color: alpha({txt}, 0.72); font-feature-settings: "tnum"; }}
+.gp .titulo-grande {{ font-family: "Inter Display", Inter, sans-serif; font-size: 22pt; font-weight: 700;
+    letter-spacing: -0.2px; }}
+.gp .titulo {{ font-family: "Inter Display", Inter, sans-serif; font-size: 14pt; font-weight: 700; letter-spacing: -0.1px; }}
+.gp .card {{ background-color: {card}; border: 1px solid {linha}; border-radius: 4px; }}
+.gp .card:hover {{ border-color: {linha2}; }}
+.gp .lateral row {{ padding: 8px 14px; border-radius: 4px; margin: 1px 6px; }}
+.gp list row:hover {{ background-color: alpha({d1}, 0.06); }}
+.gp .lateral row:selected {{ background-color: alpha({d1}, 0.18); box-shadow: inset 3px 0 0 {d1}; }}
+.gp stackswitcher button {{ background: none; border: none; box-shadow: none; border-radius: 0; color: alpha({txt}, 0.72);
+    border-bottom: 2px solid transparent; padding: 6px 12px; font-size: 10pt; }}
+.gp stackswitcher button:hover {{ color: {txt}; }}
+.gp stackswitcher button:checked {{ color: {txt}; border-bottom-color: {d1}; }}
+.gp button {{ border-radius: 4px; }}
+.gp button:focus {{ outline: 2px solid alpha({d1}, 0.8); outline-offset: 1px; }}
+.gp button.plano {{ background: none; border: none; box-shadow: none; color: {txt}; }}
+.gp button.plano:hover {{ background-color: alpha({txt}, 0.08); }}
+.gp button.ativo {{ color: {d1}; }}
+.gp button.tocar {{ background-image: none; background-color: {d1}; color: {sobre_destaque}; border: none; border-radius: 99px;
+    min-width: 46px; min-height: 46px; box-shadow: 0 4px 16px alpha({d1}, 0.35); }}
+.gp button.principal {{ background-image: none; background-color: {d1}; color: {sobre_destaque}; border: none; font-weight: 700; }}
+.gp button.chip {{ background: none; border: 1px solid {linha2}; border-radius: 4px; padding: 2px 12px; color: {txt};
+    font-size: 9pt; box-shadow: none; }}
+.gp button.chip:hover {{ border-color: alpha({d1}, 0.45); }}
+.gp button.chip:checked {{ background-color: alpha({d1}, 0.10); border-color: alpha({d1}, 0.45);
+    box-shadow: inset 0 -2px 0 {d1}; }}
+.gp combobox button, .gp button.combo {{ background-image: none; background-color: {card}; color: {txt};
+    border: 1px solid {linha}; box-shadow: none; }}
+.gp entry {{ background-image: none; background-color: {card}; border: 1px solid {linha2}; border-radius: 4px; color: {txt}; }}
+.gp entry:focus {{ border-color: {d1}; box-shadow: 0 0 0 2px alpha({d1}, 0.25); }}
+.gp .barra {{ background-color: mix(alpha({f1}, {0.62 if not claro else 0.84}), alpha({d1}, 0.62), 0.05);
+    border-top: 1px solid {linha}; padding: 10px 16px; }}
+.gp scale trough {{ min-height: 4px; border-radius: 4px; background-color: {linha}; border: none; }}
+.gp scale highlight {{ border-radius: 4px; background-image: linear-gradient(90deg, {d2}, {d1}); border: none; }}
+.gp scale slider {{ min-width: 12px; min-height: 12px; background-image: none; background-color: {d1}; border: none;
+    border-radius: 99px; box-shadow: none; }}
+.gp .letra {{ font-family: "Inter Display", Inter, sans-serif; font-size: 14pt; font-weight: 700; color: alpha({txt}, 0.42); }}
+.gp .letra.agora {{ color: {d1}; font-size: 17pt; }}
+.gp .letra.passou {{ color: alpha({txt}, 0.62); }}
+.gp .traducao {{ font-size: 10.5pt; font-style: italic; color: alpha({txt}, 0.55); }}
+.gp .agora .traducao, .gp .traducao.agora {{ color: alpha({d1}, 0.8); }}
+.gp .tocando-agora {{ color: {d1}; font-weight: 700; }}
+.gp .vazio {{ color: alpha({txt}, 0.6); font-size: 11pt; }}
+.gp .eq-banda scale trough {{ min-width: 4px; }}
+.gp switch:checked {{ background-color: {d1}; }}
+.gp .video-fundo {{ background-color: black; }}
+.gp.modo-video {{ background-image: none; background-color: #050608; }}
+.gp.modo-video headerbar {{ background-color: #050608; }}
+.gp.modo-video .barra {{ background-color: alpha(#050608, 0.92); border-top: 1px solid alpha(white, 0.06); padding: 6px 16px; }}
+.gp .video-titulo {{ font-family: "Inter Display", Inter, sans-serif; font-size: 13pt; font-weight: 700; color: white;
+    background-image: linear-gradient(180deg, alpha(black, 0.65), transparent); padding: 14px 20px 28px 20px; }}
+"""
+
+
+def rotulo(texto="", classe="", xalign=0.0, wrap=False, linhas=0, elipse=False):
+    l = Gtk.Label(label=texto, xalign=xalign)
+    if wrap:
+        l.set_line_wrap(True)
+        l.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if linhas:
+        l.set_lines(linhas)
+    if elipse or linhas:
+        l.set_ellipsize(Pango.EllipsizeMode.END)
+    for c in classe.split():
+        l.get_style_context().add_class(c)
+    if "mono" in classe.split():
+        attrs = Pango.AttrList()
+        attrs.insert(Pango.attr_text_transform_new(Pango.TextTransform.UPPERCASE))
+        l.set_attributes(attrs)
+    return l
+
+
+def botao_icone(icone, dica, classe="plano", tamanho=Gtk.IconSize.BUTTON):
+    b = Gtk.Button.new_from_icon_name(icone, tamanho)
+    b.set_tooltip_text(dica)
+    for c in classe.split():
+        b.get_style_context().add_class(c)
+    b.set_valign(Gtk.Align.CENTER)
+    return b
+
+
+def em_segundo_plano(funcao, pronto=None, *args):
+    """Roda `funcao(*args)` numa thread e entrega o resultado (ou o erro) a `pronto` na interface."""
+    def rodar():
+        try:
+            r, e = funcao(*args), None
+        except Exception as ex:  # noqa: BLE001 — o erro vira mensagem na tela
+            r, e = None, ex
+        if pronto:
+            GLib.idle_add(lambda: (pronto(r, e), False)[1])
+    threading.Thread(target=rodar, daemon=True).start()
+
+
+def faixa_rotulo(f):
+    artista = f.get("artista") or ""
+    return f"{artista} — {f.get('titulo', '')}" if artista else f.get("titulo", "")
+
+
+# =========================================================================== som
+class Motor:
+    """playbin com equalizador de 10 bandas e espectro (para os visualizadores)."""
+
+    def __init__(self, ao_mudar):
+        Gst.init(None)
+        self.ao_mudar = ao_mudar          # callback(evento, dado)
+        self.play = Gst.ElementFactory.make("playbin", "player")
+        # vídeo e legendas ligados; em música não há fluxo de vídeo e nada disso é montado
+        self.gl = False
+        self.tela_video, sink = self._saida_video()
+        self.play.set_property("video-sink", sink)
+        self.play.set_property("subtitle-font-desc", "Inter Semi-Bold 18")
+        self.play.connect("video-changed", lambda *_: GLib.idle_add(self._conferir_video))
+        self.tem_video = False
+        filtro = Gst.parse_bin_from_description(
+            f"equalizer-10bands name=eq ! spectrum name=espectro bands={FAIXAS_ESPECTRO} threshold=-70 "
+            "interval=33000000 post-messages=true message-magnitude=true", True)
+        self.eq = filtro.get_by_name("eq")
+        self.analisador = filtro.get_by_name("espectro")
+        self.play.set_property("audio-filter", filtro)
+        bus = self.play.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message", self._mensagem)
+        self.tocando = False
+        self.uri = None
+
+    def _saida_video(self):
+        """(widget, sink). Pela placa (glsinkbin + gtkglsink) quando dá; senão gtksink."""
+        if os.environ.get("GURIM_PLAYER_SINK") != "gtk":
+            gl = Gst.ElementFactory.make("gtkglsink", None)
+            caixa = Gst.ElementFactory.make("glsinkbin", None)
+            if gl and caixa:
+                caixa.set_property("sink", gl)
+                self.gl = True
+                return gl.get_property("widget"), caixa
+        sink = Gst.ElementFactory.make("gtksink", None)
+        self.gl = False
+        return sink.get_property("widget"), sink
+
+    def trocar_para_sem_gl(self):
+        """O GL falhou (driver ou sessão sem suporte): troca a saída e reabre onde estava."""
+        pos = self.posicao()
+        self.play.set_state(Gst.State.NULL)
+        os.environ["GURIM_PLAYER_SINK"] = "gtk"
+        self.tela_video, sink = self._saida_video()
+        self.play.set_property("video-sink", sink)
+        self.ao_mudar("saida-video", self.tela_video)
+        if self.uri:
+            self.abrir(self.uri, self.play.get_property("suburi"), pos)
+
+    def abrir(self, uri, legenda=None, inicio=0.0):
+        self.play.set_state(Gst.State.NULL)
+        self.uri = uri
+        self.play.set_property("uri", uri)
+        self.play.set_property("suburi", legenda)
+        if inicio:
+            self.play.set_state(Gst.State.PAUSED)
+            self.play.get_state(3 * Gst.SECOND)
+            self.buscar(inicio)
+        self.play.set_state(Gst.State.PLAYING)
+        self.tocando = True
+
+    def _conferir_video(self):
+        tem = self.play.get_property("n-video") > 0
+        if tem != self.tem_video:
+            self.tem_video = tem
+            self.ao_mudar("video", tem)
+        return False
+
+    def pausar(self):
+        self.play.set_state(Gst.State.PAUSED)
+        self.tocando = False
+
+    def continuar(self):
+        if self.uri:
+            self.play.set_state(Gst.State.PLAYING)
+            self.tocando = True
+
+    def parar(self):
+        self.play.set_state(Gst.State.NULL)
+        self.tocando = False
+
+    def posicao(self):
+        ok, p = self.play.query_position(Gst.Format.TIME)
+        return p / Gst.SECOND if ok else 0.0
+
+    def duracao(self):
+        ok, d = self.play.query_duration(Gst.Format.TIME)
+        return d / Gst.SECOND if ok and d > 0 else 0.0
+
+    def buscar(self, seg):
+        self.play.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT, int(seg * Gst.SECOND))
+
+    def volume(self, v=None):
+        if v is not None:
+            self.play.set_property("volume", max(0.0, min(1.0, v)) ** 2)   # curva de percepção
+        return math.sqrt(self.play.get_property("volume"))
+
+    def equalizar(self, ganhos, ligado=True):
+        for i, g in enumerate(ganhos):
+            self.eq.set_property(f"band{i}", float(g) if ligado else 0.0)
+
+    def espectro(self, ligado):
+        """Só analisa o som quando algum visualizador está na tela."""
+        if self.analisador.get_property("post-messages") != ligado:
+            self.analisador.set_property("post-messages", ligado)
+
+    _MAG = re.compile(r"magnitude=\(float\)\{([^}]*)\}")
+
+    def _mensagem(self, _bus, m):
+        t = m.type
+        if t == Gst.MessageType.ELEMENT:
+            s = m.get_structure()
+            if s and s.get_name() == "spectrum":
+                achado = self._MAG.search(s.to_string())
+                if achado:
+                    self.ao_mudar("espectro", [float(x) for x in achado.group(1).split(",")])
+        elif t == Gst.MessageType.EOS:
+            self.ao_mudar("fim", None)
+        elif t == Gst.MessageType.ERROR:
+            erro, _dbg = m.parse_error()
+            origem = m.src.get_name() if m.src else ""
+            if self.gl and ("gl" in origem.lower() or "sink" in origem.lower()):
+                GLib.idle_add(self.trocar_para_sem_gl)
+                return
+            self.ao_mudar("erro", erro.message)
+        elif t == Gst.MessageType.TAG:
+            tags = m.parse_tag()
+            ok, titulo = tags.get_string("title")
+            if ok and titulo:
+                self.ao_mudar("titulo-fluxo", titulo)
+        elif t == Gst.MessageType.STATE_CHANGED and m.src == self.play:
+            _velho, novo, _pend = m.parse_state_changed()
+            if novo in (Gst.State.PAUSED, Gst.State.PLAYING):
+                self._conferir_video()
+            self.ao_mudar("estado", novo)
+        elif t == Gst.MessageType.DURATION_CHANGED:
+            self.ao_mudar("duracao", None)
+
+
+# =========================================================================== widgets
+class Capa(Gtk.DrawingArea):
+    """Capa do álbum com cantos arredondados; sem capa, um degradê do tema com uma nota."""
+
+    def __init__(self, tamanho, raio=14):
+        super().__init__()
+        self.tamanho, self.raio = tamanho, raio
+        self.set_size_request(tamanho, tamanho)
+        self.pixbuf = None
+        self.cores = ("#1F3F8F", "#F6B800")
+        self.connect("draw", self._desenhar)
+        self._pedido = 0
+        self.ao_trocar = None          # callback(pixbuf ou None): a janela tira a cor de destaque da capa
+
+    def definir(self, caminho):
+        self._pedido += 1
+        if not caminho:
+            self.pixbuf = None
+            self.queue_draw()
+            if self.ao_trocar:
+                self.ao_trocar(None)
+            return
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file(caminho)
+            lado = min(pb.get_width(), pb.get_height())
+            pb = pb.new_subpixbuf((pb.get_width() - lado) // 2, (pb.get_height() - lado) // 2, lado, lado)
+            escala = self.get_scale_factor() or 1
+            self.pixbuf = pb.scale_simple(self.tamanho * escala, self.tamanho * escala, GdkPixbuf.InterpType.BILINEAR)
+        except GLib.Error:
+            self.pixbuf = None
+        self.queue_draw()
+        if self.ao_trocar:
+            self.ao_trocar(self.pixbuf)
+
+    def carregar(self, faixa, online=True):
+        """Busca a capa em segundo plano (embutida, pasta ou internet)."""
+        pedido = self._pedido = self._pedido + 1
+        if faixa.get("icone_url"):
+            def baixar_icone():
+                destino = os.path.join(sv.CAPAS, sv._hash(faixa["icone_url"]) + ".ico")
+                if not os.path.exists(destino):
+                    with open(destino, "wb") as f:
+                        f.write(sv.baixar(faixa["icone_url"], json_=False, timeout=8))
+                return destino
+            funcao = baixar_icone
+        else:
+            funcao = lambda: sv.capa(faixa, online)  # noqa: E731
+        em_segundo_plano(funcao, lambda r, e: pedido == self._pedido and self.definir(None if e else r))
+
+    def _desenhar(self, _w, cr):
+        t, r = self.tamanho, self.raio
+        cr.new_sub_path()
+        cr.arc(t - r, r, r, -math.pi / 2, 0)
+        cr.arc(t - r, t - r, r, 0, math.pi / 2)
+        cr.arc(r, t - r, r, math.pi / 2, math.pi)
+        cr.arc(r, r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+        cr.clip()
+        if self.pixbuf:
+            escala = self.get_scale_factor() or 1
+            cr.scale(1 / escala, 1 / escala)
+            Gdk.cairo_set_source_pixbuf(cr, self.pixbuf, 0, 0)
+            cr.paint()
+            return
+        import cairo
+        g = cairo.LinearGradient(0, 0, t, t)
+        g.add_color_stop_rgb(0, *hex_rgb(self.cores[0]))
+        g.add_color_stop_rgb(1, *[c * 0.45 for c in hex_rgb(self.cores[0])])
+        cr.set_source(g)
+        cr.paint()
+        cr.set_source_rgba(*hex_rgb(self.cores[1]), 0.9)
+        tema = Gtk.IconTheme.get_default()
+        info = tema.lookup_icon("audio-x-generic-symbolic", int(t * 0.38), 0)
+        if info:
+            try:
+                pb, _ = info.load_symbolic(Gdk.RGBA(*hex_rgb(self.cores[1]), 0.9), None, None, None)
+                Gdk.cairo_set_source_pixbuf(cr, pb, (t - pb.get_width()) / 2, (t - pb.get_height()) / 2)
+                cr.paint()
+            except GLib.Error:
+                pass
+
+
+class Visualizador(Gtk.DrawingArea):
+    """Desenha o espectro em vários estilos. 'aleatorio' troca a cada música e a cada 25 s."""
+
+    def __init__(self):
+        super().__init__()
+        self.valores = [0.0] * FAIXAS_ESPECTRO
+        self.alvo = [0.0] * FAIXAS_ESPECTRO
+        self.modo_escolhido = "aleatorio"
+        self.modo = "barras"
+        self.cores = ((0.96, 0.72, 0), (0.23, 0.44, 0.88))
+        self.centro = None            # (x, y, raio) da capa, para o anel
+        self.particulas = []
+        self.trocou = time.time()
+        self.quadro_id = 0             # o relógio de quadros só roda enquanto há movimento e a área está na tela
+        self.connect("draw", self._desenhar)
+        self.connect("map", lambda *_: self._animar())
+
+    def _animar(self):
+        if not self.quadro_id and self.get_mapped():
+            self.quadro_id = GLib.timeout_add(33, self._quadro)
+
+    def escolher(self, modo):
+        self.modo_escolhido = modo
+        self.sortear() if modo == "aleatorio" else setattr(self, "modo", modo)
+        self.queue_draw()
+        self._animar()
+
+    def sortear(self):
+        opcoes = [m for m, _ in VISUALIZADORES if m not in ("aleatorio", "nenhum", self.modo)]
+        self.modo = random.choice(opcoes)
+        self.trocou = time.time()
+
+    def receber(self, magnitudes):
+        # dB (-70..0) → 0..1, com leve ênfase nos agudos (que vêm mais fracos)
+        n = len(magnitudes)
+        self.alvo = [max(0.0, min(1.0, (m + 70) / 60 * (1 + 0.5 * i / n))) for i, m in enumerate(magnitudes)]
+        self._animar()
+
+    def silenciar(self):
+        self.alvo = [0.0] * FAIXAS_ESPECTRO
+        self._animar()
+
+    def _quadro(self):
+        if not self.get_mapped():
+            self.quadro_id = 0
+            return False
+        mudou = False
+        for i, a in enumerate(self.alvo):
+            v = self.valores[i]
+            novo = a if a > v else v * 0.86 + a * 0.14   # sobe rápido, desce suave
+            if abs(novo - v) > 0.002:
+                mudou = True
+            self.valores[i] = novo
+        if self.modo_escolhido == "aleatorio" and time.time() - self.trocou > 25:
+            self.sortear()
+        if mudou or self.particulas:
+            self.queue_draw()
+            return True
+        self.quadro_id = 0             # parado: nenhum despertar até o próximo espectro
+        return False
+
+    def _cor(self, cr, f, alfa):
+        a, b = self.cores
+        cr.set_source_rgba(*[a[k] * (1 - f) + b[k] * f for k in range(3)], alfa)
+
+    def _desenhar(self, w, cr):
+        if self.modo_escolhido == "nenhum":
+            return
+        larg, alt = w.get_allocated_width(), w.get_allocated_height()
+        v = self.valores
+        n = len(v)
+        if self.modo == "barras":
+            passo = larg / n
+            for i, x in enumerate(v):
+                h = x * alt * 0.45
+                self._cor(cr, i / n, 0.30 + 0.35 * x)
+                cr.rectangle(i * passo + 2, alt - h, passo - 4, h)
+                cr.fill()
+        elif self.modo == "espelho":
+            passo = larg / n
+            meio = alt * 0.62
+            for i, x in enumerate(v):
+                h = x * alt * 0.22
+                self._cor(cr, i / n, 0.28 + 0.3 * x)
+                cr.rectangle(i * passo + 2, meio - h, passo - 4, h * 2)
+                cr.fill()
+        elif self.modo == "onda":
+            for camada, (escala, alfa) in enumerate(((0.42, 0.45), (0.30, 0.25))):
+                cr.move_to(0, alt)
+                for i in range(n):
+                    x = i / (n - 1) * larg
+                    y = alt - v[i] * alt * escala - 20 - camada * 18
+                    cr.line_to(x, y)
+                cr.line_to(larg, alt)
+                cr.close_path()
+                self._cor(cr, camada * 0.8, alfa)
+                cr.fill()
+        elif self.modo == "anel":
+            cx, cy, raio = self.centro or (larg / 2, alt / 2, min(larg, alt) * 0.2)
+            raio += 8
+            cr.set_line_width(max(2, 2 * math.pi * raio / (n * 2) - 4))
+            cr.set_line_cap(1)
+            for i in range(n * 2):
+                x = v[i if i < n else 2 * n - 1 - i]
+                ang = i / (n * 2) * 2 * math.pi - math.pi / 2
+                comp = 3 + x * raio * 0.30
+                self._cor(cr, (i % n) / n, 0.22 + 0.45 * x)
+                cr.move_to(cx + math.cos(ang) * raio, cy + math.sin(ang) * raio)
+                cr.line_to(cx + math.cos(ang) * (raio + comp), cy + math.sin(ang) * (raio + comp))
+                cr.stroke()
+        elif self.modo == "particulas":
+            energia = sum(v[:8]) / 8
+            for _ in range(int(energia * 6)):
+                self.particulas.append([random.uniform(0, larg), alt + 5, random.uniform(1.5, 4.5),
+                                        random.uniform(1.2, 3.5) * (0.6 + energia), random.random()])
+            vivas = []
+            for p in self.particulas:
+                p[1] -= p[3]
+                if p[1] > -10:
+                    vivas.append(p)
+                    self._cor(cr, p[4], 0.15 + 0.6 * (p[1] / alt))
+                    cr.arc(p[0], p[1], p[2] * (1 + energia), 0, 2 * math.pi)
+                    cr.fill()
+            self.particulas = vivas[-400:]
+
+
+# =========================================================================== MPRIS (Plasma e teclas de mídia)
+MPRIS_XML = """
+<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <method name="Raise"/><method name="Quit"/>
+    <property name="CanQuit" type="b" access="read"/><property name="CanRaise" type="b" access="read"/>
+    <property name="HasTrackList" type="b" access="read"/><property name="Identity" type="s" access="read"/>
+    <property name="DesktopEntry" type="s" access="read"/>
+    <property name="SupportedUriSchemes" type="as" access="read"/><property name="SupportedMimeTypes" type="as" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <method name="Next"/><method name="Previous"/><method name="Pause"/><method name="PlayPause"/>
+    <method name="Stop"/><method name="Play"/>
+    <method name="Seek"><arg direction="in" name="Offset" type="x"/></method>
+    <method name="SetPosition"><arg direction="in" name="TrackId" type="o"/><arg direction="in" name="Position" type="x"/></method>
+    <method name="OpenUri"><arg direction="in" name="Uri" type="s"/></method>
+    <signal name="Seeked"><arg name="Position" type="x"/></signal>
+    <property name="PlaybackStatus" type="s" access="read"/><property name="Metadata" type="a{sv}" access="read"/>
+    <property name="Volume" type="d" access="readwrite"/><property name="Position" type="x" access="read"/>
+    <property name="Rate" type="d" access="readwrite"/><property name="MinimumRate" type="d" access="read"/>
+    <property name="MaximumRate" type="d" access="read"/><property name="CanGoNext" type="b" access="read"/>
+    <property name="CanGoPrevious" type="b" access="read"/><property name="CanPlay" type="b" access="read"/>
+    <property name="CanPause" type="b" access="read"/><property name="CanSeek" type="b" access="read"/>
+    <property name="CanControl" type="b" access="read"/>
+  </interface>
+</node>"""
+
+
+class Mpris:
+    CAMINHO = "/org/mpris/MediaPlayer2"
+
+    def __init__(self, janela):
+        self.j = janela
+        self.con = None
+        no = Gio.DBusNodeInfo.new_for_xml(MPRIS_XML)
+        self.interfaces = no.interfaces
+
+        def adquirido(con, _nome):
+            self.con = con
+            for iface in self.interfaces:
+                con.register_object(self.CAMINHO, iface, self._chamada, self._ler, self._gravar)
+        Gio.bus_own_name(Gio.BusType.SESSION, "org.mpris.MediaPlayer2.gurim_player",
+                         Gio.BusNameOwnerFlags.NONE, None, adquirido, None)
+
+    def _metadados(self):
+        f = self.j.atual()
+        if not f:
+            return {}
+        d = {"mpris:trackid": GLib.Variant("o", f"/io/github/gurim/Player/faixa/{abs(hash(f.get('caminho') or f.get('url'))) % 10**9}"),
+             "xesam:title": GLib.Variant("s", self.j.titulo_atual or f.get("titulo", "")),
+             "xesam:artist": GLib.Variant("as", [self.j.artista_atual or f.get("artista") or ""]),
+             "xesam:album": GLib.Variant("s", f.get("album") or "")}
+        if self.j.motor.duracao():
+            d["mpris:length"] = GLib.Variant("x", int(self.j.motor.duracao() * 1e6))
+        if self.j.capa_atual and os.path.exists(self.j.capa_atual):
+            d["mpris:artUrl"] = GLib.Variant("s", "file://" + self.j.capa_atual)
+        return d
+
+    def _ler(self, _con, _rem, _cam, iface, prop):
+        j = self.j
+        valores = {
+            "CanQuit": ("b", True), "CanRaise": ("b", True), "HasTrackList": ("b", False),
+            "Identity": ("s", NOME), "DesktopEntry": ("s", APP_ID),
+            "SupportedUriSchemes": ("as", ["file", "http", "https"]),
+            "SupportedMimeTypes": ("as", ["audio/mpeg", "audio/flac", "audio/ogg", "audio/mp4", "audio/x-wav"]),
+            "PlaybackStatus": ("s", "Playing" if j.motor.tocando else ("Paused" if j.atual() else "Stopped")),
+            "Metadata": ("a{sv}", self._metadados()), "Volume": ("d", j.motor.volume()),
+            "Position": ("x", int(j.motor.posicao() * 1e6)), "Rate": ("d", 1.0), "MinimumRate": ("d", 1.0),
+            "MaximumRate": ("d", 1.0), "CanGoNext": ("b", True), "CanGoPrevious": ("b", True),
+            "CanPlay": ("b", True), "CanPause": ("b", True), "CanSeek": ("b", not j.eh_radio()),
+            "CanControl": ("b", True)}
+        tipo, valor = valores.get(prop, ("b", False))
+        return GLib.Variant(tipo, valor)
+
+    def _gravar(self, _con, _rem, _cam, _iface, prop, valor):
+        if prop == "Volume":
+            self.j.volume.set_value(max(0.0, min(1.0, valor.unpack())))
+        return True
+
+    def _chamada(self, _con, _rem, _cam, _iface, metodo, params, inv):
+        j = self.j
+        acoes = {"Raise": j.present, "Quit": j.get_application().quit, "Next": j.proxima,
+                 "Previous": j.anterior, "Pause": j.motor.pausar, "Play": j.continuar,
+                 "PlayPause": j.alternar, "Stop": j.motor.parar}
+        if metodo in acoes:
+            acoes[metodo]()
+        elif metodo == "Seek":
+            j.motor.buscar(max(0, j.motor.posicao() + params.unpack()[0] / 1e6))
+        elif metodo == "SetPosition":
+            j.motor.buscar(params.unpack()[1] / 1e6)
+        elif metodo == "OpenUri":
+            j.abrir_alvos([params.unpack()[0]])
+        inv.return_value(None)
+        self.avisar()
+
+    def avisar(self):
+        if not self.con:
+            return
+        mudancas = {p: self._ler(None, None, None, None, p) for p in ("PlaybackStatus", "Metadata", "Volume", "CanSeek")}
+        self.con.emit_signal(None, self.CAMINHO, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                             GLib.Variant("(sa{sv}as)", ("org.mpris.MediaPlayer2.Player", mudancas, [])))
+
+
+# =========================================================================== janela
+class Player(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title=NOME)
+        self.set_default_size(1120, 740)
+        self.set_icon_name("gurim-player")
+        self.cfg = sv.ler_config()
+        self.bib = sv.Biblioteca()
+        self.fila, self.indice, self.ordem = [], -1, []
+        self.titulo_atual = self.artista_atual = ""
+        self.capa_atual = None
+        self.letra_linhas, self.letra_widgets, self.traducao = [], [], []
+        self.radio_atual = None
+        self.arrastando = False
+        self.filtro_bib = None
+        self.em_video = False          # a janela está no modo player de vídeo
+        self.cheia = False
+        self.minimizada = False
+        self.ocultar_id = 0
+
+        self.get_style_context().add_class("gp")
+        tela = self.get_screen()
+        # Player fica opaco: a superfície RGBA deixa uma cópia translúcida da janela ao usar
+        # Janelas Gelatinosas e também cria halo/rastro ao mover o equalizador.
+        self.set_visual(tela.get_system_visual())
+        self.get_style_context().add_class("opaco")
+        self.css = Gtk.CssProvider()
+        self.pixbuf_capa = None        # capa atual: dela sai a cor de destaque
+        self.css_aplicado = None
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self.css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.motor = Motor(self._evento_motor)
+
+        barra = Gtk.HeaderBar(show_close_button=True)
+        AP.preparar(self, barra, "gp", cores=False)   # o Player tem os temas dele
+        self.paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=160)
+        barra.set_custom_title(Gtk.StackSwitcher(stack=self.paginas))
+        menu = Gtk.MenuButton(image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+        menu.set_popover(self._menu())
+        barra.pack_end(menu)
+        eq = botao_icone("view-media-equalizer", "Equalizador", "plano")
+        eq.connect("clicked", lambda *_: self.abrir_equalizador())
+        barra.pack_end(eq)
+        logo = Gtk.Image.new_from_icon_name("gurim-player", Gtk.IconSize.LARGE_TOOLBAR)
+        barra.pack_start(logo)
+
+        corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.corpo = corpo
+        self.barra_titulo = barra
+        AP.adicionar(self, corpo)
+        corpo.pack_start(self.paginas, True, True, 0)
+        self.barra = self._barra_controles()
+        corpo.pack_end(self.barra, False, False, 0)
+
+        self.paginas.add_titled(self._pagina_tocando(), "tocando", "Tocando")
+        self.paginas.add_titled(self._pagina_biblioteca(), "biblioteca", "Biblioteca")
+        self.paginas.add_titled(self._pagina_radios(), "radios", "Rádios")
+        self.paginas.add_titled(self._pagina_playlists(), "playlists", "Playlists")
+        self.paginas.add_titled(self._pagina_video(), "video", "Vídeo")
+        self.connect("window-state-event", self._estado_janela)
+        self.connect("motion-notify-event", self._mouse_mexeu)
+        self.add_events(Gdk.EventMask.POINTER_MOTION_MASK)
+
+        self.aplicar_tema(self.cfg["tema"])
+        self.volume.set_value(self.cfg.get("volume", 0.8))
+        self.motor.equalizar(self.cfg["eq"], self.cfg.get("eq_ligado", True))
+        self.visual.escolher(self.cfg.get("visualizador", "aleatorio"))
+        self._atualizar_botoes_modo()
+        self.mpris = Mpris(self)
+        self.connect("delete-event", self._ao_fechar)
+        self.connect("key-press-event", self._tecla)
+        GLib.timeout_add(250, self._relogio)
+
+        self.show_all()
+        self.pagina_video.hide()          # a aba "Vídeo" só aparece com um vídeo aberto
+        ultima = self.cfg.get("ultima_aba", "tocando")
+        self.paginas.set_visible_child_name("tocando" if ultima == "video" else ultima)
+        self._mostrar_biblioteca()
+        self._mostrar_playlists()
+        self._restaurar_fila()
+        em_segundo_plano(lambda: self.bib.escanear(self.cfg["pastas"]), lambda r, e: self._mostrar_biblioteca())
+
+    # ------------------------------------------------------------ tema e menu
+    def aplicar_tema(self, chave):
+        if chave not in TEMAS:
+            chave = "gaturamo"
+        self.cfg["tema"] = chave
+        _n, f1, f2, _t, d1, d2 = TEMAS[chave]
+        if self.cfg.get("cor_da_capa", True) and self.pixbuf_capa is not None:
+            d1 = cor_da_capa(self.pixbuf_capa, chave == "claro") or d1
+        if (chave, d1) == self.css_aplicado:
+            return                     # mesma cor: não recarrega o CSS (evita refazer o estilo da janela toda)
+        self.css_aplicado = (chave, d1)
+        self.css.load_from_data(css_tema(chave, d1).encode())
+        self.visual.cores = (hex_rgb(d1), hex_rgb(d2))
+        for c in (self.capa_grande, self.capa_mini):
+            c.cores = (f2, d1)
+            c.queue_draw()
+
+    def _capa_trocou(self, pixbuf):
+        self.pixbuf_capa = pixbuf
+        if self.cfg.get("cor_da_capa", True):
+            self.aplicar_tema(self.cfg["tema"])
+
+    def _alternar_cor_da_capa(self, ligado):
+        self.cfg["cor_da_capa"] = ligado
+        self.aplicar_tema(self.cfg["tema"])
+
+    def _menu(self):
+        pop = Gtk.Popover()
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=10, spacing=2)
+        pop.add(caixa)
+
+        def item(texto, acao):
+            b = Gtk.ModelButton(text=texto)
+            b.connect("clicked", lambda *_: acao())
+            caixa.pack_start(b, False, False, 0)
+
+        caixa.pack_start(rotulo("TEMA", "mono"), False, False, 4)
+        grupo = None
+        for chave, (nome, *_r) in TEMAS.items():
+            r = Gtk.RadioButton.new_with_label_from_widget(grupo, nome)
+            grupo = grupo or r
+            r.set_active(chave == self.cfg["tema"])
+            r.connect("toggled", lambda b, k=chave: b.get_active() and self.aplicar_tema(k))
+            caixa.pack_start(r, False, False, 0)
+        cheia = Gtk.CheckButton(label="Vídeo abre em tela cheia")
+        cheia.set_active(self.cfg.get("video_tela_cheia", True))
+        cheia.connect("toggled", lambda b: self.cfg.__setitem__("video_tela_cheia", b.get_active()))
+        caixa.pack_start(cheia, False, False, 4)
+        cor = Gtk.CheckButton(label="Cor de destaque da capa")
+        cor.set_active(self.cfg.get("cor_da_capa", True))
+        cor.connect("toggled", lambda b: self._alternar_cor_da_capa(b.get_active()))
+        caixa.pack_start(cor, False, False, 4)
+        caixa.pack_start(Gtk.Separator(margin_top=6, margin_bottom=6), False, False, 0)
+        caixa.pack_start(rotulo("VISUALIZADOR", "mono"), False, False, 4)
+        grupo = None
+        for chave, nome in VISUALIZADORES:
+            r = Gtk.RadioButton.new_with_label_from_widget(grupo, nome)
+            grupo = grupo or r
+            r.set_active(chave == self.cfg.get("visualizador", "aleatorio"))
+            r.connect("toggled", lambda b, k=chave: b.get_active() and self._escolher_visual(k))
+            caixa.pack_start(r, False, False, 0)
+        caixa.pack_start(Gtk.Separator(margin_top=6, margin_bottom=6), False, False, 0)
+        item("Pastas da biblioteca…", self.escolher_pastas)
+        item("Atualizar biblioteca", self.reescanear)
+        item("Abrir arquivo ou endereço…", self.abrir_arquivo)
+        item("Aparência da janela…", lambda: AP.dialogo(self))
+        item(f"Sobre o {NOME}", self.sobre)
+        caixa.show_all()
+        return pop
+
+    def _escolher_visual(self, modo):
+        self.cfg["visualizador"] = modo
+        self.visual.escolher(modo)
+        self._conferir_espectro()
+
+    # ------------------------------------------------------------ páginas
+    def _pagina_tocando(self):
+        sobre = Gtk.Overlay()
+        self.visual = Visualizador()
+        self.visual.connect("map", lambda *_: self._conferir_espectro())
+        self.visual.connect("unmap", lambda *_: self._conferir_espectro())
+        sobre.add(self.visual)
+        conteudo = Gtk.Box(spacing=36, margin=34)
+        sobre.add_overlay(conteudo)
+
+        esquerda = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER)
+        self.capa_grande = Capa(320, 18)
+        self.capa_grande.ao_trocar = self._capa_trocou
+        self.capa_grande.set_halign(Gtk.Align.CENTER)
+        self.capa_grande.connect("size-allocate", lambda w, a: self._centro_anel())
+        esquerda.pack_start(self.capa_grande, False, False, 0)
+        self.l_origem = rotulo("", "mono", xalign=0.5)
+        self.l_titulo = rotulo("Nada tocando", "titulo-grande", xalign=0.5, linhas=2, wrap=True)
+        self.l_titulo.set_max_width_chars(24)
+        self.l_artista = rotulo("Escolha uma música na Biblioteca ou uma rádio", "suave", xalign=0.5, elipse=True)
+        self.l_artista.set_max_width_chars(36)
+        for w in (self.l_origem, self.l_titulo, self.l_artista):
+            esquerda.pack_start(w, False, False, 0)
+        conteudo.pack_start(esquerda, False, False, 0)
+
+        direita = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        cab = Gtk.Box(spacing=8)
+        self.lado = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        cab.pack_start(Gtk.StackSwitcher(stack=self.lado), False, False, 0)
+        self.b_traduzir = Gtk.ToggleButton(label="Traduzir")
+        self.b_traduzir.get_style_context().add_class("chip")
+        self.b_traduzir.connect("toggled", lambda *_: self._traduzir())
+        self.c_idioma = Gtk.ComboBoxText()
+        for cod, nome in sv.IDIOMAS:
+            self.c_idioma.append(cod, nome)
+        self.c_idioma.set_active_id(self.cfg.get("traduzir_para", "pt-BR"))
+        self.c_idioma.connect("changed", lambda c: (self.cfg.__setitem__("traduzir_para", c.get_active_id()),
+                                                    self.b_traduzir.get_active() and self._traduzir()))
+        cab.pack_end(self.c_idioma, False, False, 0)
+        cab.pack_end(self.b_traduzir, False, False, 0)
+        direita.pack_start(cab, False, False, 0)
+
+        self.rolagem_letra = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.caixa_letra = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=40, margin_bottom=200)
+        self.rolagem_letra.add(self.caixa_letra)
+        self.lado.add_titled(self.rolagem_letra, "letra", "Letra")
+
+        fila_caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        acoes_fila = Gtk.Box(spacing=6)
+        b = Gtk.Button(label="Salvar como playlist")
+        b.get_style_context().add_class("chip")
+        b.connect("clicked", lambda *_: self.salvar_fila_como_playlist())
+        acoes_fila.pack_start(b, False, False, 0)
+        b = Gtk.Button(label="Limpar")
+        b.get_style_context().add_class("chip")
+        b.connect("clicked", lambda *_: self.definir_fila([], -1))
+        acoes_fila.pack_start(b, False, False, 0)
+        fila_caixa.pack_start(acoes_fila, False, False, 0)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.lista_fila = Gtk.ListBox()
+        self.lista_fila.connect("row-activated", lambda _l, r: self.tocar_indice(r.get_index()))
+        rol.add(self.lista_fila)
+        fila_caixa.pack_start(rol, True, True, 0)
+        self.lado.add_titled(fila_caixa, "fila", "Fila")
+        direita.pack_start(self.lado, True, True, 0)
+        conteudo.pack_start(direita, True, True, 0)
+        return sobre
+
+    def _pagina_video(self):
+        self.pagina_video = Gtk.Overlay()
+        self.caixa_video = Gtk.EventBox()
+        self.caixa_video.get_style_context().add_class("video-fundo")
+        self.caixa_video.add(self.motor.tela_video)
+        self.caixa_video.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+        self.caixa_video.connect("button-press-event", self._clique_video)
+        self.pagina_video.add(self.caixa_video)
+        self.v_titulo = rotulo("", "video-titulo", elipse=True)
+        self.v_titulo.set_valign(Gtk.Align.START)
+        self.v_titulo.set_halign(Gtk.Align.FILL)
+        self.v_titulo.set_no_show_all(True)
+        self.pagina_video.add_overlay(self.v_titulo)
+        self.pagina_video.set_overlay_pass_through(self.v_titulo, True)
+        return self.pagina_video
+
+    def _trocar_saida_video(self, widget):
+        velho = self.caixa_video.get_child()
+        if velho:
+            self.caixa_video.remove(velho)
+        self.caixa_video.add(widget)
+        widget.show()
+
+    def _modo_video(self, ligar):
+        """A janela se transforma: player de vídeo (aba Vídeo, tudo escuro, sem capa) ou de música."""
+        f = self.atual()
+        if ligar and f and os.path.splitext(f.get("caminho", "") or "")[1].lower() in sv.EXTENSOES:
+            ligar = False   # música com capa embutida não vira vídeo
+        if ligar == self.em_video:
+            return
+        self.em_video = ligar
+        self._conferir_espectro()
+        ctx = self.get_style_context()
+        if ligar:
+            ctx.add_class("modo-video")
+            self.pagina_video.show()
+            self.paginas.set_visible_child_name("video")
+            self.capa_mini.hide()
+            self.visual.silenciar()
+            self._controles_sobre_video(True)
+            if self.cfg.get("video_tela_cheia", True) and not self.cheia:
+                self.fullscreen()
+        else:
+            ctx.remove_class("modo-video")
+            self._controles_sobre_video(False)
+            if self.cheia:
+                self.unfullscreen()
+            if self.paginas.get_visible_child_name() == "video":
+                self.paginas.set_visible_child_name("tocando")
+            self.pagina_video.hide()
+            self.capa_mini.show()
+            self._mostrar_controles()
+
+    def _controles_sobre_video(self, sobre):
+        """No modo vídeo a barra de controles flutua por cima da imagem (o vídeo usa a área toda e não muda de
+        tamanho quando a barra some); no modo música ela volta para baixo da janela."""
+        pai = self.barra.get_parent()
+        alvo = self.pagina_video if sobre else self.corpo
+        if pai is alvo:
+            return
+        if pai:
+            pai.remove(self.barra)
+        if sobre:
+            self.barra.set_valign(Gtk.Align.END)
+            self.pagina_video.add_overlay(self.barra)
+        else:
+            self.barra.set_valign(Gtk.Align.FILL)
+            self.corpo.pack_end(self.barra, False, False, 0)
+        self.barra.show()
+
+    def _mouse_mexeu(self, _w, ev):
+        """Só mostra os controles se o mouse andou de verdade (o GTK manda movimento falso quando algo muda)."""
+        pos = (round(ev.x_root), round(ev.y_root))
+        anterior = getattr(self, "_pos_mouse", None)
+        self._pos_mouse = pos
+        if anterior is None or abs(pos[0] - anterior[0]) + abs(pos[1] - anterior[1]) > 3:
+            self._mostrar_controles()
+        return False
+
+    def _mouse_na_barra(self):
+        try:
+            janela = self.get_window()
+            ponteiro = self.get_display().get_default_seat().get_pointer()
+            _j, x, y, _m = janela.get_device_position(ponteiro)
+            bx, by = self.barra.translate_coordinates(self, 0, 0)
+        except (AttributeError, TypeError):
+            return False
+        a = self.barra.get_allocation()
+        return self.barra.get_visible() and bx <= x <= bx + a.width and by <= y <= by + a.height
+
+    def _clique_video(self, _w, ev):
+        if ev.type == Gdk.EventType._2BUTTON_PRESS:
+            self.alternar_tela_cheia()
+        elif ev.button == 1:
+            self.alternar()
+        return True
+
+    def alternar_tela_cheia(self):
+        if not self.em_video:
+            return
+        (self.unfullscreen if self.cheia else self.fullscreen)()
+
+    def _conferir_espectro(self):
+        v = getattr(self, "visual", None)
+        if v is not None:
+            self.motor.espectro(v.get_mapped() and v.modo_escolhido != "nenhum" and not self.minimizada
+                                and not self.em_video)
+
+    def _estado_janela(self, _w, ev):
+        self.cheia = bool(ev.new_window_state & Gdk.WindowState.FULLSCREEN)
+        # tela cheia: some a barra de título (a imagem ocupa a tela inteira)
+        self.barra_titulo.set_visible(not self.cheia)
+        self.minimizada = bool(ev.new_window_state & Gdk.WindowState.ICONIFIED)
+        self._conferir_espectro()
+        self._mostrar_controles()
+        return False
+
+    def _mostrar_controles(self):
+        """Em tela cheia, controles e título somem depois de 2,5 s sem mexer o mouse."""
+        self.barra.show()
+        if self.em_video and self.cheia:
+            self.v_titulo.show()
+        else:
+            self.v_titulo.hide()
+        janela = self.get_window()
+        if janela:
+            janela.set_cursor(None)
+        if self.ocultar_id:
+            GLib.source_remove(self.ocultar_id)
+            self.ocultar_id = 0
+        if self.em_video:   # vídeo: controles somem sozinhos, na janela e em tela cheia
+            self.ocultar_id = GLib.timeout_add(2500, self._ocultar_controles)
+        return False
+
+    def _ocultar_controles(self):
+        self.ocultar_id = 0
+        if self.em_video and self._mouse_na_barra():   # mouse em cima dos controles: espera mais
+            self.ocultar_id = GLib.timeout_add(1500, self._ocultar_controles)
+            return False
+        if self.em_video and self.motor.tocando:
+            self.barra.hide()
+            self.v_titulo.hide()
+            janela = self.get_window()
+            if janela:
+                janela.set_cursor(Gdk.Cursor.new_from_name(janela.get_display(), "none"))
+        return False
+
+    def _centro_anel(self):
+        a = self.capa_grande.get_allocation()
+        try:
+            x, y = self.capa_grande.translate_coordinates(self.visual, 0, 0)
+        except TypeError:
+            return
+        self.visual.centro = (x + a.width / 2, y + a.height / 2, a.width / 2)
+
+    def _pagina_biblioteca(self):
+        caixa = Gtk.Box()
+        lateral = Gtk.ListBox(width_request=190, margin_top=12)
+        lateral.get_style_context().add_class("lateral")
+        self.secoes_bib = ["musicas", "albuns", "artistas", "pastas"]
+        for icone, nome in (("audio-x-generic-symbolic", "Músicas"), ("media-optical-symbolic", "Álbuns"),
+                            ("system-users-symbolic", "Artistas"), ("folder-music-symbolic", "Pastas")):
+            linha = Gtk.Box(spacing=10)
+            linha.pack_start(Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.MENU), False, False, 0)
+            linha.pack_start(rotulo(nome), False, False, 0)
+            lateral.add(linha)
+        lateral.connect("row-selected", lambda _l, r: r and self._secao_bib(self.secoes_bib[r.get_index()]))
+        caixa.pack_start(lateral, False, False, 0)
+
+        direita = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=14)
+        topo = Gtk.Box(spacing=10)
+        self.busca_bib = Gtk.SearchEntry(placeholder_text="Pesquisar músicas, artistas e álbuns", width_chars=34)
+        self.busca_bib.connect("search-changed", lambda *_: (self._secao_bib("musicas", manter_filtro=True)))
+        topo.pack_start(self.busca_bib, False, False, 0)
+        self.chip_filtro = Gtk.Button(no_show_all=True)
+        self.chip_filtro.get_style_context().add_class("chip")
+        self.chip_filtro.connect("clicked", lambda *_: (setattr(self, "filtro_bib", None), self._secao_bib("musicas")))
+        topo.pack_start(self.chip_filtro, False, False, 0)
+        self.l_contagem = rotulo("", "mono", xalign=1)
+        topo.pack_end(self.l_contagem, False, False, 0)
+        tocar_tudo = Gtk.Button(label="Tocar tudo")
+        tocar_tudo.get_style_context().add_class("principal")
+        tocar_tudo.connect("clicked", lambda *_: self._tocar_lista_visivel(0, aleatorio=False))
+        topo.pack_end(tocar_tudo, False, False, 0)
+        misturar = Gtk.Button(label="Misturar")
+        misturar.get_style_context().add_class("chip")
+        misturar.connect("clicked", lambda *_: self._tocar_lista_visivel(0, aleatorio=True))
+        topo.pack_end(misturar, False, False, 0)
+        direita.pack_start(topo, False, False, 0)
+
+        self.bib_pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        # músicas: tabela
+        self.modelo = Gtk.ListStore(int, str, str, str, str)
+        self.tabela = Gtk.TreeView(model=self.modelo, headers_visible=True, enable_search=False)
+        for i, (titulo, larg) in enumerate((("TÍTULO", 320), ("ARTISTA", 200), ("ÁLBUM", 200), ("DURAÇÃO", 70)), 1):
+            r = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END, ypad=6)
+            col = Gtk.TreeViewColumn(titulo, r, text=i)
+            col.set_resizable(True)
+            col.set_expand(i < 4)
+            col.set_min_width(larg if i < 4 else 70)
+            self.tabela.append_column(col)
+        self.tabela.connect("row-activated", lambda t, caminho, _c: self._tocar_lista_visivel(caminho.get_indices()[0]))
+        self.tabela.connect("button-press-event", self._menu_faixa)
+        rol = Gtk.ScrolledWindow()
+        rol.add(self.tabela)
+        self.bib_pilha.add_named(rol, "musicas")
+        # álbuns: grade de capas
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.grade_albuns = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=14, row_spacing=14,
+                                        valign=Gtk.Align.START, homogeneous=True, max_children_per_line=8)
+        rol.add(self.grade_albuns)
+        self.bib_pilha.add_named(rol, "albuns")
+        # artistas e pastas: listas
+        for nome in ("artistas", "pastas"):
+            rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            lista = Gtk.ListBox()
+            lista.connect("row-activated", lambda _l, r, n=nome: self._filtrar_por(n, r.valor))
+            rol.add(lista)
+            setattr(self, f"lista_{nome}", lista)
+            self.bib_pilha.add_named(rol, nome)
+        # vazio
+        vazio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER)
+        vazio.pack_start(rotulo("Nenhuma música por aqui ainda.", "titulo", xalign=0.5), False, False, 0)
+        self.l_vazio = rotulo("", "vazio", xalign=0.5, wrap=True)
+        vazio.pack_start(self.l_vazio, False, False, 0)
+        b = Gtk.Button(label="Escolher pastas de música…", halign=Gtk.Align.CENTER)
+        b.get_style_context().add_class("principal")
+        b.connect("clicked", lambda *_: self.escolher_pastas())
+        vazio.pack_start(b, False, False, 0)
+        self.bib_pilha.add_named(vazio, "vazio")
+        direita.pack_start(self.bib_pilha, True, True, 0)
+        caixa.pack_start(direita, True, True, 0)
+        self.lateral_bib = lateral
+        return caixa
+
+    def _pagina_radios(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+        topo = Gtk.Box(spacing=10)
+        self.busca_radio = Gtk.SearchEntry(placeholder_text="Nome da rádio (ex.: JB FM, CBN, Antena 1)", width_chars=34)
+        self.busca_radio.connect("activate", lambda *_: self.buscar_radios())
+        topo.pack_start(self.busca_radio, False, False, 0)
+        self.c_pais = Gtk.ComboBoxText()
+        for cod, nome in (("BR", "Brasil"), ("PT", "Portugal"), ("US", "Estados Unidos"), ("GB", "Reino Unido"),
+                          ("ES", "Espanha"), ("AR", "Argentina"), ("JP", "Japão"), ("", "Mundo todo")):
+            self.c_pais.append(cod, nome)
+        self.c_pais.set_active_id(self.cfg.get("pais_radio", "BR"))
+        self.c_pais.connect("changed", lambda c: (self.cfg.__setitem__("pais_radio", c.get_active_id()), self.buscar_radios()))
+        topo.pack_start(self.c_pais, False, False, 0)
+        self.radio_pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        topo.pack_end(Gtk.StackSwitcher(stack=self.radio_pilha), False, False, 0)
+        caixa.pack_start(topo, False, False, 0)
+
+        generos = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=16, row_spacing=6,
+                              column_spacing=6, homogeneous=False)
+        self.chips_genero = []
+        for g in sv.GENEROS_RADIO:
+            b = Gtk.ToggleButton(label=g)
+            b.get_style_context().add_class("chip")
+            b.connect("toggled", self._genero_escolhido)
+            self.chips_genero.append(b)
+            generos.add(b)
+        caixa.pack_start(generos, False, False, 0)
+
+        for nome, titulo in (("explorar", "Explorar"), ("somafm", "SomaFM"), ("favoritas", "Favoritas")):
+            rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            lista = Gtk.ListBox()
+            lista.connect("row-activated", lambda _l, r: self.tocar_radio(r.estacao))
+            rol.add(lista)
+            setattr(self, f"lista_radio_{nome}", lista)
+            self.radio_pilha.add_titled(rol, nome, titulo)
+        self.radio_pilha.connect("notify::visible-child-name", lambda *_: self._aba_radio())
+        caixa.pack_start(self.radio_pilha, True, True, 0)
+        self.l_radio_status = rotulo("", "mono")
+        caixa.pack_start(self.l_radio_status, False, False, 0)
+        self._radios_carregadas = False
+        return caixa
+
+    def _pagina_playlists(self):
+        caixa = Gtk.Box(spacing=0)
+        esquerda = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12, width_request=230)
+        botoes = Gtk.Box(spacing=6)
+        b = Gtk.Button(label="Nova")
+        b.get_style_context().add_class("principal")
+        b.connect("clicked", lambda *_: self.nova_playlist())
+        botoes.pack_start(b, False, False, 0)
+        b = Gtk.Button(label="Importar…")
+        b.get_style_context().add_class("chip")
+        b.connect("clicked", lambda *_: self.importar_playlist())
+        botoes.pack_start(b, False, False, 0)
+        esquerda.pack_start(botoes, False, False, 0)
+        self.lista_playlists = Gtk.ListBox()
+        self.lista_playlists.get_style_context().add_class("lateral")
+        self.lista_playlists.connect("row-selected", lambda _l, r: r and self._abrir_playlist(r.nome))
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        rol.add(self.lista_playlists)
+        esquerda.pack_start(rol, True, True, 0)
+        caixa.pack_start(esquerda, False, False, 0)
+
+        direita = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+        self.l_playlist = rotulo("Escolha ou crie uma playlist", "titulo-grande")
+        direita.pack_start(self.l_playlist, False, False, 0)
+        self.l_playlist_info = rotulo("", "mono")
+        direita.pack_start(self.l_playlist_info, False, False, 0)
+        acoes = Gtk.Box(spacing=6)
+        self.botoes_playlist = []
+        for texto, classe, funcao in (("Tocar", "principal", lambda: self._tocar_playlist(False)),
+                                      ("Misturar", "chip", lambda: self._tocar_playlist(True)),
+                                      ("Exportar .m3u8…", "chip", self.exportar_playlist),
+                                      ("Compartilhar com as músicas…", "chip", self.compartilhar_playlist),
+                                      ("Copiar lista", "chip", self.copiar_playlist),
+                                      ("Apagar", "chip", self.apagar_playlist)):
+            b = Gtk.Button(label=texto, sensitive=False)
+            b.get_style_context().add_class(classe)
+            b.connect("clicked", lambda _b, f=funcao: f())
+            acoes.pack_start(b, False, False, 0)
+            self.botoes_playlist.append(b)
+        direita.pack_start(acoes, False, False, 0)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.faixas_playlist = Gtk.ListBox()
+        self.faixas_playlist.connect("row-activated", lambda _l, r: self._tocar_playlist(False, r.get_index()))
+        rol.add(self.faixas_playlist)
+        direita.pack_start(rol, True, True, 0)
+        caixa.pack_start(direita, True, True, 0)
+        self.playlist_aberta = None
+        self.playlist_faixas = []
+        return caixa
+
+    def _barra_controles(self):
+        barra = Gtk.Box(spacing=14)
+        barra.get_style_context().add_class("barra")
+        self.capa_mini = Capa(52, 8)
+        barra.pack_start(self.capa_mini, False, False, 0)
+        textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, width_request=220)
+        self.m_titulo = rotulo("—", "", elipse=True)
+        self.m_titulo.set_max_width_chars(28)
+        self.m_artista = rotulo("", "suave", elipse=True)
+        self.m_artista.set_max_width_chars(30)
+        textos.pack_start(self.m_titulo, False, False, 0)
+        textos.pack_start(self.m_artista, False, False, 0)
+        barra.pack_start(textos, False, False, 0)
+
+        centro = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        controles = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+        self.b_aleatorio = botao_icone("media-playlist-shuffle-symbolic", "Aleatório")
+        self.b_aleatorio.connect("clicked", lambda *_: self.alternar_aleatorio())
+        b_ant = botao_icone("media-skip-backward-symbolic", "Anterior")
+        b_ant.connect("clicked", lambda *_: self.anterior())
+        self.b_tocar = botao_icone("media-playback-start-symbolic", "Tocar/pausar (Espaço)", "tocar", Gtk.IconSize.LARGE_TOOLBAR)
+        self.b_tocar.connect("clicked", lambda *_: self.alternar())
+        b_prox = botao_icone("media-skip-forward-symbolic", "Próxima")
+        b_prox.connect("clicked", lambda *_: self.proxima())
+        self.b_repetir = botao_icone("media-playlist-repeat-symbolic", "Repetir")
+        self.b_repetir.connect("clicked", lambda *_: self.alternar_repetir())
+        for w in (self.b_aleatorio, b_ant, self.b_tocar, b_prox, self.b_repetir):
+            controles.pack_start(w, False, False, 0)
+        centro.pack_start(controles, False, False, 0)
+        linha = Gtk.Box(spacing=8)
+        self.t_pos = rotulo("0:00", "mono", xalign=1)
+        self.t_dur = rotulo("0:00", "mono")
+        self.busca_tempo = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 1)
+        self.busca_tempo.set_draw_value(False)
+        self.busca_tempo.connect("button-press-event", lambda *_: setattr(self, "arrastando", True))
+        self.busca_tempo.connect("button-release-event", self._soltar_tempo)
+        linha.pack_start(self.t_pos, False, False, 0)
+        linha.pack_start(self.busca_tempo, True, True, 0)
+        linha.pack_start(self.t_dur, False, False, 0)
+        centro.pack_start(linha, False, False, 0)
+        barra.pack_start(centro, True, True, 0)
+
+        direita = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        direita.pack_start(Gtk.Image.new_from_icon_name("audio-volume-high-symbolic", Gtk.IconSize.BUTTON), False, False, 0)
+        self.volume = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.02)
+        self.volume.set_draw_value(False)
+        self.volume.set_size_request(120, -1)
+        self.volume.connect("value-changed", self._volume_mudou)
+        direita.pack_start(self.volume, False, False, 0)
+        barra.pack_start(direita, False, False, 0)
+        return barra
+
+    # ------------------------------------------------------------ fila e reprodução
+    def atual(self):
+        return self.fila[self.indice] if 0 <= self.indice < len(self.fila) else None
+
+    def eh_radio(self):
+        f = self.atual()
+        return bool(f and f.get("radio"))
+
+    def definir_fila(self, faixas, inicio=0, aleatorio=None):
+        self.fila = list(faixas)
+        if aleatorio is not None and aleatorio != self.cfg["aleatorio"]:
+            self.cfg["aleatorio"] = aleatorio
+            self._atualizar_botoes_modo()
+        self._refazer_ordem(inicio)
+        self._desenhar_fila()
+        if self.fila and inicio >= 0:
+            self.tocar_indice(self.ordem[0] if self.cfg["aleatorio"] and aleatorio else inicio)
+        elif not self.fila:
+            self.indice = -1
+            self.motor.parar()
+            self._mostrar_atual()
+
+    def _refazer_ordem(self, inicio=0):
+        self.ordem = list(range(len(self.fila)))
+        if self.cfg["aleatorio"]:
+            random.shuffle(self.ordem)
+            if 0 <= inicio < len(self.fila):
+                self.ordem.remove(inicio)
+                self.ordem.insert(0, inicio)
+
+    def tocar_indice(self, i):
+        if not 0 <= i < len(self.fila):
+            return
+        self.indice = i
+        f = self.fila[i]
+        alvo = f.get("url") or f.get("caminho")
+        uri = alvo if "://" in alvo else Gio.File.new_for_path(alvo).get_uri()
+        if f.get("radio"):
+            em_segundo_plano(sv.resolver_playlist_radio, lambda r, e: self.motor.abrir(r or uri), uri)
+            threading.Thread(target=sv.avisar_clique_radio, args=(f["radio"],), daemon=True).start()
+        else:
+            legenda = sv.legenda_ao_lado(alvo) if f.get("video") else None
+            self.motor.abrir(uri, Gio.File.new_for_path(legenda).get_uri() if legenda else None)
+        self.titulo_atual, self.artista_atual = f.get("titulo", ""), f.get("artista", "")
+        if self.visual.modo_escolhido == "aleatorio":
+            self.visual.sortear()
+        self._mostrar_atual()
+        self._carregar_letra()
+        self._desenhar_fila()
+
+    def _mostrar_atual(self):
+        f = self.atual()
+        if not f:
+            self.l_titulo.set_text("Nada tocando")
+            self.l_artista.set_text("Escolha uma música na Biblioteca ou uma rádio")
+            self.l_origem.set_text("")
+            self.m_titulo.set_text("—")
+            self.m_artista.set_text("")
+            self.capa_grande.definir(None)
+            self.capa_mini.definir(None)
+            return
+        radio = f.get("radio")
+        self.l_origem.set_text(("RÁDIO · " + (radio.get("servico") or "")).upper() if radio else
+                               (f.get("album") or "").upper()[:48])
+        self.l_titulo.set_text(self.titulo_atual or f.get("titulo", ""))
+        artista = self.artista_atual or (radio["nome"] if radio else f.get("artista", ""))
+        self.l_artista.set_text(artista)
+        self.m_titulo.set_text(self.titulo_atual or f.get("titulo", ""))
+        self.m_artista.set_text(artista)
+        self.set_title(f"{self.titulo_atual or f.get('titulo', '')} — {NOME}")
+        self.v_titulo.set_text(self.titulo_atual or f.get("titulo", ""))
+        if f.get("video"):   # vídeo: sem busca de capa nem de letra na internet
+            for c in (self.capa_grande, self.capa_mini):
+                c.definir(None)
+            self.mpris.avisar()
+            return
+        busca_capa = dict(f, titulo=self.titulo_atual or f.get("titulo"), artista=self.artista_atual or f.get("artista"))
+        if radio and not self.artista_atual:
+            busca_capa = {"icone_url": radio.get("icone")} if radio.get("icone") else {}
+        self.capa_atual = None
+
+        def capa_pronta(r, e):
+            self.capa_atual = None if e else r
+            for c in (self.capa_grande, self.capa_mini):
+                c.definir(self.capa_atual)
+            self.mpris.avisar()
+        if busca_capa.get("icone_url"):
+            self.capa_grande.carregar(busca_capa)
+            self.capa_mini.carregar(busca_capa)
+        elif busca_capa:
+            em_segundo_plano(sv.capa, capa_pronta, busca_capa)
+        else:
+            capa_pronta(None, None)
+        self.mpris.avisar()
+
+    def _desenhar_fila(self):
+        for filho in self.lista_fila.get_children():
+            self.lista_fila.remove(filho)
+        for i, f in enumerate(self.fila):
+            linha = Gtk.Box(spacing=10, margin=6)
+            linha.pack_start(rotulo(f"{i + 1:02d}", "mono"), False, False, 0)
+            t = rotulo(faixa_rotulo(f), "tocando-agora" if i == self.indice else "", elipse=True)
+            linha.pack_start(t, True, True, 0)
+            linha.pack_end(rotulo(sv.tempo(f.get("duracao")) if f.get("duracao") else "", "mono"), False, False, 0)
+            self.lista_fila.add(linha)
+        self.lista_fila.show_all()
+
+    def alternar(self):
+        if not self.atual():
+            if self.fila:
+                self.tocar_indice(self.ordem[0] if self.ordem else 0)
+            elif self.bib.faixas:
+                self.definir_fila(self.bib.faixas, 0)
+            return
+        if self.motor.tocando:
+            self.motor.pausar()
+        else:
+            self.continuar()
+
+    def continuar(self):
+        if self.motor.uri is None and self.atual():
+            self.tocar_indice(self.indice)
+        else:
+            self.motor.continuar()
+
+    def proxima(self, automatica=False):
+        if not self.fila:
+            return
+        if automatica and self.cfg["repetir"] == "uma":
+            return self.tocar_indice(self.indice)
+        pos = self.ordem.index(self.indice) if self.indice in self.ordem else -1
+        if pos + 1 < len(self.ordem):
+            self.tocar_indice(self.ordem[pos + 1])
+        elif self.cfg["repetir"] == "todas" or not automatica:
+            if self.cfg["aleatorio"]:
+                self._refazer_ordem(-1)
+            self.tocar_indice(self.ordem[0])
+        else:
+            self.motor.parar()
+            self.visual.silenciar()
+            self._atualizar_tocar()
+
+    def anterior(self):
+        if not self.fila:
+            return
+        if self.motor.posicao() > 4 and not self.eh_radio():
+            return self.motor.buscar(0)
+        pos = self.ordem.index(self.indice) if self.indice in self.ordem else 0
+        self.tocar_indice(self.ordem[max(0, pos - 1)])
+
+    def alternar_aleatorio(self):
+        self.cfg["aleatorio"] = not self.cfg["aleatorio"]
+        self._refazer_ordem(self.indice)
+        self._atualizar_botoes_modo()
+
+    def alternar_repetir(self):
+        ciclo = {"nao": "todas", "todas": "uma", "uma": "nao"}
+        self.cfg["repetir"] = ciclo[self.cfg.get("repetir", "nao")]
+        self._atualizar_botoes_modo()
+
+    def _atualizar_botoes_modo(self):
+        ctx = self.b_aleatorio.get_style_context()
+        (ctx.add_class if self.cfg["aleatorio"] else ctx.remove_class)("ativo")
+        rep = self.cfg.get("repetir", "nao")
+        ctx = self.b_repetir.get_style_context()
+        (ctx.add_class if rep != "nao" else ctx.remove_class)("ativo")
+        self.b_repetir.set_image(Gtk.Image.new_from_icon_name(
+            "media-playlist-repeat-song-symbolic" if rep == "uma" else "media-playlist-repeat-symbolic", Gtk.IconSize.BUTTON))
+        self.b_repetir.set_tooltip_text({"nao": "Repetir: desligado", "todas": "Repetir: todas", "uma": "Repetir: esta música"}[rep])
+
+    def _atualizar_tocar(self):
+        self.b_tocar.set_image(Gtk.Image.new_from_icon_name(
+            "media-playback-pause-symbolic" if self.motor.tocando else "media-playback-start-symbolic",
+            Gtk.IconSize.LARGE_TOOLBAR))
+
+    def _evento_motor(self, evento, dado):
+        if evento == "espectro":
+            if self.motor.tocando:
+                self.visual.receber(dado)
+        elif evento == "fim":
+            self.proxima(automatica=True)
+        elif evento == "video":
+            self._modo_video(dado)
+        elif evento == "saida-video":
+            self._trocar_saida_video(dado)
+        elif evento == "erro":
+            self._aviso(f"Não consegui tocar: {dado}")
+            if not self.eh_radio():
+                GLib.timeout_add(800, lambda: (self.proxima(automatica=True), False)[1])
+        elif evento == "titulo-fluxo" and self.eh_radio():
+            # rádios mandam "Artista - Música" no fluxo: atualiza a tela, a capa e a letra
+            artista, _sep, titulo = dado.partition(" - ")
+            if not titulo:
+                artista, titulo = "", dado
+            if (artista, titulo) != (self.artista_atual, self.titulo_atual):
+                self.artista_atual, self.titulo_atual = artista.strip(), titulo.strip()
+                self._mostrar_atual()
+                self._carregar_letra()
+        elif evento == "estado":
+            self._atualizar_tocar()
+            if not self.motor.tocando:
+                self.visual.silenciar()
+            self.mpris.avisar()
+
+    def _relogio(self):
+        if self.atual() and not self.arrastando and not self.minimizada:
+            pos, dur = self.motor.posicao(), self.motor.duracao()
+            self.t_pos.set_text(sv.tempo(pos))
+            self.t_dur.set_text(sv.tempo(dur) if dur else ("AO VIVO" if self.eh_radio() else "0:00"))
+            self.busca_tempo.set_sensitive(bool(dur))
+            if dur:
+                self.busca_tempo.set_range(0, dur)
+                self.busca_tempo.set_value(pos)
+            self._sincronizar_letra(pos)
+        return True
+
+    def _soltar_tempo(self, *_):
+        self.arrastando = False
+        self.motor.buscar(self.busca_tempo.get_value())
+        return False
+
+    def _volume_mudou(self, escala):
+        self.cfg["volume"] = escala.get_value()
+        self.motor.volume(escala.get_value())
+
+    def _tecla(self, _w, ev):
+        foco = self.get_focus()
+        if isinstance(foco, Gtk.Entry):
+            return False
+        if ev.keyval == Gdk.KEY_space:
+            self.alternar()
+            return True
+        if ev.keyval in (Gdk.KEY_f, Gdk.KEY_F, Gdk.KEY_F11) and self.em_video:
+            self.alternar_tela_cheia()
+            return True
+        if ev.keyval == Gdk.KEY_Escape and self.cheia:
+            self.unfullscreen()
+            return True
+        if self.em_video and not ev.state & Gdk.ModifierType.CONTROL_MASK and ev.keyval in (Gdk.KEY_Right, Gdk.KEY_Left):
+            self.motor.buscar(max(0, self.motor.posicao() + (10 if ev.keyval == Gdk.KEY_Right else -10)))
+            self._mostrar_controles()
+            return True
+        if ev.state & Gdk.ModifierType.CONTROL_MASK and ev.keyval in (Gdk.KEY_Right, Gdk.KEY_Left):
+            (self.proxima if ev.keyval == Gdk.KEY_Right else self.anterior)()
+            return True
+        return False
+
+    # ------------------------------------------------------------ letras
+    def _carregar_letra(self):
+        f = self.atual()
+        self._limpar_letra("Procurando a letra…")
+        if not f:
+            return
+        busca = dict(f, titulo=self.titulo_atual or f.get("titulo"), artista=self.artista_atual or f.get("artista"))
+        if f.get("video"):
+            return self._limpar_letra("Vídeo: sem letra.")
+        if f.get("radio") and not self.artista_atual:
+            return self._limpar_letra("A rádio não informou a música que está tocando.")
+        chave = (busca.get("artista"), busca.get("titulo"))
+        em_segundo_plano(sv.letra, lambda r, e: chave == (self.artista_atual or (self.atual() or {}).get("artista"),
+                                                          self.titulo_atual or (self.atual() or {}).get("titulo"))
+                         and self._mostrar_letra(r), busca)
+
+    def _limpar_letra(self, aviso=""):
+        for filho in self.caixa_letra.get_children():
+            self.caixa_letra.remove(filho)
+        self.letra_linhas, self.letra_widgets, self.traducao = [], [], []
+        if aviso:
+            self.caixa_letra.pack_start(rotulo(aviso, "vazio", wrap=True), False, False, 0)
+        self.caixa_letra.show_all()
+
+    def _mostrar_letra(self, dados):
+        if not dados:
+            return self._limpar_letra("Letra não encontrada para esta música.")
+        self._limpar_letra()
+        self.letra_sinc = bool(dados["sincronizada"])
+        self.letra_linhas = dados["sincronizada"] or [(None, l) for l in dados["texto"].splitlines()]
+        for _t, texto in self.letra_linhas:
+            caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            l = rotulo(texto or "♪", "letra" + ("" if self.letra_sinc else " passou"), wrap=True)
+            caixa.pack_start(l, False, False, 0)
+            tr = rotulo("", "traducao", wrap=True, )
+            tr.set_no_show_all(True)
+            caixa.pack_start(tr, False, False, 0)
+            self.caixa_letra.pack_start(caixa, False, False, 0)
+            self.letra_widgets.append((caixa, l, tr))
+        self.caixa_letra.pack_start(rotulo(f"Letra: {dados['fonte']}", "mono"), False, False, 12)
+        self.caixa_letra.show_all()
+        self._ultima_linha = -1
+        if self.b_traduzir.get_active():
+            self._traduzir()
+
+    def _sincronizar_letra(self, pos):
+        if not self.letra_widgets or not getattr(self, "letra_sinc", False):
+            return
+        atual = -1
+        for i, (t, _l) in enumerate(self.letra_linhas):
+            if t is not None and t <= pos + 0.25:
+                atual = i
+        if atual == self._ultima_linha:
+            return
+        self._ultima_linha = atual
+        for i, (_c, l, tr) in enumerate(self.letra_widgets):
+            ctx = l.get_style_context()
+            for c in ("agora", "passou"):
+                ctx.remove_class(c)
+            if i == atual:
+                ctx.add_class("agora")
+                tr.get_style_context().add_class("agora")
+            else:
+                tr.get_style_context().remove_class("agora")
+                if i < atual:
+                    ctx.add_class("passou")
+        if atual >= 0:
+            caixa = self.letra_widgets[atual][0]
+            a = caixa.get_allocation()
+            adj = self.rolagem_letra.get_vadjustment()
+            alvo = max(0, a.y - adj.get_page_size() * 0.38)
+            self._rolar_suave(adj, alvo)
+
+    def _rolar_suave(self, adj, alvo):
+        inicio, t0 = adj.get_value(), time.time()
+
+        def passo():
+            f = min(1.0, (time.time() - t0) / 0.35)
+            adj.set_value(inicio + (alvo - inicio) * (1 - (1 - f) ** 3))
+            return f < 1.0
+        GLib.timeout_add(16, passo)
+
+    def _traduzir(self):
+        if not self.letra_widgets:
+            return
+        if not self.b_traduzir.get_active():
+            for _c, _l, tr in self.letra_widgets:
+                tr.hide()
+            return
+        linhas = [t for _x, t in self.letra_linhas]
+        para = self.c_idioma.get_active_id() or "pt-BR"
+        self.b_traduzir.set_label("Traduzindo…")
+
+        def pronto(r, e):
+            self.b_traduzir.set_label("Traduzir")
+            if e or not r:
+                return self._aviso(f"Tradução indisponível agora: {e}")
+            for (_c, _l, tr), texto, original in zip(self.letra_widgets, r, linhas):
+                if texto and texto.strip().casefold() != (original or "").strip().casefold():
+                    tr.set_text(texto)
+                    tr.show()
+        em_segundo_plano(sv.traduzir_linhas, pronto, linhas, para)
+
+    # ------------------------------------------------------------ biblioteca
+    def _secao_bib(self, secao, manter_filtro=False):
+        if not self.bib.faixas:
+            self.l_vazio.set_text("Coloque músicas em " + ", ".join(self.cfg["pastas"]) +
+                                  " ou escolha outras pastas.")
+            self.bib_pilha.set_visible_child_name("vazio")
+            self.l_contagem.set_text("")
+            return
+        if secao == "musicas":
+            self._encher_tabela()
+        elif secao == "albuns":
+            self._encher_albuns()
+        else:
+            lista = getattr(self, f"lista_{secao}")
+            for filho in lista.get_children():
+                lista.remove(filho)
+            grupos = self.bib.artistas() if secao == "artistas" else self.bib.pastas()
+            for chave, faixas in grupos:
+                linha = Gtk.ListBoxRow()
+                caixa = Gtk.Box(spacing=10, margin=8)
+                caixa.pack_start(Gtk.Image.new_from_icon_name(
+                    "avatar-default-symbolic" if secao == "artistas" else "folder-music-symbolic", Gtk.IconSize.MENU), False, False, 0)
+                caixa.pack_start(rotulo(chave if secao == "artistas" else chave.replace(os.path.expanduser("~"), "~"),
+                                        elipse=True), True, True, 0)
+                caixa.pack_end(rotulo(f"{len(faixas)} música(s)", "mono"), False, False, 0)
+                linha.add(caixa)
+                linha.valor = chave
+                lista.add(linha)
+            lista.show_all()
+            self.l_contagem.set_text(f"{len(grupos)} {secao.upper()}")
+        self.bib_pilha.set_visible_child_name(secao)
+
+    def _faixas_visiveis(self):
+        faixas = self.bib.pesquisar(self.busca_bib.get_text())
+        if self.filtro_bib:
+            tipo, valor = self.filtro_bib
+            if tipo == "album":
+                faixas = [f for f in faixas if (f["album"] or "Sem álbum", f["artista"] or "Artista desconhecido") == valor]
+                faixas.sort(key=lambda f: (f.get("faixa") or 999, f["titulo"].casefold()))
+            elif tipo == "artistas":
+                faixas = [f for f in faixas if (f["artista"] or "Artista desconhecido") == valor]
+            elif tipo == "pastas":
+                faixas = [f for f in faixas if os.path.dirname(f["caminho"]) == valor]
+        else:
+            faixas.sort(key=lambda f: (f["artista"].casefold(), f["album"].casefold(), f.get("faixa") or 999))
+        return faixas
+
+    def _encher_tabela(self):
+        self.visiveis = self._faixas_visiveis()
+        self.modelo.clear()
+        for i, f in enumerate(self.visiveis):
+            self.modelo.append([i, f["titulo"], f["artista"], f["album"], sv.tempo(f.get("duracao"))])
+        self.l_contagem.set_text(f"{len(self.visiveis)} MÚSICA(S)")
+        if self.filtro_bib:
+            tipo, valor = self.filtro_bib
+            nome = valor[0] if tipo == "album" else os.path.basename(valor) if tipo == "pastas" else valor
+            self.chip_filtro.set_label(f"✕  {nome}")
+            self.chip_filtro.show()
+        else:
+            self.chip_filtro.hide()
+
+    def _encher_albuns(self):
+        for filho in self.grade_albuns.get_children():
+            self.grade_albuns.remove(filho)
+        albuns = self.bib.albuns()
+        for (album, artista), faixas in albuns:
+            b = Gtk.Button(relief=Gtk.ReliefStyle.NONE)
+            caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            capa = Capa(150, 10)
+            capa.cores = (TEMAS[self.cfg["tema"]][2], TEMAS[self.cfg["tema"]][4])
+            capa.carregar(faixas[0], online=False)
+            caixa.pack_start(capa, False, False, 0)
+            t = rotulo(album, "", elipse=True)
+            t.set_max_width_chars(18)
+            caixa.pack_start(t, False, False, 0)
+            a = rotulo(artista, "suave", elipse=True)
+            a.set_max_width_chars(18)
+            caixa.pack_start(a, False, False, 0)
+            b.add(caixa)
+            b.connect("clicked", lambda _b, k=(album, artista): self._filtrar_por("album", k))
+            self.grade_albuns.add(b)
+        self.grade_albuns.show_all()
+        self.l_contagem.set_text(f"{len(albuns)} ÁLBUM(NS)")
+
+    def _filtrar_por(self, tipo, valor):
+        self.filtro_bib = (tipo, valor)
+        self.busca_bib.set_text("")
+        self.lateral_bib.select_row(self.lateral_bib.get_row_at_index(0))
+        self._secao_bib("musicas")
+
+    def _mostrar_biblioteca(self):
+        linha = self.lateral_bib.get_selected_row()
+        if not linha:
+            self.lateral_bib.select_row(self.lateral_bib.get_row_at_index(0))
+        else:
+            self._secao_bib(self.secoes_bib[linha.get_index()])
+
+    def _tocar_lista_visivel(self, inicio, aleatorio=None):
+        faixas = getattr(self, "visiveis", None) or self._faixas_visiveis()
+        if faixas:
+            self.definir_fila(faixas, inicio, aleatorio)
+            self.paginas.set_visible_child_name("tocando")
+
+    def _menu_faixa(self, tabela, ev):
+        if ev.button != 3:
+            return False
+        caminho = tabela.get_path_at_pos(int(ev.x), int(ev.y))
+        if not caminho:
+            return False
+        f = self.visiveis[caminho[0].get_indices()[0]]
+        menu = Gtk.Menu()
+
+        def item(texto, acao):
+            mi = Gtk.MenuItem(label=texto)
+            mi.connect("activate", lambda *_: acao())
+            menu.append(mi)
+        item("Tocar a seguir", lambda: self._inserir_na_fila(f, proxima=True))
+        item("Adicionar à fila", lambda: self._inserir_na_fila(f))
+        sub = Gtk.Menu()
+        for nome in sv.listar_playlists():
+            mi = Gtk.MenuItem(label=nome)
+            mi.connect("activate", lambda _m, n=nome: self.adicionar_a_playlist(n, [f]))
+            sub.append(mi)
+        mi = Gtk.MenuItem(label="Nova playlist…")
+        mi.connect("activate", lambda *_: self.nova_playlist([f]))
+        sub.append(mi)
+        pl = Gtk.MenuItem(label="Adicionar à playlist")
+        pl.set_submenu(sub)
+        menu.append(pl)
+        item("Abrir a pasta", lambda: Gio.AppInfo.launch_default_for_uri(
+            Gio.File.new_for_path(os.path.dirname(f["caminho"])).get_uri(), None))
+        menu.show_all()
+        menu.popup_at_pointer(ev)
+        return True
+
+    def _inserir_na_fila(self, f, proxima=False):
+        if not self.fila:
+            return self.definir_fila([f], 0)
+        pos = self.indice + 1 if proxima else len(self.fila)
+        self.fila.insert(pos, f)
+        self.ordem = [i + 1 if i >= pos else i for i in self.ordem]
+        if proxima:
+            atual = self.ordem.index(self.indice) if self.indice in self.ordem else -1
+            self.ordem.insert(atual + 1, pos)
+        else:
+            self.ordem.append(pos)
+        self._desenhar_fila()
+
+    def escolher_pastas(self):
+        d = Gtk.FileChooserDialog(title="Pastas de música", parent=self, action=Gtk.FileChooserAction.SELECT_FOLDER,
+                                  select_multiple=True)
+        d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Usar estas pastas", Gtk.ResponseType.OK)
+        d.set_current_folder(self.cfg["pastas"][0] if self.cfg["pastas"] else os.path.expanduser("~"))
+        if d.run() == Gtk.ResponseType.OK:
+            self.cfg["pastas"] = d.get_filenames()
+            sv.gravar_config(self.cfg)
+            self.reescanear()
+        d.destroy()
+
+    def reescanear(self):
+        self.l_contagem.set_text("LENDO AS PASTAS…")
+        em_segundo_plano(lambda: self.bib.escanear(self.cfg["pastas"]), lambda r, e: self._mostrar_biblioteca())
+
+    # ------------------------------------------------------------ rádios
+    def _genero_escolhido(self, botao):
+        if getattr(self, "_mexendo_chips", False):
+            return
+        self._mexendo_chips = True
+        for b in self.chips_genero:
+            if b is not botao:
+                b.set_active(False)
+        self._mexendo_chips = False
+        self.radio_pilha.set_visible_child_name("explorar")
+        self.buscar_radios()
+
+    def _aba_radio(self):
+        nome = self.radio_pilha.get_visible_child_name()
+        if nome == "somafm" and not self.lista_radio_somafm.get_children():
+            self.l_radio_status.set_text("CARREGANDO OS CANAIS DA SOMAFM…")
+            em_segundo_plano(sv.radios_somafm, lambda r, e: self._encher_radios(self.lista_radio_somafm, r, e))
+        elif nome == "favoritas":
+            self._encher_radios(self.lista_radio_favoritas, self.cfg["radios_favoritas"], None)
+        elif nome == "explorar" and not self.lista_radio_explorar.get_children():
+            self.buscar_radios()
+
+    def buscar_radios(self):
+        genero = next((b.get_label() for b in self.chips_genero if b.get_active()), "")
+        nome = self.busca_radio.get_text().strip()
+        pais = self.c_pais.get_active_id() or ""
+        self.l_radio_status.set_text("PROCURANDO RÁDIOS…")
+        self.radio_pilha.set_visible_child_name("explorar")
+        em_segundo_plano(sv.buscar_radios, lambda r, e: self._encher_radios(self.lista_radio_explorar, r, e),
+                         nome, genero, pais)
+
+    def _encher_radios(self, lista, estacoes, erro):
+        for filho in lista.get_children():
+            lista.remove(filho)
+        if erro:
+            self.l_radio_status.set_text(f"SEM RESPOSTA DO DIRETÓRIO: {erro}".upper()[:90])
+            return
+        favoritas = {e["id"] for e in self.cfg["radios_favoritas"]}
+        for e in estacoes or []:
+            linha = Gtk.ListBoxRow()
+            linha.estacao = e
+            caixa = Gtk.Box(spacing=12, margin=8)
+            icone = Capa(40, 8)
+            icone.cores = (TEMAS[self.cfg["tema"]][2], TEMAS[self.cfg["tema"]][4])
+            if e.get("icone"):
+                icone.carregar({"icone_url": e["icone"]})
+            caixa.pack_start(icone, False, False, 0)
+            textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+            textos.pack_start(rotulo(e["nome"], "", elipse=True), False, False, 0)
+            detalhes = " · ".join(x for x in (e.get("cidade"), e.get("pais"), e.get("codec"),
+                                              f"{e['bitrate']} kbps" if e.get("bitrate") else "",
+                                              (e.get("tags") or "").replace(",", ", ")[:60]) if x)
+            textos.pack_start(rotulo(detalhes, "suave", elipse=True), False, False, 0)
+            caixa.pack_start(textos, True, True, 0)
+            estrela = Gtk.ToggleButton()
+            estrela.get_style_context().add_class("plano")
+            estrela.set_active(e["id"] in favoritas)
+            estrela.set_image(Gtk.Image.new_from_icon_name(
+                "starred-symbolic" if e["id"] in favoritas else "non-starred-symbolic", Gtk.IconSize.BUTTON))
+            estrela.set_tooltip_text("Favorita")
+            estrela.connect("toggled", self._favoritar, e)
+            caixa.pack_end(estrela, False, False, 0)
+            linha.add(caixa)
+            lista.add(linha)
+        lista.show_all()
+        self.l_radio_status.set_text(f"{len(estacoes or [])} RÁDIO(S) · DUPLO CLIQUE OU ENTER PARA OUVIR")
+
+    def _favoritar(self, botao, estacao):
+        favs = [e for e in self.cfg["radios_favoritas"] if e["id"] != estacao["id"]]
+        if botao.get_active():
+            favs.append(estacao)
+        self.cfg["radios_favoritas"] = favs
+        botao.set_image(Gtk.Image.new_from_icon_name(
+            "starred-symbolic" if botao.get_active() else "non-starred-symbolic", Gtk.IconSize.BUTTON))
+        sv.gravar_config(self.cfg)
+
+    def tocar_radio(self, estacao):
+        self.definir_fila([{"url": estacao["url"], "titulo": estacao["nome"], "artista": "", "album": "",
+                            "duracao": 0, "radio": estacao}], 0)
+        self.titulo_atual, self.artista_atual = estacao["nome"], ""
+        self._mostrar_atual()
+
+    # ------------------------------------------------------------ playlists
+    def _mostrar_playlists(self, selecionar=None):
+        for filho in self.lista_playlists.get_children():
+            self.lista_playlists.remove(filho)
+        for nome in sv.listar_playlists():
+            linha = Gtk.ListBoxRow()
+            linha.nome = nome
+            caixa = Gtk.Box(spacing=10)
+            caixa.pack_start(Gtk.Image.new_from_icon_name("view-media-playlist-symbolic", Gtk.IconSize.MENU), False, False, 0)
+            caixa.pack_start(rotulo(nome, elipse=True), True, True, 0)
+            linha.add(caixa)
+            self.lista_playlists.add(linha)
+            if nome == selecionar:
+                self.lista_playlists.select_row(linha)
+        self.lista_playlists.show_all()
+
+    def _abrir_playlist(self, nome):
+        self.playlist_aberta = nome
+        self.playlist_faixas = sv.abrir_playlist(os.path.join(sv.PLAYLISTS, nome + ".m3u8"), self.bib)
+        self.l_playlist.set_text(nome)
+        total = sum(f.get("duracao") or 0 for f in self.playlist_faixas)
+        self.l_playlist_info.set_text(f"{len(self.playlist_faixas)} MÚSICA(S) · {sv.tempo(total)}")
+        for b in self.botoes_playlist:
+            b.set_sensitive(True)
+        for filho in self.faixas_playlist.get_children():
+            self.faixas_playlist.remove(filho)
+        for i, f in enumerate(self.playlist_faixas, 1):
+            caixa = Gtk.Box(spacing=10, margin=7)
+            caixa.pack_start(rotulo(f"{i:02d}", "mono"), False, False, 0)
+            caixa.pack_start(rotulo(faixa_rotulo(f), elipse=True), True, True, 0)
+            caixa.pack_end(rotulo(sv.tempo(f.get("duracao")) if f.get("duracao") else "", "mono"), False, False, 0)
+            self.faixas_playlist.add(caixa)
+        self.faixas_playlist.show_all()
+
+    def _pedir_nome(self, titulo, padrao=""):
+        d = Gtk.Dialog(title=titulo, transient_for=self, modal=True)
+        d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "OK", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        e = Gtk.Entry(text=padrao, activates_default=True, margin=12)
+        d.get_content_area().add(e)
+        d.show_all()
+        r = d.run()
+        nome = e.get_text().strip()
+        d.destroy()
+        return nome if r == Gtk.ResponseType.OK and nome else None
+
+    def nova_playlist(self, faixas=None):
+        nome = self._pedir_nome("Nova playlist", "Minha playlist")
+        if nome:
+            sv.salvar_playlist(nome, faixas or [])
+            self._mostrar_playlists(nome)
+
+    def adicionar_a_playlist(self, nome, faixas):
+        caminho = os.path.join(sv.PLAYLISTS, nome + ".m3u8")
+        atuais = sv.abrir_playlist(caminho, self.bib) if os.path.exists(caminho) else []
+        sv.salvar_playlist(nome, atuais + list(faixas))
+        if self.playlist_aberta == nome:
+            self._abrir_playlist(nome)
+        self._aviso(f"Adicionada à playlist “{nome}”.")
+
+    def salvar_fila_como_playlist(self):
+        if not self.fila:
+            return
+        nome = self._pedir_nome("Salvar a fila como playlist", "Fila de " + time.strftime("%d/%m"))
+        if nome:
+            sv.salvar_playlist(nome, [f for f in self.fila if not f.get("radio")] +
+                               [dict(f, titulo=f["radio"]["nome"]) for f in self.fila if f.get("radio")])
+            self._mostrar_playlists(nome)
+
+    def _tocar_playlist(self, aleatorio, inicio=0):
+        if self.playlist_faixas:
+            self.definir_fila(self.playlist_faixas, inicio, aleatorio)
+            self.paginas.set_visible_child_name("tocando")
+
+    def importar_playlist(self):
+        d = Gtk.FileChooserNative(title="Importar playlist", transient_for=self, action=Gtk.FileChooserAction.OPEN)
+        filtro = Gtk.FileFilter()
+        filtro.set_name("Playlists (m3u, m3u8, pls, xspf)")
+        for p in ("*.m3u", "*.m3u8", "*.pls", "*.xspf", "*.M3U", "*.M3U8"):
+            filtro.add_pattern(p)
+        d.add_filter(filtro)
+        if d.run() == Gtk.ResponseType.ACCEPT:
+            caminho = d.get_filename()
+            faixas = sv.abrir_playlist(caminho, self.bib)
+            nome = os.path.splitext(os.path.basename(caminho))[0]
+            sv.salvar_playlist(nome, faixas)
+            self._mostrar_playlists(nome)
+            self._aviso(f"Playlist “{nome}” importada com {len(faixas)} música(s).")
+
+    def exportar_playlist(self):
+        d = Gtk.FileChooserNative(title="Exportar playlist", transient_for=self, action=Gtk.FileChooserAction.SAVE)
+        d.set_current_name(self.playlist_aberta + ".m3u8")
+        d.set_do_overwrite_confirmation(True)
+        if d.run() == Gtk.ResponseType.ACCEPT:
+            sv.salvar_playlist(self.playlist_aberta, self.playlist_faixas, d.get_filename())
+            self._aviso("Playlist exportada.")
+
+    def compartilhar_playlist(self):
+        d = Gtk.FileChooserNative(title="Onde criar a pasta para compartilhar (pendrive, nuvem…)",
+                                  transient_for=self, action=Gtk.FileChooserAction.SELECT_FOLDER)
+        if d.run() == Gtk.ResponseType.ACCEPT:
+            destino = d.get_filename()
+            self._aviso("Copiando as músicas…")
+            em_segundo_plano(sv.compartilhar_playlist, lambda r, e: self._aviso(
+                f"Erro ao copiar: {e}" if e else f"Pronto: {r} — leve a pasta inteira; a playlist abre em qualquer player."),
+                self.playlist_aberta, self.playlist_faixas, destino)
+
+    def copiar_playlist(self):
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(
+            sv.playlist_como_texto(self.playlist_aberta, self.playlist_faixas), -1)
+        self._aviso("Lista copiada: cole numa conversa para compartilhar.")
+
+    def apagar_playlist(self):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.YES_NO, text=f"Apagar a playlist “{self.playlist_aberta}”?")
+        d.format_secondary_text("As músicas continuam no computador; só a lista é apagada.")
+        if d.run() == Gtk.ResponseType.YES:
+            sv.apagar_playlist(self.playlist_aberta)
+            self.playlist_aberta, self.playlist_faixas = None, []
+            self.l_playlist.set_text("Escolha ou crie uma playlist")
+            self.l_playlist_info.set_text("")
+            for filho in self.faixas_playlist.get_children():
+                self.faixas_playlist.remove(filho)
+            for b in self.botoes_playlist:
+                b.set_sensitive(False)
+            self._mostrar_playlists()
+        d.destroy()
+
+    # ------------------------------------------------------------ equalizador
+    def abrir_equalizador(self):
+        d = Gtk.Dialog(title="Equalizador", transient_for=self, modal=False, use_header_bar=True)
+        # O popup é opaco mesmo quando o Player usa vidro. Isso evita que a margem CSD
+        # revele o desktop e gere um halo/rastro ao mover ou animar a janela.
+        tela = Gdk.Screen.get_default()
+        d.set_visual(tela.get_system_visual())
+        d.get_style_context().add_class("gp")
+        d.get_style_context().add_class("opaco")
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=18)
+        d.get_content_area().add(caixa)
+        topo = Gtk.Box(spacing=10)
+        ligado = Gtk.Switch(active=self.cfg.get("eq_ligado", True), valign=Gtk.Align.CENTER)
+        topo.pack_start(ligado, False, False, 0)
+        topo.pack_start(rotulo("Ligado"), False, False, 0)
+        presets = Gtk.ComboBoxText()
+        for nome in sv.PRESETS:
+            presets.append(nome, nome)
+        presets.append("Personalizado", "Personalizado")
+        presets.set_active_id(self.cfg.get("eq_preset", "Plano"))
+        topo.pack_end(presets, False, False, 0)
+        caixa.pack_start(topo, False, False, 0)
+        bandas = Gtk.Box(spacing=8, homogeneous=True)
+        escalas = []
+        mudando = [False]
+
+        def aplicar():
+            self.cfg["eq"] = [round(e.get_value(), 1) for e in escalas]
+            self.cfg["eq_ligado"] = ligado.get_active()
+            self.motor.equalizar(self.cfg["eq"], self.cfg["eq_ligado"])
+
+        def banda_mudou(_e):
+            if not mudando[0]:
+                self.cfg["eq_preset"] = "Personalizado"
+                presets.set_active_id("Personalizado")
+            aplicar()
+
+        for i, freq in enumerate(sv.BANDAS):
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            col.get_style_context().add_class("eq-banda")
+            e = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, -12, 12, 0.5)
+            e.set_inverted(True)
+            e.set_draw_value(False)
+            e.set_size_request(-1, 200)
+            e.add_mark(0, Gtk.PositionType.LEFT, None)
+            e.set_value(self.cfg["eq"][i])
+            e.connect("value-changed", banda_mudou)
+            escalas.append(e)
+            col.pack_start(e, True, True, 0)
+            col.pack_start(rotulo(freq, "mono", xalign=0.5), False, False, 0)
+            bandas.pack_start(col, True, True, 0)
+        caixa.pack_start(bandas, True, True, 0)
+
+        def preset_mudou(c):
+            nome = c.get_active_id()
+            if nome in sv.PRESETS:
+                mudando[0] = True
+                for e, g in zip(escalas, sv.PRESETS[nome]):
+                    e.set_value(g)
+                mudando[0] = False
+                self.cfg["eq_preset"] = nome
+                aplicar()
+        presets.connect("changed", preset_mudou)
+        ligado.connect("notify::active", lambda *_: aplicar())
+        d.connect("response", lambda *_: (sv.gravar_config(self.cfg), d.destroy()))
+        d.connect("delete-event", lambda *_: (sv.gravar_config(self.cfg), False)[1])
+        d.set_default_size(560, 330)
+        d.show_all()
+
+    # ------------------------------------------------------------ abrir, aviso, sair
+    def abrir_alvos(self, alvos):
+        faixas = []
+        for a in alvos:
+            if a.startswith(("http://", "https://")):
+                faixas.append({"url": a, "titulo": a.rsplit("/", 1)[-1] or a, "artista": "", "album": "", "duracao": 0,
+                               "radio": {"id": "", "nome": a, "url": a, "servico": "endereço"}})
+                continue
+            caminho = Gio.File.new_for_commandline_arg(a).get_path() or a
+            if os.path.isdir(caminho):
+                for raiz, _d, nomes in os.walk(caminho):
+                    faixas += [sv.ler_faixa(os.path.join(raiz, n)) for n in sorted(nomes)
+                               if os.path.splitext(n)[1].lower() in sv.EXTENSOES | sv.VIDEO_EXT]
+            elif caminho.lower().endswith((".m3u", ".m3u8", ".pls", ".xspf")):
+                faixas += sv.abrir_playlist(caminho, self.bib)
+            elif os.path.exists(caminho):
+                faixas.append(sv.ler_faixa(caminho))
+        if faixas:
+            self.definir_fila(faixas, 0)
+            if not faixas[0].get("video"):
+                self.paginas.set_visible_child_name("tocando")
+
+    def abrir_arquivo(self):
+        d = Gtk.FileChooserNative(title="Abrir música, vídeo, pasta ou playlist", transient_for=self,
+                                  action=Gtk.FileChooserAction.OPEN, select_multiple=True)
+        if d.run() == Gtk.ResponseType.ACCEPT:
+            self.abrir_alvos(d.get_filenames())
+
+    def _aviso(self, texto):
+        self.l_artista.set_text(texto) if not self.atual() else None
+        n = Gio.Notification.new(NOME)
+        n.set_body(texto)
+        app = self.get_application()
+        if app:
+            app.send_notification("aviso", n)
+
+    def sobre(self):
+        d = Gtk.AboutDialog(transient_for=self, modal=True, program_name=NOME, version=VERSAO, logo_icon_name="gurim-player",
+                            comments="Músicas, playlists e rádios do mundo todo, com letras, tradução, "
+                                     "equalizador e visualizadores, nas cores do gaturamo.",
+                            license_type=Gtk.License.GPL_3_0)
+        d.set_website("https://github.com/eritongrnascimento-svg")
+        d.add_credit_section("Serviços", ["Radio Browser (radio-browser.info)", "SomaFM", "LRCLIB (letras)",
+                                          "MyMemory (tradução)", "iTunes Search (capas)"])
+        d.run()
+        d.destroy()
+
+    def _restaurar_fila(self):
+        try:
+            import json
+            with open(os.path.join(sv.DADOS, "fila.json"), encoding="utf-8") as f:
+                d = json.load(f)
+            self.fila = [x for x in d.get("fila", []) if x.get("url") or os.path.exists(x.get("caminho", ""))]
+            self._refazer_ordem(-1)
+            self.indice = min(d.get("indice", -1), len(self.fila) - 1)
+            if self.atual():
+                self.titulo_atual = self.atual().get("titulo", "")
+                self.artista_atual = self.atual().get("artista", "")
+            self._desenhar_fila()
+            self._mostrar_atual()
+            self._carregar_letra()
+        except (OSError, ValueError):
+            pass
+
+    def _ao_fechar(self, *_):
+        import json
+        self.cfg["ultima_aba"] = self.paginas.get_visible_child_name()
+        sv.gravar_config(self.cfg)
+        try:
+            with open(os.path.join(sv.DADOS, "fila.json"), "w", encoding="utf-8") as f:
+                json.dump({"fila": self.fila[:2000], "indice": self.indice}, f, ensure_ascii=False)
+        except OSError:
+            pass
+        self.motor.parar()
+        return False
+
+
+class Aplicacao(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+        self.janela = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        GLib.set_application_name(NOME)
+        Gtk.Window.set_default_icon_name("gurim-player")
+
+    def do_activate(self):
+        if not self.janela:
+            self.janela = Player(self)
+        self.janela.present()
+
+    def do_open(self, arquivos, *_):
+        self.do_activate()
+        self.janela.abrir_alvos([f.get_uri() if f.get_uri_scheme() in ("http", "https") else f.get_path()
+                                 for f in arquivos])
+
+
+if __name__ == "__main__":
+    sys.exit(Aplicacao().run(sys.argv))

@@ -1,0 +1,14 @@
+#!/bin/bash
+# Gurim OS — no login: inicia o Plank se o layout for "Gurim Mac com Plank".
+# O Plank só funciona na sessão X11; na Wayland o layout volta ao Gurim Mac
+# (Dock do próprio Plasma) e o usuário é avisado.
+[[ $(kreadconfig6 --file gurimrc --group Layout --key Atual 2>/dev/null) == plank ]] || exit 0
+if [[ ${XDG_SESSION_TYPE:-} != x11 ]]; then
+    sleep 3
+    gurim-layout mac >/dev/null 2>&1
+    notify-send -a "Gurim OS" -i preferences-desktop-theme "Layout da área de trabalho" \
+        "O Plank só funciona na sessão Plasma (X11). Nesta sessão o Dock do Plasma foi ligado no lugar."
+    exit 0
+fi
+pgrep -u "$USER" -x plank >/dev/null && exit 0
+exec plank

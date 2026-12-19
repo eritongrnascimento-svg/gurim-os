@@ -1,0 +1,1092 @@
+#!/usr/bin/python3
+"""Gurim Discos — discos e partições no estilo dos gerenciadores de partição: mapa do disco, montar,
+verificar e reparar, renomear, criar, formatar, apagar, redimensionar, "montar ao iniciar" com nofail
+(nunca trava o boot) e saúde do disco (SMART). Tudo pelo UDisks2. Substitui o Gnome Disks."""
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/gurim")
+if os.environ.get("GURIM_DISCOS_LIB"):
+    for d in reversed(os.environ["GURIM_DISCOS_LIB"].split(":")):
+        sys.path.insert(0, d)
+
+import gi  # noqa: E402
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E402
+
+import gurim_aparencia as AP  # noqa: E402
+import gurim_motor as M  # noqa: E402
+import gurim_discos_nucleo as N  # noqa: E402
+
+APP_ID = "io.github.gurim.Discos"
+NOME = "Gurim Discos"
+VERSAO = "1.0.1"
+GB = 1000 ** 3
+
+# cor de cada sistema de arquivos no mapa (iguais no claro e no escuro: só a borda muda)
+CORES = {"ext4": "#3D7BE0", "ext3": "#3D7BE0", "ext2": "#3D7BE0", "btrfs": "#2F9E8F", "xfs": "#5B6CD6",
+         "ntfs": "#8E5BD6", "exfat": "#D6883D", "vfat": "#C9A227", "swap": "#D65B7A", "crypto_LUKS": "#6B7A8F",
+         "": "#7A8296"}
+
+CSS = """
+.gd { background-color: @m_opaco; color: @m_texto; }
+.gd headerbar { background-image: none; background-color: @m_opaco; border: none; box-shadow: none; min-height: 40px; padding: 0 6px; }
+.gd headerbar .title { color: @m_texto; font-weight: 700; }
+.gd headerbar button, .gd headerbar label { color: @m_texto; }
+.gd .mono { font-family: "IBM Plex Mono", "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 2px;
+    color: @m_fraco; font-feature-settings: "tnum"; }
+.gd .num { font-family: "JetBrains Mono", monospace; font-feature-settings: "tnum"; }
+.gd .suave { color: @m_suave; }
+.gd .fraco { color: @m_fraco; }
+.gd .titulo { font-weight: 700; color: @m_texto; }
+.gd .grande { font-family: "Inter Display", Inter, sans-serif; font-size: 17pt; font-weight: 800; letter-spacing: -0.2px; }
+.gd .lateral { background-color: @m_card; border-right: 1px solid @m_linha; }
+.gd .lateral list, .gd .lateral row { background: transparent; }
+.gd .lateral row { padding: 8px 10px; border-radius: 4px; margin: 2px 6px; }
+.gd .lateral row:hover { background-color: @m_card2; }
+.gd .lateral row:selected { background-color: alpha(@m_destaque, 0.12); box-shadow: inset 3px 0 @m_destaque; }
+.gd .lateral row:selected label { color: @m_texto; }
+.gd .card { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 12px 14px; }
+.gd .etiqueta { font-family: "JetBrains Mono", monospace; font-size: 7pt; letter-spacing: 1px; border-radius: 3px;
+    padding: 1px 6px; background-color: alpha(@m_destaque, 0.16); color: @m_texto; }
+.gd .etiqueta.ok { background-color: alpha(@m_ok, 0.18); }
+.gd .etiqueta.atencao { background-color: alpha(@m_aviso, 0.22); }
+.gd .etiqueta.ruim { background-color: alpha(@m_perigo, 0.25); }
+.gd label.ok { color: @m_ok; }
+.gd label.atencao, .gd label.aviso { color: @m_aviso; }
+.gd label.ruim, .gd label.perigo { color: @m_perigo; }
+.gd button { border-radius: 4px; background-image: none; background-color: @m_card2; border: 1px solid @m_linha2;
+    color: @m_texto; box-shadow: none; padding: 5px 14px; }
+.gd button label { color: @m_texto; }
+.gd button.acao label.ok { color: @m_ok; }
+.gd button.acao label.atencao { color: @m_aviso; }
+.gd button.acao label.ruim { color: @m_perigo; }
+.gd progressbar trough { background-image: none; background-color: @m_linha; border: none; border-radius: 3px; min-height: 6px; }
+.gd progressbar trough progress { background-image: none; background-color: @m_marca; border: none; border-radius: 3px; min-height: 6px; }
+.gd headerbar button.titlebutton { color: @m_texto; }
+.gd headerbar button { background: none; border: 1px solid transparent; padding: 3px 6px; }
+.gd headerbar button:hover { background-color: @m_card2; border-color: @m_linha; }
+.gd button.suggested-action { background-color: @m_destaque; border: none; font-weight: 700; }
+.gd button.suggested-action label { color: @m_sobre_destaque; }
+.gd button.destructive-action { background-color: @m_perigo; border: none; font-weight: 700; }
+.gd button.destructive-action label { color: @m_opaco; }
+.gd button:disabled { opacity: 0.5; }
+.gd .tabela-caixa { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 4px; }
+.gd button.acao { background-image: none; background-color: @m_card; border: 1px solid @m_linha; box-shadow: none;
+    padding: 5px 10px; color: @m_texto; }
+.gd button.acao:hover { background-color: @m_card2; border-color: @m_linha2; }
+.gd button.acao label { color: @m_texto; }
+.gd button.acao:disabled { opacity: 0.45; }
+.gd button.acao.perigo label { color: @m_perigo; }
+.gd button.primario { background-image: none; background-color: @m_destaque; color: @m_sobre_destaque;
+    border: none; font-weight: 700; padding: 6px 18px; box-shadow: none; }
+.gd button.primario label { color: @m_sobre_destaque; }
+.gd button:focus { outline: 2px solid alpha(@m_destaque, 0.8); outline-offset: 1px; }
+.gd treeview, .gd treeview.view { background-color: transparent; color: @m_texto; }
+.gd treeview.view header button { background-image: none; background-color: transparent; border: none;
+    border-bottom: 1px solid @m_linha; box-shadow: none; font-family: "JetBrains Mono", monospace; font-size: 7pt;
+    letter-spacing: 1px; color: @m_fraco; }
+.gd treeview.view:selected { background-color: alpha(@m_destaque, 0.18); color: @m_texto; }
+.gd scrolledwindow, .gd viewport { background: transparent; border: none; }
+.gd switch { border-radius: 12px; background-image: none; background-color: @m_linha2; border: none; }
+.gd switch:checked { background-color: @m_destaque; }
+.gd switch slider { border-radius: 10px; background-image: none; background-color: white; border: none; min-width: 20px; min-height: 20px; }
+.gd .rodape { border-top: 1px solid @m_linha; padding: 8px 16px; background-color: @m_card; }
+.gd entry, .gd spinbutton { background-image: none; background-color: @m_campo; color: @m_texto;
+    border: 1px solid @m_linha2; border-radius: 4px; box-shadow: none; }
+.gd scale trough { background-color: @m_linha2; border: none; min-height: 6px; border-radius: 3px; }
+.gd scale highlight { background-image: none; background-color: @m_destaque; border: none; border-radius: 3px; }
+.gd scale slider { background-image: none; background-color: white; border: 1px solid @m_linha2; min-width: 18px; min-height: 18px; border-radius: 9px; }
+"""
+
+
+def classe(w, *nomes):
+    for n in nomes:
+        w.get_style_context().add_class(n)
+    return w
+
+
+def rotulo(texto="", *classes, **kw):
+    return classe(Gtk.Label(label=texto, xalign=kw.pop("xalign", 0), **kw), *classes)
+
+
+def rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+SMART_NOMES = {"raw-read-error-rate": "Erros de leitura", "power-on-hours": "Tempo ligado",
+               "power-cycle-count": "Vezes que ligou", "reallocated-sector-count": "Setores trocados (defeito)",
+               "current-pending-sector": "Setores ilegíveis esperando troca", "offline-uncorrectable": "Setores sem conserto",
+               "temperature-celsius-2": "Temperatura", "temperature-celsius": "Temperatura",
+               "airflow-temperature-celsius": "Temperatura do ar", "spin-up-time": "Tempo para girar",
+               "start-stop-count": "Partidas do motor", "seek-error-rate": "Erros de posicionamento",
+               "udma-crc-error-count": "Erros no cabo (CRC)", "load-cycle-count": "Ciclos da cabeça",
+               "reported-uncorrect": "Erros sem correção", "available-reserved-space": "Reserva disponível",
+               "erase-fail-count": "Falhas ao apagar", "program-fail-count": "Falhas ao gravar",
+               "wear-leveling-count": "Desgaste", "total-lbas-written": "Total gravado", "total-lbas-read": "Total lido",
+               "power-off-retract-count": "Desligamentos bruscos", "unused-reserved-blocks": "Blocos reserva livres"}
+
+
+# ====================================================================== mapa do disco
+class Mapa(Gtk.DrawingArea):
+    """Faixa do disco com as partições proporcionais (mínimo legível), parte usada mais escura,
+    espaço livre listrado e a selecionada com borda de destaque."""
+
+    ALTURA = 74
+
+    def __init__(self, ao_escolher):
+        super().__init__(can_focus=True, height_request=self.ALTURA)
+        self.disco, self.sel, self.ao_escolher = None, None, ao_escolher
+        self._caixas = []
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+        self.connect("draw", self._desenhar)
+        self.connect("button-press-event", self._clique)
+        self.connect("key-press-event", self._tecla)
+
+    def mostrar(self, disco, sel):
+        self.disco, self.sel = disco, sel
+        self.queue_draw()
+
+    def _larguras(self, total_px):
+        ps = self.disco.particoes if self.disco else []
+        if not ps:
+            return []
+        minimo = 46
+        brutas = [max(p.tamanho / max(1, self.disco.tamanho), 0) * total_px for p in ps]
+        pequenas = [b < minimo for b in brutas]
+        resto = total_px - minimo * sum(pequenas) - 3 * (len(ps) - 1)
+        soma_grandes = sum(b for b, pq in zip(brutas, pequenas) if not pq) or 1
+        return [minimo if pq else max(minimo, b / soma_grandes * resto) for b, pq in zip(brutas, pequenas)]
+
+    def _desenhar(self, w, cr):
+        a = w.get_allocation()
+        ctx = w.get_style_context()
+        ok, cor_dest = ctx.lookup_color("m_destaque")
+        ok2, cor_texto = ctx.lookup_color("m_texto")
+        ok3, cor_linha = ctx.lookup_color("m_linha2")
+        self._caixas = []
+        if not self.disco:
+            return False
+        if not self.disco.particoes:
+            self._bloco(cr, 0, 0, a.width, a.height, None, cor_texto, cor_linha, False, cor_dest,
+                        "Sem partições", "Crie uma tabela de partições (menu do disco)")
+            return False
+        x = 0
+        for p, larg in zip(self.disco.particoes, self._larguras(a.width)):
+            sel = self.sel is p
+            sub = N.tamanho_legivel(p.tamanho) + ("" if p.livre else f" · {p.nome_fs()}")
+            self._bloco(cr, x, 0, larg, a.height, p, cor_texto, cor_linha, sel, cor_dest, p.titulo(), sub)
+            self._caixas.append((x, x + larg, p))
+            x += larg + 3
+        return False
+
+    def _bloco(self, cr, x, y, w, h, p, cor_texto, cor_linha, sel, cor_dest, titulo, sub):
+        r = 4
+        cr.new_sub_path()
+        cr.arc(x + w - r, y + r, r, -1.5708, 0)
+        cr.arc(x + w - r, y + h - r, r, 0, 1.5708)
+        cr.arc(x + r, y + h - r, r, 1.5708, 3.1416)
+        cr.arc(x + r, y + r, r, 3.1416, 4.7124)
+        cr.close_path()
+        caminho = cr.copy_path()
+        if p is None or p.livre:
+            cr.set_source_rgba(cor_linha.red, cor_linha.green, cor_linha.blue, 0.35)
+            cr.fill_preserve()
+            cr.save()
+            cr.clip()
+            cr.set_source_rgba(cor_linha.red, cor_linha.green, cor_linha.blue, 0.5)
+            cr.set_line_width(1)
+            for i in range(int(x) - int(h), int(x + w), 9):
+                cr.move_to(i, y + h)
+                cr.line_to(i + h, y)
+            cr.stroke()
+            cr.restore()
+        else:
+            c = rgb(CORES.get(p.fs, CORES[""]))
+            cr.set_source_rgba(*c, 0.55)
+            cr.fill_preserve()
+            if p.usado and p.tamanho:   # parte usada: mais forte, da esquerda
+                cr.save()
+                cr.clip()
+                cr.rectangle(x, y, w * min(1, p.usado / p.tamanho), h)
+                cr.set_source_rgba(*c, 0.95)
+                cr.fill()
+                cr.restore()
+        cr.new_path()
+        cr.append_path(caminho)
+        if sel:
+            cr.set_source_rgba(cor_dest.red, cor_dest.green, cor_dest.blue, 1)
+            cr.set_line_width(3)
+        else:
+            cr.set_source_rgba(cor_linha.red, cor_linha.green, cor_linha.blue, 0.9)
+            cr.set_line_width(1)
+        cr.stroke()
+        # textos
+        cheio = p is not None and not p.livre
+        cr.save()
+        cr.rectangle(x + 6, y, w - 12, h)
+        cr.clip()
+        for linha, (texto, peso, tam, dy) in enumerate(((titulo, "Bold", 10, 16), (sub, "", 8, 38))):
+            lay = PangoCairo.create_layout(cr)
+            lay.set_font_description(Pango.FontDescription(f"Inter {peso} {tam}" if linha == 0 else f"JetBrains Mono {tam}"))
+            lay.set_text(texto, -1)
+            lay.set_width(int((w - 12) * Pango.SCALE))
+            lay.set_ellipsize(Pango.EllipsizeMode.END)
+            cr.move_to(x + 8, y + dy - (2 if linha == 0 else 0))
+            if cheio:
+                cr.set_source_rgba(1, 1, 1, 0.97 if linha == 0 else 0.85)
+            else:
+                cr.set_source_rgba(cor_texto.red, cor_texto.green, cor_texto.blue, 0.85 if linha == 0 else 0.6)
+            PangoCairo.show_layout(cr, lay)
+        if p is not None and p.pontos:
+            lay = PangoCairo.create_layout(cr)
+            lay.set_font_description(Pango.FontDescription("JetBrains Mono 7"))
+            lay.set_text(p.pontos[0], -1)
+            lay.set_width(int((w - 12) * Pango.SCALE))
+            lay.set_ellipsize(Pango.EllipsizeMode.START)
+            cr.move_to(x + 8, y + 54)
+            cr.set_source_rgba(1, 1, 1, 0.7)
+            PangoCairo.show_layout(cr, lay)
+        cr.restore()
+
+    def _clique(self, _w, ev):
+        self.grab_focus()
+        for x0, x1, p in self._caixas:
+            if x0 <= ev.x <= x1:
+                self.ao_escolher(p)
+                return True
+        return False
+
+    def _tecla(self, _w, ev):
+        if not self.disco or not self.disco.particoes:
+            return False
+        ps = self.disco.particoes
+        i = ps.index(self.sel) if self.sel in ps else 0
+        if ev.keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
+            i = max(0, min(len(ps) - 1, i + (1 if ev.keyval == Gdk.KEY_Right else -1)))
+            self.ao_escolher(ps[i])
+            return True
+        return False
+
+
+# ====================================================================== janela
+class Janela(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title=NOME)
+        self.set_default_size(1060, 700)
+        self.set_icon_name("gurim-discos")
+        classe(self, "gd")
+        M.aplicar(self, CSS)
+        self.discos, self.disco, self.part = [], None, None
+        self.ocupado = False
+        self.ud = None
+
+        barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+        b = Gtk.Button(image=Gtk.Image.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON),
+                       tooltip_text="Atualizar", relief=Gtk.ReliefStyle.NONE)
+        b.connect("clicked", lambda *_: self._recarregar())
+        barra.pack_start(b)
+        AP.botao(barra, self)
+        barra.show_all()
+        AP.preparar(self, barra, "gd", menus="motor")
+
+        tudo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        AP.adicionar(self, tudo)
+        corpo = Gtk.Box()
+        tudo.pack_start(corpo, True, True, 0)
+
+        # ---- lateral: discos
+        lat = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, width_request=270), "lateral")
+        lat.pack_start(rotulo("DISCOS", "mono", margin=14, margin_bottom=6), False, False, 0)
+        self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.lista.connect("row-selected", self._disco_escolhido)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        rol.add(self.lista)
+        lat.pack_start(rol, True, True, 0)
+        corpo.pack_start(lat, False, False, 0)
+
+        # ---- principal
+        rol2 = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        pr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=18)
+        rol2.add(pr)
+        corpo.pack_start(rol2, True, True, 0)
+
+        cab = Gtk.Box(spacing=12)
+        self.i_disco = Gtk.Image()
+        cab.pack_start(self.i_disco, False, False, 0)
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        self.l_disco = rotulo("", "grande", ellipsize=Pango.EllipsizeMode.END)
+        self.l_disco_info = rotulo("", "suave", "num")
+        t.pack_start(self.l_disco, False, False, 0)
+        t.pack_start(self.l_disco_info, False, False, 0)
+        cab.pack_start(t, True, True, 0)
+        self.b_saude = classe(Gtk.Button(), "acao")
+        self.b_saude.connect("clicked", lambda *_: self._dialogo_saude())
+        self.b_veloc = classe(Gtk.Button(label="Velocidade"), "acao")
+        self.b_veloc.connect("clicked", lambda *_: self._dialogo_velocidade())
+        cab.pack_end(self._menu_disco(), False, False, 0)
+        cab.pack_end(self.b_veloc, False, False, 0)
+        cab.pack_end(self.b_saude, False, False, 0)
+        pr.pack_start(cab, False, False, 0)
+
+        self.mapa = Mapa(self._escolher_part)
+        pr.pack_start(self.mapa, False, False, 0)
+        self.legenda = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=12,
+                                   column_spacing=14, row_spacing=4)
+        pr.pack_start(self.legenda, False, False, 0)
+
+        # tabela das partições
+        self.modelo = Gtk.ListStore(object, str, str, str, str, str, str)
+        self.tabela = Gtk.TreeView(model=self.modelo, headers_visible=True, enable_search=False)
+        for i, (t, exp) in enumerate((("PARTIÇÃO", True), ("TIPO", False), ("TAMANHO", False), ("USADO", False),
+                                      ("MONTADA EM", True), ("AO INICIAR", False)), start=1):
+            cel = Gtk.CellRendererText(ypad=5, xpad=6)
+            if exp:
+                cel.set_property("ellipsize", Pango.EllipsizeMode.END)
+            if i > 1:
+                cel.set_property("family", "JetBrains Mono")
+                cel.set_property("size-points", 9)
+            c = Gtk.TreeViewColumn(t, cel, text=i)
+            c.set_expand(exp)
+            if exp:
+                c.set_min_width(140)
+            self.tabela.append_column(c)
+        self.tabela.get_selection().connect("changed", self._linha_escolhida)
+        caixa_t = classe(Gtk.Box(), "tabela-caixa")
+        caixa_t.pack_start(self.tabela, True, True, 0)
+        pr.pack_start(caixa_t, False, False, 0)
+
+        # detalhes + ações da partição
+        self.detalhe = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "card")
+        pr.pack_start(self.detalhe, False, False, 0)
+
+        # rodapé de tarefa
+        self.rodape = classe(Gtk.Box(spacing=10), "rodape")
+        self.spinner = Gtk.Spinner()
+        self.l_rodape = rotulo("", "suave", wrap=True)
+        self.rodape.pack_start(self.spinner, False, False, 0)
+        self.rodape.pack_start(self.l_rodape, True, True, 0)
+        tudo.pack_end(self.rodape, False, False, 0)
+        tudo.show_all()
+
+        try:
+            self.ud = N.UDisks(self._recarregar)
+        except GLib.Error as e:
+            self._status(f"Não deu para falar com o UDisks2: {e.message}", "ruim")
+        self._recarregar()
+
+    # ------------------------------------------------------------ dados
+    def _recarregar(self):
+        if self.ocupado:
+            return
+        cam_d = self.disco.caminho if self.disco else None
+        cam_p = (self.part.caminho, self.part.inicio) if self.part else None
+        try:
+            self.discos = self.ud.listar() if self.ud else []
+        except GLib.Error:
+            self.discos = []
+        for f in self.lista.get_children():
+            f.destroy()
+        for d in self.discos:
+            self.lista.add(self._linha_disco(d))
+        self.lista.show_all()
+        alvo = next((i for i, d in enumerate(self.discos) if d.caminho == cam_d), 0)
+        self._cam_p = cam_p
+        if self.discos:
+            self.lista.select_row(self.lista.get_row_at_index(alvo))
+        else:
+            self._mostrar_disco(None)
+
+    def _linha_disco(self, d):
+        linha = Gtk.ListBoxRow()
+        linha.disco = d
+        caixa = Gtk.Box(spacing=10)
+        caixa.pack_start(Gtk.Image.new_from_icon_name(d.icone(), Gtk.IconSize.DND), False, False, 0)
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        t.pack_start(rotulo(d.modelo, "titulo", ellipsize=Pango.EllipsizeMode.END), False, False, 0)
+        info = Gtk.Box(spacing=6)
+        info.pack_start(rotulo(f"{N.tamanho_legivel(d.tamanho)} · {d.tipo_texto()}", "suave", "num"), False, False, 0)
+        t.pack_start(info, False, False, 0)
+        tags = Gtk.Box(spacing=4)
+        if d.do_sistema:
+            tags.pack_start(classe(rotulo("SISTEMA"), "etiqueta"), False, False, 0)
+        est, _txt = N.resumo_saude(d.smart)
+        if est != "desconhecido":
+            tags.pack_start(classe(rotulo({"ok": "SAUDÁVEL", "atencao": "ATENÇÃO", "ruim": "FALHANDO"}[est]),
+                                   "etiqueta", est), False, False, 0)
+        t.pack_start(tags, False, False, 0)
+        caixa.pack_start(t, True, True, 0)
+        linha.add(caixa)
+        return linha
+
+    def _disco_escolhido(self, _l, linha):
+        self._mostrar_disco(linha.disco if linha else None)
+
+    def _mostrar_disco(self, d):
+        self.disco = d
+        if not d:
+            self.l_disco.set_text("Nenhum disco")
+            self.l_disco_info.set_text("")
+            self.mapa.mostrar(None, None)
+            self.modelo.clear()
+            self._mostrar_part(None)
+            return
+        self.i_disco.set_from_icon_name(d.icone(), Gtk.IconSize.DIALOG)
+        self.l_disco.set_text(d.modelo)
+        tabela = {"gpt": "GPT", "dos": "MBR"}.get(d.tabela, "sem tabela de partições")
+        partes = [N.tamanho_legivel(d.tamanho), d.tipo_texto(), tabela, d.dispositivo]
+        if d.smart and d.smart.get("temperatura"):
+            partes.append(f"{d.smart['temperatura']} °C")
+        self.l_disco_info.set_text(" · ".join(partes))
+        est, txt = N.resumo_saude(d.smart)
+        self.b_saude.set_label({"ok": "● Saudável", "atencao": "● Atenção", "ruim": "● Falhando",
+                                "desconhecido": "Saúde"}[est])
+        lab = self.b_saude.get_child()
+        for c in ("ok", "atencao", "ruim"):
+            lab.get_style_context().remove_class(c)
+        lab.get_style_context().add_class(est)
+        self.b_saude.set_tooltip_text(txt)
+        self.b_saude.set_sensitive(d.smart is not None)
+        # legenda
+        for f in self.legenda.get_children():
+            f.destroy()
+        for fs in dict.fromkeys(p.fs for p in d.particoes if not p.livre and not p.estendida):
+            caixa = Gtk.Box(spacing=6)
+            ponto = Gtk.DrawingArea(width_request=10, height_request=10, valign=Gtk.Align.CENTER)
+            ponto.connect("draw", lambda _w, cr, c=rgb(CORES.get(fs, CORES[""])): (cr.set_source_rgb(*c), cr.paint()))
+            caixa.pack_start(ponto, False, False, 0)
+            caixa.pack_start(rotulo(N.NOMES_FS.get(fs, fs), "fraco", "num"), False, False, 0)
+            self.legenda.add(caixa)
+        self.legenda.show_all()
+        # tabela
+        self.modelo.clear()
+        for p in d.particoes:
+            self.modelo.append([p, p.titulo(), p.nome_fs(), N.tamanho_legivel(p.tamanho),
+                                N.tamanho_legivel(p.usado) if p.usado is not None else "",
+                                ", ".join(p.pontos) or ("" if p.livre else "—"),
+                                "sim" if p.fstab else ""])
+        cam_p = getattr(self, "_cam_p", None)
+        self._cam_p = None
+        alvo = next((p for p in d.particoes if cam_p and (p.caminho, p.inicio) == cam_p), None) or \
+            next((p for p in d.particoes if not p.livre), d.particoes[0] if d.particoes else None)
+        self._escolher_part(alvo)
+
+    def _escolher_part(self, p):
+        self.part = p
+        self.mapa.mostrar(self.disco, p)
+        sel = self.tabela.get_selection()
+        for linha in self.modelo:
+            if linha[0] is p:
+                sel.handler_block_by_func(self._linha_escolhida)
+                sel.select_iter(linha.iter)
+                sel.handler_unblock_by_func(self._linha_escolhida)
+        self._mostrar_part(p)
+
+    def _linha_escolhida(self, sel):
+        m, it = sel.get_selected()
+        if it:
+            self._escolher_part(m[it][0])
+
+    # ------------------------------------------------------------ detalhe e ações
+    def _mostrar_part(self, p):
+        for f in self.detalhe.get_children():
+            f.destroy()
+        if not p:
+            self.detalhe.hide()
+            return
+        self.detalhe.show()
+        cab = Gtk.Box(spacing=10)
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        t.pack_start(rotulo(p.titulo(), "titulo"), False, False, 0)
+        if p.livre:
+            t.pack_start(rotulo(f"{N.tamanho_legivel(p.tamanho)} sem uso. Dá para criar uma partição aqui.",
+                                "suave"), False, False, 0)
+        else:
+            info = [p.nome_fs(), N.tamanho_legivel(p.tamanho), p.dispositivo]
+            if p.usado is not None:
+                info.append(f"{N.tamanho_legivel(p.usado)} usados ({p.usado * 100 // max(1, p.tamanho)} %)")
+            t.pack_start(rotulo(" · ".join(info), "suave", "num", wrap=True), False, False, 0)
+            if p.uuid:
+                t.pack_start(rotulo(f"UUID {p.uuid}", "fraco", "num", selectable=True), False, False, 0)
+            if p.do_sistema:
+                t.pack_start(rotulo("Em uso pelo sistema: só dá para abrir, ver e renomear. Para mexer nela, ligue "
+                                    "pelo pendrive do Gurim.", "aviso", wrap=True), False, False, 0)
+        cab.pack_start(t, True, True, 0)
+        self.detalhe.pack_start(cab, False, False, 0)
+
+        acoes = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=10, column_spacing=6,
+                            row_spacing=6, homogeneous=False)
+        d = self.disco
+
+        def botao(texto, icone, funcao, ativo=True, dica=None, perigo=False):
+            b = classe(Gtk.Button(), "acao")
+            caixa = Gtk.Box(spacing=6)
+            caixa.pack_start(Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.MENU), False, False, 0)
+            caixa.pack_start(Gtk.Label(label=texto), False, False, 0)
+            b.add(caixa)
+            if perigo:
+                classe(b, "perigo")
+            b.set_sensitive(ativo and not self.ocupado)
+            if dica:
+                b.set_tooltip_text(dica)
+            b.connect("clicked", lambda *_: funcao())
+            acoes.add(b)
+
+        sistema = "Em uso pelo sistema"
+        if p.livre:
+            botao("Criar partição", "list-add-symbolic", self._dialogo_criar, bool(d.tabela),
+                  None if d.tabela else "O disco não tem tabela de partições")
+        elif p.estendida:
+            pass
+        else:
+            fs_ok = p.uso == "filesystem"
+            ver, rep, bits = self.ud.capacidades(p.fs) if fs_ok else (False, False, 0)
+            if p.montada:
+                botao("Abrir", "folder-open-symbolic", lambda: self._abrir(p))
+                botao("Desmontar", "media-eject-symbolic", lambda: self._tarefa(
+                    "Desmontando…", lambda: self.ud.desmontar(p), "Desmontada."), not p.do_sistema, sistema if p.do_sistema else None)
+            elif fs_ok and p.fs != "swap":
+                botao("Montar", "drive-harddisk-symbolic", lambda: self._tarefa(
+                    "Montando…", lambda: self.ud.montar(p), "Montada."))
+            botao("Verificar", "emblem-ok-symbolic", lambda: self._verificar(p, False), ver and not p.do_sistema,
+                  sistema if p.do_sistema else (None if ver else "Este tipo não pode ser verificado"))
+            botao("Reparar", "tools-check-spelling-symbolic", lambda: self._verificar(p, True), rep and not p.do_sistema,
+                  sistema if p.do_sistema else (None if rep else "Este tipo não pode ser reparado"))
+            botao("Renomear", "document-edit-symbolic", lambda: self._dialogo_renomear(p), fs_ok and p.fs != "swap")
+            botao("Redimensionar", "zoom-fit-best-symbolic", lambda: self._dialogo_redimensionar(p),
+                  bool(bits) and not p.do_sistema, sistema if p.do_sistema else (None if bits else
+                                                                                 f"O {p.nome_fs()} não pode ser redimensionado"))
+            botao("Formatar", "edit-clear-all-symbolic", lambda: self._dialogo_formatar(p), not p.do_sistema,
+                  sistema if p.do_sistema else None, perigo=True)
+            botao("Apagar", "edit-delete-symbolic", lambda: self._apagar(p),
+                  not p.do_sistema and bool(d.tabela), sistema if p.do_sistema else None, perigo=True)
+        self.detalhe.pack_start(acoes, False, False, 0)
+
+        if p.do_sistema and p.fstab:
+            self.detalhe.pack_start(rotulo(f"Parte do sistema: monta em {p.fstab[0]} sempre que o computador liga.",
+                                           "fraco", margin_top=4), False, False, 0)
+        elif not p.livre and not p.estendida and p.uso == "filesystem" and p.fs != "swap":
+            linha = Gtk.Box(spacing=10, margin_top=4)
+            tt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            tt.pack_start(rotulo("Montar ao iniciar", "titulo"), False, False, 0)
+            if p.fstab:
+                desc = f"Monta em {p.fstab[0]} quando o computador liga."
+                if "nofail" not in p.fstab[2].split(","):
+                    desc += " ATENÇÃO: a linha não tem nofail — se o disco faltar, o boot trava. Ligue de novo para corrigir."
+            else:
+                desc = "Desligado. Ligado, o disco monta sozinho com segurança (se faltar, o computador liga mesmo assim)."
+            tt.pack_start(rotulo(desc, "suave" if not p.fstab or "nofail" in p.fstab[2] else "aviso", wrap=True,
+                                 max_width_chars=80), False, False, 0)
+            linha.pack_start(tt, True, True, 0)
+            s = Gtk.Switch(active=bool(p.fstab), valign=Gtk.Align.CENTER, sensitive=not p.do_sistema and not self.ocupado)
+            s.connect("state-set", lambda _s, estado: self._fstab(p, estado))
+            linha.pack_end(s, False, False, 0)
+            if p.fstab and "nofail" not in p.fstab[2].split(",") and not p.do_sistema:
+                b = classe(Gtk.Button(label="Corrigir"), "primario")
+                b.connect("clicked", lambda *_: self._dialogo_fstab(p))
+                linha.pack_end(b, False, False, 0)
+            self.detalhe.pack_start(linha, False, False, 0)
+        self.detalhe.show_all()
+
+    def _menu_disco(self):
+        b = Gtk.MenuButton(image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON),
+                           tooltip_text="Mais ações do disco")
+        classe(b, "acao")
+        menu = Gtk.Menu()
+        for texto, f in (("Nova tabela de partições (GPT)…", lambda: self._nova_tabela("gpt")),
+                         ("Nova tabela de partições (MBR, para PCs antigos)…", lambda: self._nova_tabela("dos")),
+                         (None, None), ("Desligar e remover com segurança", self._ejetar)):
+            if texto is None:
+                menu.append(Gtk.SeparatorMenuItem())
+                continue
+            it = Gtk.MenuItem(label=texto)
+            it.connect("activate", lambda *_a, f=f: f())
+            menu.append(it)
+        menu.show_all()
+        b.set_popup(menu)
+        return b
+
+    # ------------------------------------------------------------ execução
+    def _status(self, texto, tipo=None):
+        ctx = self.l_rodape.get_style_context()
+        for c in ("ok", "ruim", "aviso"):
+            ctx.remove_class(c)
+        if tipo:
+            ctx.add_class(tipo)
+        self.l_rodape.set_text(texto)
+
+    def _tarefa(self, texto, funcao, sucesso, depois=None):
+        if self.ocupado:
+            return
+        self.ocupado = True
+        self.spinner.start()
+        self._status(texto)
+        self._mostrar_part(self.part)
+
+        def fim(ok, r):
+            self.ocupado = False
+            self.spinner.stop()
+            if ok:
+                msg = sucesso(r) if callable(sucesso) else sucesso
+                self._status(msg, "ok")
+            else:
+                self._status(r, "ruim")
+            if depois:
+                depois(ok, r)
+            self._recarregar()
+        N.Tarefa(funcao, fim).start()
+
+    def _confirmar(self, titulo, texto, botao):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                              buttons=Gtk.ButtonsType.NONE, text=titulo)
+        d.format_secondary_text(texto)
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        classe(d.add_button(botao, Gtk.ResponseType.OK), "destructive-action")
+        d.set_default_response(Gtk.ResponseType.CANCEL)
+        r = d.run()
+        d.destroy()
+        return r == Gtk.ResponseType.OK
+
+    def _abrir(self, p):
+        if p.pontos:
+            Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(p.pontos[0]), None)
+
+    def _verificar(self, p, reparar):
+        if p.montada and not self._confirmar(
+                "Desmontar para " + ("reparar?" if reparar else "verificar?"),
+                f"{p.titulo()} será desmontada durante a {'correção' if reparar else 'verificação'} e montada de "
+                "novo no fim. Feche os arquivos abertos dela antes.", "Continuar"):
+            return
+        if reparar:
+            self._tarefa("Reparando… (pode demorar em discos grandes)", lambda: self.ud.reparar(p),
+                         lambda ok: "Reparada: o sistema de arquivos está em ordem." if ok else
+                         "O reparo terminou, mas ainda há problemas. Copie seus arquivos para outro disco.")
+        else:
+            self._tarefa("Verificando… (pode demorar em discos grandes)", lambda: self.ud.verificar(p),
+                         lambda ok: "Verificada: nenhum erro encontrado." if ok else
+                         "Foram encontrados erros. Use Reparar.")
+
+    def _apagar(self, p):
+        if self._confirmar(f"Apagar a partição {p.titulo()}?",
+                           f"Tudo o que está nela ({N.tamanho_legivel(p.usado or p.tamanho)}) some e vira espaço livre. "
+                           "Não dá para desfazer.", "Apagar"):
+            self._tarefa("Apagando a partição…", lambda: self.ud.apagar(p), "Partição apagada.")
+
+    def _nova_tabela(self, tipo):
+        d = self.disco
+        if not d:
+            return
+        if d.do_sistema:
+            self._status("É o disco do sistema: a tabela de partições dele não pode ser trocada.", "ruim")
+            return
+        if self._confirmar(f"Apagar TUDO em {d.modelo}?",
+                           f"Uma tabela {'GPT' if tipo == 'gpt' else 'MBR'} nova deixa o disco inteiro "
+                           f"({N.tamanho_legivel(d.tamanho)}) vazio. Todas as partições e arquivos somem.",
+                           "Apagar o disco"):
+            self._tarefa("Criando a tabela de partições…", lambda: self.ud.nova_tabela(d, tipo), "Disco vazio, pronto para partições.")
+
+    def _ejetar(self):
+        d = self.disco
+        if d and not d.do_sistema:
+            self._tarefa("Desligando o disco…", lambda: self.ud.ejetar(d), "Pode remover o disco.")
+
+    # ------------------------------------------------------------ diálogos
+    def _dialogo(self, titulo, botao, perigo=False):
+        d = Gtk.Dialog(title=titulo, transient_for=self, modal=True, use_header_bar=False)
+        classe(d, "gd")
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        b = d.add_button(botao, Gtk.ResponseType.OK)
+        classe(b, "destructive-action" if perigo else "suggested-action")
+        d.set_default_response(Gtk.ResponseType.OK)
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=18)
+        d.get_content_area().add(caixa)
+        return d, caixa, b
+
+    def _escolha_fs(self, caixa, inicial="ext4"):
+        combo = Gtk.ComboBoxText()
+        for fs in N.FORMATAVEIS:
+            combo.append(fs, {"ext4": "ext4 — Linux (recomendado para o Gurim)", "ntfs": "NTFS — Windows",
+                              "exfat": "exFAT — Windows, Mac e Linux", "vfat": "FAT32 — compatível com tudo",
+                              "btrfs": "Btrfs — Linux, com instantâneos", "swap": "Swap — memória virtual"}[fs])
+        combo.set_active_id(inicial)
+        caixa.pack_start(rotulo("TIPO", "mono"), False, False, 0)
+        caixa.pack_start(combo, False, False, 0)
+        return combo
+
+    def _dialogo_criar(self):
+        livre, d = self.part, self.disco
+        dlg, caixa, ok = self._dialogo("Criar partição", "Criar")
+        caixa.pack_start(rotulo(f"Espaço livre: {N.tamanho_legivel(livre.tamanho)}", "titulo"), False, False, 0)
+        caixa.pack_start(rotulo("TAMANHO (GB)", "mono"), False, False, 0)
+        maximo = livre.tamanho / GB
+        spin = Gtk.SpinButton.new_with_range(0.01, max(0.01, round(maximo, 2)), 0.5)
+        spin.set_digits(2)
+        spin.set_value(round(maximo, 2))
+        caixa.pack_start(spin, False, False, 0)
+        combo = self._escolha_fs(caixa)
+        caixa.pack_start(rotulo("NOME", "mono"), False, False, 0)
+        nome = Gtk.Entry(text="Dados")
+        caixa.pack_start(nome, False, False, 0)
+        erro = rotulo("", "aviso")
+        caixa.pack_start(erro, False, False, 0)
+
+        def validar(*_):
+            e = N.validar_rotulo(combo.get_active_id(), nome.get_text())
+            erro.set_text(e or "")
+            ok.set_sensitive(not e)
+        combo.connect("changed", validar)
+        nome.connect("changed", validar)
+        dlg.show_all()
+        r = dlg.run()
+        tam, fs, rot = int(spin.get_value() * GB), combo.get_active_id(), nome.get_text()
+        if spin.get_value() >= round(maximo, 2) - 0.005:
+            tam = livre.tamanho
+        dlg.destroy()
+        if r == Gtk.ResponseType.OK:
+            self._tarefa("Criando a partição…", lambda: self.ud.criar(d, livre, tam, fs, rot), "Partição criada.")
+
+    def _dialogo_formatar(self, p):
+        dlg, caixa, ok = self._dialogo(f"Formatar {p.titulo()}", "Apagar e formatar", perigo=True)
+        caixa.pack_start(rotulo(f"Tudo em {p.titulo()} ({N.tamanho_legivel(p.tamanho)}) será apagado.", "aviso",
+                                wrap=True), False, False, 0)
+        combo = self._escolha_fs(caixa, p.fs if p.fs in N.FORMATAVEIS else "ext4")
+        caixa.pack_start(rotulo("NOME", "mono"), False, False, 0)
+        nome = Gtk.Entry(text=p.rotulo)
+        caixa.pack_start(nome, False, False, 0)
+        erro = rotulo("", "aviso")
+        caixa.pack_start(erro, False, False, 0)
+
+        def validar(*_):
+            e = N.validar_rotulo(combo.get_active_id(), nome.get_text())
+            erro.set_text(e or "")
+            ok.set_sensitive(not e)
+        combo.connect("changed", validar)
+        nome.connect("changed", validar)
+        validar()
+        dlg.show_all()
+        r = dlg.run()
+        fs, rot = combo.get_active_id(), nome.get_text()
+        dlg.destroy()
+        if r == Gtk.ResponseType.OK:
+            self._tarefa("Formatando…", lambda: self.ud.formatar(self.disco, p, fs, rot), "Formatada.")
+
+    def _dialogo_renomear(self, p):
+        dlg, caixa, ok = self._dialogo("Renomear", "Renomear")
+        caixa.pack_start(rotulo("NOME", "mono"), False, False, 0)
+        nome = Gtk.Entry(text=p.rotulo, activates_default=True)
+        caixa.pack_start(nome, False, False, 0)
+        erro = rotulo("", "aviso")
+        caixa.pack_start(erro, False, False, 0)
+        nome.connect("changed", lambda *_: (erro.set_text(N.validar_rotulo(p.fs, nome.get_text()) or ""),
+                                            ok.set_sensitive(not N.validar_rotulo(p.fs, nome.get_text()))))
+        dlg.show_all()
+        r = dlg.run()
+        texto = nome.get_text()
+        dlg.destroy()
+        if r == Gtk.ResponseType.OK and texto != p.rotulo:
+            self._tarefa("Renomeando…", lambda: self.ud.renomear(p, texto), "Renomeada.")
+
+    def _dialogo_redimensionar(self, p):
+        d = self.disco
+        maximo = N.maximo_redimensionar(d, p)
+        self._status("Medindo o espaço usado…")
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        try:
+            minimo = self.ud.minimo_redimensionar(p)
+        except N.ErroDiscos as e:
+            self._status(str(e), "ruim")
+            return
+        self._status("")
+        _c, _r, bits = self.ud.capacidades(p.fs)
+        pode_encolher = bool(bits & (N.OFF_ENCOLHER | N.ON_ENCOLHER)) and minimo is not None
+        inferior = minimo if pode_encolher else p.tamanho
+        if maximo <= inferior:
+            self._status("Não há espaço livre logo depois desta partição para aumentar" +
+                         ("" if pode_encolher else f", e o {p.nome_fs()} não pode ser encolhido") + ".", "aviso")
+            return
+        dlg, caixa, _ok = self._dialogo(f"Redimensionar {p.titulo()}", "Redimensionar")
+        caixa.pack_start(rotulo(f"Hoje: {N.tamanho_legivel(p.tamanho)}. O início fica no lugar; muda o fim da partição.",
+                                "suave", wrap=True, max_width_chars=60), False, False, 0)
+        escala = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, inferior / GB, maximo / GB, 0.1)
+        escala.set_draw_value(False)
+        escala.set_value(p.tamanho / GB)
+        caixa.pack_start(escala, False, False, 0)
+        lim = Gtk.Box()
+        lim.pack_start(rotulo(f"mín. {N.tamanho_legivel(inferior)}", "fraco", "num"), False, False, 0)
+        lim.pack_end(rotulo(f"máx. {N.tamanho_legivel(maximo)}", "fraco", "num"), False, False, 0)
+        caixa.pack_start(lim, False, False, 0)
+        novo = rotulo("", "grande", "num", xalign=0.5)
+        caixa.pack_start(novo, False, False, 0)
+        escala.connect("value-changed", lambda e: novo.set_text(N.tamanho_legivel(e.get_value() * GB)))
+        novo.set_text(N.tamanho_legivel(p.tamanho))
+        caixa.pack_start(rotulo("Faça backup antes: se a energia cair no meio, a partição pode estragar.", "aviso",
+                                wrap=True, max_width_chars=60), False, False, 0)
+        dlg.set_default_size(460, -1)
+        dlg.show_all()
+        r = dlg.run()
+        alvo = int(escala.get_value() * GB)
+        dlg.destroy()
+        if r == Gtk.ResponseType.OK and abs(alvo - p.tamanho) > N.MIB:
+            alvo = max(inferior, min(maximo, alvo))
+            self._tarefa("Redimensionando… (não desligue o computador)", lambda: self.ud.redimensionar(d, p, alvo),
+                         "Tamanho alterado.")
+
+    def _fstab(self, p, ligar):
+        if bool(p.fstab) == ligar:
+            return False
+        if ligar:
+            GLib.idle_add(lambda: (self._dialogo_fstab(p), False)[1])
+        else:
+            self._tarefa("Tirando do início do sistema…", lambda: self.ud.nao_montar_ao_iniciar(p),
+                         "Não monta mais sozinha ao iniciar.")
+        return True   # o interruptor só muda quando a lista recarrega
+
+    def _dialogo_fstab(self, p):
+        dlg, caixa, ok = self._dialogo("Montar ao iniciar", "Gravar")
+        dlg.set_default_size(560, -1)
+        caixa.pack_start(rotulo("ONDE MONTAR", "mono"), False, False, 0)
+        ponto = Gtk.Entry(text=p.fstab[0] if p.fstab else N.ponto_sugerido(p))
+        caixa.pack_start(ponto, False, False, 0)
+        caixa.pack_start(rotulo("Mantém o caminho de hoje: programas e atalhos que usam este disco continuam "
+                                "funcionando.", "suave", wrap=True, max_width_chars=64), False, False, 0)
+        caixa.pack_start(rotulo("LINHA QUE VAI PARA O /etc/fstab", "mono", margin_top=6), False, False, 0)
+        linha = rotulo("", "num", "card", selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR, max_width_chars=64)
+        caixa.pack_start(linha, False, False, 0)
+        caixa.pack_start(rotulo("nofail: se o disco faltar ou der erro, o computador liga do mesmo jeito (sem isso "
+                                "o boot trava).\nx-systemd.device-timeout=10s: espera o disco no máximo 10 s.",
+                                "suave", wrap=True, max_width_chars=64), False, False, 0)
+        erro = rotulo("", "aviso")
+        caixa.pack_start(erro, False, False, 0)
+
+        def atualizar(*_):
+            e = N.validar_ponto(ponto.get_text())
+            erro.set_text(e or "")
+            ok.set_sensitive(not e)
+            linha.set_text(N.linha_fstab(p, ponto.get_text(), N.opcoes_fstab(p.fs)))
+        ponto.connect("changed", atualizar)
+        atualizar()
+        dlg.show_all()
+        r = dlg.run()
+        caminho = ponto.get_text()
+        dlg.destroy()
+        if r == Gtk.ResponseType.OK:
+            self._tarefa("Gravando no /etc/fstab…", lambda: self.ud.montar_ao_iniciar(p, caminho),
+                         f"Pronto: monta em {caminho} quando o computador liga.")
+        else:
+            self._mostrar_part(p)
+
+    def _dialogo_velocidade(self):
+        d = self.disco
+        if not d:
+            return
+        dlg = Gtk.Dialog(title=f"Velocidade: {d.modelo}", transient_for=self, modal=True)
+        classe(dlg, "gd")
+        dlg.set_default_size(640, 0)
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=18)
+        dlg.get_content_area().pack_start(caixa, True, True, 0)
+
+        numeros = Gtk.Box(spacing=10, homogeneous=True)
+        vals = {}
+        for chave, titulo in (("leitura", "LEITURA"), ("escrita", "ESCRITA"), ("acesso", "TEMPO DE ACESSO")):
+            c = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2), "card")
+            c.pack_start(rotulo(titulo, "mono"), False, False, 0)
+            vals[chave] = rotulo("—", "grande", "num")
+            c.pack_start(vals[chave], False, False, 0)
+            numeros.pack_start(c, True, True, 0)
+        caixa.pack_start(numeros, False, False, 0)
+
+        amostras = []
+        grafico = Gtk.DrawingArea(height_request=130)
+
+        def desenhar(w, cr):
+            a = w.get_allocation()
+            ctx = w.get_style_context()
+            _o, cl = ctx.lookup_color("m_linha2")
+            _o, cd = ctx.lookup_color("m_marca")
+            _o, ct = ctx.lookup_color("m_fraco")
+            cr.set_source_rgba(cl.red, cl.green, cl.blue, 0.6)
+            cr.set_line_width(1)
+            for i in range(5):
+                y = 8 + (a.height - 26) * i / 4
+                cr.move_to(0, y)
+                cr.line_to(a.width, y)
+            cr.stroke()
+            if len(amostras) < 2:
+                return False
+            topo = max(v for _x, v in amostras) * 1.15
+            pts = [(x * a.width, 8 + (a.height - 26) * (1 - v / topo)) for x, v in amostras]
+            cr.move_to(pts[0][0], a.height - 18)
+            for x, y in pts:
+                cr.line_to(x, y)
+            cr.line_to(pts[-1][0], a.height - 18)
+            cr.close_path()
+            cr.set_source_rgba(cd.red, cd.green, cd.blue, 0.18)
+            cr.fill()
+            cr.move_to(*pts[0])
+            for x, y in pts[1:]:
+                cr.line_to(x, y)
+            cr.set_source_rgba(cd.red, cd.green, cd.blue, 1)
+            cr.set_line_width(2)
+            cr.stroke()
+            lay = PangoCairo.create_layout(cr)
+            lay.set_font_description(Pango.FontDescription("JetBrains Mono 7"))
+            cr.set_source_rgba(ct.red, ct.green, ct.blue, ct.alpha)
+            for texto, x in (("COMEÇO DO DISCO", 0), ("FIM", None)):
+                lay.set_text(texto, -1)
+                lw = lay.get_pixel_size()[0]
+                cr.move_to(x if x is not None else a.width - lw, a.height - 13)
+                PangoCairo.show_layout(cr, lay)
+            lay.set_text(f"{N.tamanho_legivel(topo / 1.15)}/s", -1)
+            cr.move_to(4, 10)
+            PangoCairo.show_layout(cr, lay)
+            return False
+        grafico.connect("draw", desenhar)
+        caixa.pack_start(rotulo("LEITURA AO LONGO DO DISCO", "mono"), False, False, 0)
+        caixa.pack_start(classe(grafico, "card"), False, False, 0)
+
+        linha = Gtk.Box(spacing=10)
+        tt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        tt.pack_start(rotulo("Medir a escrita também", "titulo"), False, False, 0)
+        pasta = N.pasta_para_escrita(d, N.Velocidade.ESCRITA)
+        tt.pack_start(rotulo(f"Grava um arquivo temporário de 512 MB em {pasta} e apaga no fim. Seus arquivos não são tocados."
+                             if pasta else "Sem partição montada e com espaço neste disco: só a leitura é medida.",
+                             "suave", wrap=True, max_width_chars=60), False, False, 0)
+        linha.pack_start(tt, True, True, 0)
+        s_esc = Gtk.Switch(active=bool(pasta), sensitive=bool(pasta), valign=Gtk.Align.CENTER)
+        linha.pack_end(s_esc, False, False, 0)
+        caixa.pack_start(classe(linha, "card"), False, False, 0)
+
+        prog = Gtk.ProgressBar()
+        status = rotulo("O disco continua usável durante o teste, mas os números ficam mais certos com ele parado. "
+                        "Referência: HD ~100 MB/s · SSD SATA ~500 MB/s · SSD NVMe 2.000+ MB/s.", "suave", wrap=True,
+                        max_width_chars=70)
+        caixa.pack_start(prog, False, False, 0)
+        caixa.pack_start(status, False, False, 0)
+        b_ir = dlg.add_button("Começar", Gtk.ResponseType.APPLY)
+        classe(b_ir, "suggested-action")
+        dlg.add_button("Fechar", Gtk.ResponseType.CLOSE)
+        estado = {"t": None}
+
+        def avancou(fase, fr, texto):
+            prog.set_fraction(fr)
+            status.set_text(texto)
+            if fase == "leitura" and estado["t"]:
+                amostras[:] = list(estado["t"].amostras)
+            grafico.queue_draw()
+
+        def terminou(ok, r):
+            estado["t"] = None
+            b_ir.set_label("Medir de novo")
+            b_ir.set_sensitive(True)
+            s_esc.set_sensitive(bool(pasta))
+            if not ok:
+                status.set_text(r)
+                return
+            amostras[:] = r["leitura"]
+            grafico.queue_draw()
+            vals["leitura"].set_text(f"{N.tamanho_legivel(r['leitura_media'])}/s" if r.get("leitura_media") else "—")
+            vals["escrita"].set_text(f"{N.tamanho_legivel(r['escrita'])}/s" if r.get("escrita") else "—")
+            vals["acesso"].set_text(f"{r['acesso']:.2f} ms".replace(".", ",") if r.get("acesso") is not None else "—")
+            prog.set_fraction(1)
+            status.set_text("Pronto. Leitura é a média de 48 trechos do começo ao fim do disco; acesso é a mediana de "
+                            "300 leituras de 4 KB em pontos aleatórios.")
+
+        def resposta(_d, resp):
+            if resp == Gtk.ResponseType.APPLY:
+                if estado["t"]:
+                    estado["t"].cancelado = True
+                    b_ir.set_sensitive(False)
+                    return
+                amostras.clear()
+                for v in vals.values():
+                    v.set_text("…")
+                b_ir.set_label("Parar")
+                s_esc.set_sensitive(False)
+                vel = N.Velocidade(self.ud, d, s_esc.get_active(), avancou, terminou)
+                estado["t"] = vel
+                vel.start()
+            else:
+                if estado["t"]:
+                    estado["t"].cancelado = True
+                dlg.destroy()
+        dlg.connect("response", resposta)
+        dlg.show_all()
+
+    def _dialogo_saude(self):
+        d = self.disco
+        if not d or not d.smart:
+            return
+        dlg = Gtk.Dialog(title=f"Saúde: {d.modelo}", transient_for=self, modal=True)
+        classe(dlg, "gd")
+        dlg.add_button("Fechar", Gtk.ResponseType.CLOSE)
+        dlg.set_default_size(620, 560)
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=18)
+        dlg.get_content_area().pack_start(caixa, True, True, 0)
+        est, txt = N.resumo_saude(d.smart)
+        caixa.pack_start(rotulo(txt, "grande", est), False, False, 0)
+        s = d.smart
+        info = []
+        if s.get("horas"):
+            info.append(f"Ligado por {s['horas']:,} horas".replace(",", "."))
+        if s.get("temperatura"):
+            info.append(f"{s['temperatura']} °C agora")
+        if s.get("setores_ruins"):
+            info.append(f"{s['setores_ruins']} setores com defeito")
+        caixa.pack_start(rotulo(" · ".join(info), "suave", "num"), False, False, 0)
+        if s.get("teste"):
+            nomes = {"success": "último teste: passou", "inprogress": "teste em andamento",
+                     "aborted": "último teste: interrompido", "fatal": "último teste: FALHOU",
+                     "error_read": "último teste: erro de leitura", "error_electrical": "último teste: erro elétrico",
+                     "error_servo": "último teste: erro mecânico", "error_handling": "último teste: erro",
+                     "error_unknown": "último teste: erro"}
+            caixa.pack_start(rotulo(nomes.get(s["teste"], s["teste"]), "suave"), False, False, 0)
+        if s["tipo"] == "ata":
+            modelo = Gtk.ListStore(str, str, str, str)
+            try:
+                for (_id, nome, valor, pior, limite, legivel, falhando) in self.ud.atributos_smart(d):
+                    modelo.append([("⚠ " if falhando else "") + SMART_NOMES.get(nome, nome.replace("-", " ")), legivel,
+                                   f"{valor}/{pior}", str(limite)])
+            except N.ErroDiscos as e:
+                caixa.pack_start(rotulo(str(e), "aviso"), False, False, 0)
+            arv = Gtk.TreeView(model=modelo)
+            for i, t in enumerate(("INDICADOR", "VALOR", "NORMAL/PIOR", "LIMITE")):
+                c = Gtk.TreeViewColumn(t, Gtk.CellRendererText(), text=i)
+                c.set_expand(i == 0)
+                arv.append_column(c)
+            rol = Gtk.ScrolledWindow(vexpand=True)
+            rol.add(arv)
+            caixa.pack_start(rol, True, True, 0)
+        b = classe(Gtk.Button(label="Fazer teste rápido (~2 min, o disco continua usável)"), "acao")
+        b.connect("clicked", lambda *_: self._tarefa("Iniciando o teste…", lambda: self.ud.smart_teste(d, "short"),
+                                                     "Teste iniciado. O resultado aparece aqui em ~2 minutos."))
+        caixa.pack_start(b, False, False, 0)
+        dlg.show_all()
+        dlg.run()
+        dlg.destroy()
+
+
+class Aplicacao(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+        self.janela = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        GLib.set_application_name(NOME)
+        Gtk.Window.set_default_icon_name("gurim-discos")
+
+    def do_activate(self):
+        if not self.janela:
+            self.janela = Janela(self)
+        self.janela.present()
+
+
+if __name__ == "__main__":
+    if "--versao" in sys.argv:
+        print(f"{NOME} {VERSAO}")
+        sys.exit(0)
+    sys.exit(Aplicacao().run(sys.argv))

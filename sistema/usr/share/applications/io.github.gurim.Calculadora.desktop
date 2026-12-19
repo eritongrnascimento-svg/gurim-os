@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Calculadora
+Name[en]=Calculator
+GenericName=Calculadora
+GenericName[en]=Calculator
+Comment=27 modos: padrão, científica, programador, datas, 13 conversores, financeira, empréstimos, estatística, equações, matrizes, probabilidade, frações, geometria, cálculo e gráfico
+Comment[en]=Basic, scientific, programmer, financial, unit and currency conversion, graphs, dates and statistics
+Icon=gurim-calculadora
+Exec=gurim-calculadora
+Terminal=false
+StartupWMClass=gurim-calculadora
+StartupNotify=true
+Categories=Utility;Calculator;
+Keywords=calculadora;equação;equações;matriz;matrizes;probabilidade;frações;fração;geometria;área;volume;derivada;integral;limite;potência;ângulo;datas;dias úteis;idade;prazo;estatística;média;desvio;regressão;VPL;TIR;inflação;calcular;conta;contas;científica;cientifica;programador;hexadecimal;binário;binario;conversão;conversor;unidades;moeda;câmbio;dólar;juros;financiamento;parcelas;porcentagem;gráfico;calculator;calc;math;scientific;programmer;converter;currency;finance;graph;
+Keywords[en]=calculator;calc;math;arithmetic;scientific;programmer;hex;binary;converter;units;currency;exchange;interest;loan;percentage;graph;plot;

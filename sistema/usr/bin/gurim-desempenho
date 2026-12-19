@@ -1,0 +1,61 @@
+#!/bin/bash
+# Gurim OS — ajusta os efeitos do KWin à placa de vídeo. Roda no login.
+#   GPU com driver próprio (NVIDIA, AMD, Intel)  vidro completo (Better Blur DX)
+#   nouveau (NVIDIA sem o driver da NVIDIA)      modo leve: só o desfoque nativo nos
+#                                                painéis e menus; apps Qt opacos
+#   sem 3D (CPU: llvmpipe, VM sem aceleração)    sem desfoque e sem animações
+# Para manter os efeitos completos mesmo assim: touch ~/.config/gurim/forcar-efeitos
+CFG=${XDG_CONFIG_HOME:-$HOME/.config}
+marca=$CFG/gurim/desempenho-software
+forcar=$CFG/gurim/forcar-efeitos
+leve=$CFG/gurim/blur-leve
+mkdir -p "$CFG/gurim"
+# Tema global trocado nas Configurações (Gurim Opaco ou não): acerta o acabamento junto
+if [[ -z ${GURIM_SINC:-} ]]; then GURIM_SINC=1 gurim-tema --sincronizar >/dev/null 2>&1 || true; fi
+info=$(glxinfo -B 2>/dev/null)
+render=$(awk -F': ' '/OpenGL renderer string/ {print $2}' <<<"$info")
+vendor=$(awk -F': ' '/OpenGL vendor string/ {print $2}' <<<"$info")
+[[ -n $render ]] || exit 0
+
+kwin() { kwriteconfig6 --file kwinrc --group "$1" --key "$2" "$3"; }
+kwin_padrao() {
+    # no acabamento opaco (gurim-tema) o desfoque fica desligado de propósito (fosco tem desfoque)
+    [[ $1 == Plugins && $(cat "$CFG/gurim/acabamento" 2>/dev/null) == opaco ]] && return 0
+    kwriteconfig6 --file kwinrc --group "$1" --key "$2" --delete
+}
+recarregar() { qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1; gurim-tema --kvantum >/dev/null 2>&1; }
+
+if [[ $render =~ llvmpipe|softpipe|SVGA3D.*\(no\ 3D\) && ! -e $forcar ]]; then
+    [[ -e $marca ]] && exit 0
+    kwin Plugins better_blur_dxEnabled false
+    kwin Plugins blurEnabled false
+    kwin Plugins contrastEnabled false
+    kwriteconfig6 --file kdeglobals --group KDE --key AnimationDurationFactor 0
+    touch "$leve"; echo "$render" > "$marca"
+    recarregar
+    exit 0
+fi
+
+if [[ -e $marca ]]; then
+    # Ganhou aceleração (driver instalado, 3D ligado na VM): volta ao normal
+    kwin_padrao Plugins better_blur_dxEnabled
+    kwin_padrao Plugins blurEnabled
+    kwin_padrao Plugins contrastEnabled
+    kwriteconfig6 --file kdeglobals --group KDE --key AnimationDurationFactor --delete
+    rm -f "$marca" "$leve"
+    recarregar
+fi
+
+# nouveau: a placa roda em clock baixo; o vidro em todas as janelas deixa tudo travado
+if [[ ${vendor,,} == *nouveau* && ! -e $forcar ]]; then
+    if [[ ! -e $leve && $(cat "$CFG/gurim/acabamento" 2>/dev/null) != opaco ]]; then
+        kwin Plugins better_blur_dxEnabled false
+        kwin Plugins blurEnabled true
+        touch "$leve"; recarregar
+    fi
+elif [[ -e $leve ]]; then
+    kwin_padrao Plugins better_blur_dxEnabled
+    kwin_padrao Plugins blurEnabled
+    rm -f "$leve"; recarregar
+fi
+exit 0

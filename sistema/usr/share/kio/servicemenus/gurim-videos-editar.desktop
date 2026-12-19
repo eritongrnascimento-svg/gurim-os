@@ -1,0 +1,32 @@
+[Desktop Entry]
+Type=Service
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/x-flv;video/3gpp;video/ogg;
+Actions=comprimir-video;720p;girar-video;sem-audio;quadro;
+X-KDE-Submenu=Editar vídeo
+X-KDE-Submenu[en]=Edit video
+Icon=video-x-generic
+
+[Desktop Action comprimir-video]
+Name=Comprimir (arquivo menor)
+Icon=archive-insert
+Exec=gurim-converter comprimir-video %F
+
+[Desktop Action 720p]
+Name=Reduzir para 720p
+Icon=transform-scale
+Exec=gurim-converter 720p %F
+
+[Desktop Action girar-video]
+Name=Girar 90° à direita
+Icon=object-rotate-right
+Exec=gurim-converter girar-video %F
+
+[Desktop Action sem-audio]
+Name=Remover o áudio
+Icon=audio-volume-muted
+Exec=gurim-converter sem-audio %F
+
+[Desktop Action quadro]
+Name=Salvar um quadro (JPG)
+Icon=camera-photo
+Exec=gurim-converter quadro %F

@@ -1,0 +1,1143 @@
+#!/usr/bin/python3
+"""Gurim Recovery — partição de recuperação isolada, cópia do boot e consertos de inicialização.
+
+  gurim-recovery                 abre o app (sistema instalado)
+  gurim-recovery --pagina X      abre numa seção (geral, particao, copia, pontos)
+  gurim-recovery --recuperacao   modo recuperação, em tela cheia (ambiente que inicia pela partição)
+  gurim-recovery --testar-ota    verifica um índice OTA assinado, sem executar atualizações
+  gurim-recovery --diagnosticar  (root) mostra no terminal o que está quebrado no boot, em JSON
+  gurim-recovery --consertar-tudo  (root) conserta tudo o que tem conserto automático, sem perguntar
+
+Escrito do zero para o Gurim OS (nenhum código do Timeshift). Integra o Nexus Boot: a cópia dos carregadores
+também vai no formato que o seletor EFI do Nexus restaura, e o seletor entra no menu da partição.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+
+VERSAO = "0.3.3"
+NOME = "Gurim Recovery"
+APP_ID = "io.github.gurim.Recovery"
+LIB = "/usr/lib/gurim"
+AQUI = os.path.dirname(os.path.realpath(__file__))
+if not os.path.isfile(os.path.join(LIB, "gurim_recovery_disco.py")) or os.environ.get("GURIM_RECOVERY_LIB"):
+    LIB = os.environ.get("GURIM_RECOVERY_LIB") or os.path.join(os.path.dirname(AQUI), "lib", "gurim")
+sys.path.insert(0, LIB)
+AUXILIAR = os.environ.get("GURIM_RECOVERY_AUXILIAR") or "/usr/libexec/gurim-recovery-auxiliar"
+if not os.path.exists(AUXILIAR):      # rodando da pasta do projeto (sistema/usr/bin)
+    AUXILIAR = os.path.join(os.path.dirname(AQUI), "libexec", "gurim-recovery-auxiliar")
+MODO_RECUPERACAO = "--recuperacao" in sys.argv or os.environ.get("GURIM_RECOVERY_MODO") == "recuperacao"
+# Demonstração: a interface inteira abre, mas nenhuma ação grava nada (para conhecer e testar a tela)
+DEMO = "--demonstracao" in sys.argv
+AVISO_DEMO = "Demonstração: nada foi feito. No computador de verdade, esta ação faria o que o botão diz."
+DEMO_RECUPERACAO = {
+    "registro": ["conferindo discos, partição EFI, placa-mãe e sistema instalado"],
+    "ctx": {"manifesto": {"data": "2026-12-11T09:30:00", "kernels": ["7.0.0-48-generic"],
+                          "disco": {"path": "/dev/sda", "size": 240057409536},
+                          "esp": {"path": "/dev/sda1", "serial": "ABCD-1234"}}},
+    "probs": [
+        {"id": "sem_raiz", "titulo": "A partição do sistema sumiu", "grave": True, "conserto": "recriar_raiz",
+         "texto": "A partição do Gurim OS foi apagada da tabela, mas os arquivos continuam no disco. O Recovery "
+                  "recria a partição no mesmo lugar (sem formatar, seus arquivos ficam), refaz a partição EFI, o "
+                  "GRUB e os arquivos de boot pelo espelho e deixa o Gurim OS pronto para a próxima inicialização."},
+        {"id": "esp_sumiu", "titulo": "A partição EFI sumiu", "grave": True, "conserto": "recriar_esp",
+         "texto": "A partição com os arquivos de inicialização não existe mais. O Recovery cria ela de novo no "
+                  "mesmo lugar e devolve os arquivos da cópia."},
+        {"id": "kernel", "titulo": "Falta o kernel em /boot", "grave": True, "conserto": "kernel",
+         "texto": "O sistema instalado está sem kernel ou initrd. Volta da cópia na partição de recuperação "
+                  "ou, sem cópia, pela internet."},
+        {"id": "uefi", "titulo": "A placa-mãe esqueceu o Gurim OS", "grave": False, "conserto": "entradas_uefi",
+         "texto": "Não há entrada de boot do Gurim OS na placa-mãe (UEFI)."}]}
+
+
+def cli():
+    import gurim_recovery_reparo as R
+    if "--diagnosticar" in sys.argv:
+        ctx = R.contexto()
+        probs = R.diagnosticar_contexto(ctx)
+        print(json.dumps([{k: v for k, v in p.items() if k in ("id", "titulo", "texto", "conserto", "grave")}
+                          for p in probs], ensure_ascii=False, indent=1))
+        return 0 if not probs else 1
+    if "--consertar-tudo" in sys.argv:
+        feitos, erros, resto = R.consertar_tudo(R.contexto(), saida=lambda t: print(t, flush=True))
+        print(json.dumps({"feitos": feitos, "erros": erros, "sobrou": [p["id"] for p in resto]}, ensure_ascii=False))
+        return 0 if not erros and not resto else 1
+    return None
+
+
+if sys.argv[1:2] == ["--testar-ota"]:
+    from gurim_recovery_ota import main
+    sys.exit(main(sys.argv[2:]))
+
+
+if "--diagnosticar" in sys.argv or "--consertar-tudo" in sys.argv:
+    sys.exit(cli())
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+
+import gurim_motor as M  # noqa: E402
+import gurim_recovery_disco as D  # noqa: E402
+
+try:
+    import gurim_aparencia as AP
+except ImportError:
+    AP = None
+
+CSS = """
+.gr { background-color: @m_pagina; color: @m_texto; }
+.gr.opaco { background-color: @m_opaco; }
+.gr headerbar { background: transparent; border: none; box-shadow: none; min-height: 40px; }
+.gr.opaco headerbar { background-color: @m_opaco; background-image: none; }
+.gr headerbar, .gr headerbar label, .gr headerbar button { color: @m_texto; }
+.gr label { color: @m_texto; }
+.gr label.gr-rotulo { font-family: "JetBrains Mono", monospace; font-size: 7.5pt; letter-spacing: 2px; color: @m_fraco; }
+.gr label.gr-sub { color: @m_suave; }
+.gr label.gr-fraco { color: @m_fraco; }
+.gr label.gr-mono { font-family: "JetBrains Mono", monospace; font-size: 9pt; color: @m_suave; }
+.gr label.gr-titulo { font-size: 18pt; font-weight: 800; }
+.gr label.gr-medio { font-size: 12pt; font-weight: 700; }
+.gr label.gr-grande { font-size: 26pt; font-weight: 800; }
+.gr label.gr-ok, .gr image.gr-ok { color: @m_ok; }
+.gr label.gr-aviso, .gr image.gr-aviso { color: @m_aviso; }
+.gr label.gr-perigo, .gr image.gr-perigo { color: @m_perigo; }
+.gr-lateral { background-color: alpha(@m_texto, 0.03); border-right: 1px solid @m_linha; padding: 8px 6px; }
+.gr-lateral list { background: transparent; }
+.gr-lateral row { background-color: transparent; background-image: none; border-radius: 4px; padding: 8px 10px;
+    margin: 1px 0; }
+.gr-lateral row label, .gr-lateral row image { color: @m_suave; }
+.gr-lateral row:hover { background-color: @m_card; }
+.gr-lateral row:selected { background-color: @m_card2; box-shadow: inset 2px 0 @m_destaque; }
+.gr-lateral row:selected label { color: @m_texto; font-weight: 700; }
+.gr-lateral row:selected image { color: @m_destaque; }
+.gr-card { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 14px 16px; }
+.gr-card.destaque { border-top: 2px solid @m_destaque; }
+.gr-card.ok { border-left: 3px solid @m_ok; }
+.gr-card.aviso { border-left: 3px solid @m_aviso; }
+.gr-card.perigo { border-left: 3px solid @m_perigo; }
+.gr label.gr-selo { font-family: "JetBrains Mono", monospace; font-size: 7pt; letter-spacing: 1px; padding: 2px 6px;
+    border-radius: 3px; border: 1px solid @m_linha2; color: @m_suave; }
+.gr label.gr-selo.ok { color: @m_ok; border-color: alpha(@m_ok, 0.5); }
+.gr label.gr-selo.aviso { color: @m_aviso; border-color: alpha(@m_aviso, 0.5); }
+.gr label.gr-selo.perigo { color: @m_perigo; border-color: alpha(@m_perigo, 0.5); }
+.gr button.gr-principal { background-image: none; background-color: @m_destaque; border: 1px solid @m_destaque;
+    border-radius: 4px; box-shadow: none; padding: 6px 14px; }
+.gr button.gr-principal label { color: @m_sobre_destaque; font-weight: 800; }
+.gr button.gr-principal:disabled { opacity: 0.45; }
+.gr button.gr-contorno { background-image: none; background-color: transparent; border: 1px solid @m_linha2;
+    border-radius: 4px; box-shadow: none; padding: 5px 12px; }
+.gr button.gr-contorno label { font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1px; }
+.gr button.gr-contorno:hover { border-color: @m_destaque; }
+.gr button.gr-perigo { background-image: none; background-color: transparent; border: 1px solid alpha(@m_perigo, 0.6);
+    border-radius: 4px; box-shadow: none; padding: 5px 12px; }
+.gr button.gr-perigo label { color: @m_perigo; font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1px; }
+.gr progressbar progress { background-image: none; background-color: @m_destaque; border: none; border-radius: 2px; }
+.gr progressbar trough { background-image: none; background-color: @m_linha; border: none; border-radius: 2px; min-height: 4px; }
+.gr-registro, .gr-registro text { background-color: @m_registro; color: @m_registro_texto;
+    font-family: "JetBrains Mono", monospace; font-size: 9pt; }
+.gr-marca { background-color: @m_card; border-bottom: 1px solid @m_linha; padding: 14px 22px; }
+.gr-dialogo { background-color: @m_opaco; }
+"""
+
+
+# ------------------------------------------------------------------ peças
+def classe(w, *cls):
+    for c in cls:
+        if c:
+            w.get_style_context().add_class(c)
+    return w
+
+
+def rotulo(texto, cls="", wrap=True, xalign=0.0, markup=False, sel=False):
+    l = Gtk.Label(xalign=xalign)
+    (l.set_markup if markup else l.set_text)(texto)
+    if wrap:
+        l.set_line_wrap(True)
+        l.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if "gr-rotulo" in cls.split():
+        # rótulos mono maiúsculos são curtos: numa linha só (sem "PLACA-MÃE / (UEFI)" ou "PARTIÇÃ-O")
+        l.set_line_wrap(False)
+    l.set_selectable(sel)
+    return classe(l, *cls.split())
+
+
+def botao(texto, cls, f, icone=None):
+    b = Gtk.Button()
+    caixa = Gtk.Box(spacing=6)
+    if icone:
+        caixa.pack_start(Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.BUTTON), False, False, 0)
+    caixa.pack_start(Gtk.Label(label=texto), False, False, 0)
+    b.add(caixa)
+    b.connect("clicked", lambda *_: f())
+    return classe(b, cls)
+
+
+def cartao(*filhos, cls="", espaco=8):
+    c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=espaco)
+    classe(c, "gr-card", *cls.split())
+    for f in filhos:
+        if f is not None:
+            c.pack_start(f, False, False, 0)
+    return c
+
+
+def selo(texto, cls=""):
+    l = rotulo(texto, "gr-selo " + cls, wrap=False)
+    l.set_valign(Gtk.Align.CENTER)
+    l.set_halign(Gtk.Align.START)
+    return l
+
+
+def linha_info(nome, valor, mono=False):
+    b = Gtk.Box(spacing=10)
+    n = rotulo(nome, "gr-sub", wrap=False)
+    n.set_size_request(170, -1)
+    b.pack_start(n, False, False, 0)
+    b.pack_start(rotulo(valor or "—", "gr-mono" if mono else "", sel=True), True, True, 0)
+    return b
+
+
+def limpar(caixa):
+    for f in caixa.get_children():
+        caixa.remove(f)
+
+
+def tam(n):
+    return D.tamanho_texto(n)
+
+
+def data_curta(iso):
+    if not iso:
+        return "nunca"
+    try:
+        import datetime
+        d = datetime.datetime.fromisoformat(iso)
+        if d.tzinfo:
+            d = d.astimezone()       # no fuso do computador (o servidor manda em UTC)
+        return d.strftime("%d/%m/%Y às %H:%M")
+    except ValueError:
+        return iso
+
+
+class MapaDisco(Gtk.DrawingArea):
+    """Barra proporcional das partições do disco, com a partição nova (ou a de recuperação) em destaque."""
+
+    def __init__(self, disco, plano=None):
+        super().__init__()
+        self.disco, self.plano = disco, plano
+        self.set_size_request(-1, 54)
+        self.connect("draw", self.desenhar)
+
+    def desenhar(self, w, cr):
+        larg, alt = w.get_allocated_width(), 34
+        ctx = w.get_style_context()
+
+        def cor(nome, a=1.0):
+            ok, c = ctx.lookup_color(nome)
+            return (c.red, c.green, c.blue, a) if ok else (0.5, 0.5, 0.5, a)
+        total = max(1, self.disco["size"])
+        cr.set_source_rgba(*cor("m_linha"))
+        cr.rectangle(0, 0, larg, alt)
+        cr.fill()
+        partes = []
+        for p in self.disco["particoes"]:
+            ini, t = (p.get("start") or 0) * 512, p["size"]
+            if self.plano and self.plano.get("modo") == "encolher" and p.get("path") == self.plano.get("raiz_path"):
+                t = self.plano["novo_tamanho_raiz"]
+            rec = (p.get("partlabel") or "") == D.ROTULO_GPT
+            partes.append((ini, t, "rec" if rec else ("esp" if D.eh_esp(p) else "dados"), p.get("path", "")))
+        if self.plano and self.plano.get("modo") in ("livre", "encolher"):
+            partes.append((self.plano["inicio"], self.plano["tamanho"], "nova", "nova"))
+        for ini, t, tipo, _nome in partes:
+            x, w_ = ini / total * larg, max(3, t / total * larg)
+            c = {"esp": cor("m_suave", 0.55), "dados": cor("m_card2"), "rec": cor("m_destaque"),
+                 "nova": cor("m_destaque", 0.85)}[tipo]
+            cr.set_source_rgba(*c)
+            cr.rectangle(x + 1, 1, w_ - 2, alt - 2)
+            cr.fill()
+        cr.set_source_rgba(*cor("m_suave"))
+        cr.select_font_face("JetBrains Mono")
+        cr.set_font_size(9)
+        cr.move_to(0, alt + 14)
+        cr.show_text(f"{self.disco.get('path')}  ·  {tam(self.disco['size'])}  ·  "
+                     f"{(self.disco.get('model') or '').strip()}")
+        return False
+
+
+# ------------------------------------------------------------------ janela base
+class Base(Gtk.ApplicationWindow):
+    def __init__(self, app, titulo):
+        super().__init__(application=app, title=titulo)
+        self.set_icon_name("gurim-recovery")
+        classe(self, "gr")
+        M.aplicar(self, CSS)
+        if os.environ.get("GURIM_APPS_TRANSLUCIDOS") != "1" or MODO_RECUPERACAO:
+            classe(self, "opaco")
+
+    def rodar_em_fundo(self, tarefa, fim):
+        def corpo():
+            try:
+                r = tarefa()
+            except Exception as e:      # noqa: BLE001 — qualquer falha vira mensagem na tela
+                r = e
+            GLib.idle_add(fim, r)
+        threading.Thread(target=corpo, daemon=True).start()
+
+    def perguntar(self, titulo, texto, ok="Continuar", perigo=False):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING if perigo
+                              else Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE, text=titulo)
+        d.format_secondary_text(texto)
+        classe(d, "gr", "gr-dialogo")
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        b = d.add_button(ok, Gtk.ResponseType.OK)
+        classe(b, "gr-perigo" if perigo else "gr-principal")
+        r = d.run()
+        d.destroy()
+        return r == Gtk.ResponseType.OK
+
+    def testar_servico(self):
+        """Testa o serviço de recuperação (servidor OTA do Gurim): baixa a lista de versões e confere a
+        assinatura com a chave do sistema. Só lê; vale também na demonstração."""
+        def tarefa():
+            import tempfile
+            import time
+            import gurim_ota as O
+            if not O.configurado():
+                raise RuntimeError("chave")
+            t0 = time.monotonic()
+            with tempfile.TemporaryDirectory(prefix="gurim-recovery-ota-") as pasta:
+                canais = O.ler_canais(trabalho=pasta)
+            return canais, int((time.monotonic() - t0) * 1000), O.base()
+
+        def fim(r):
+            if isinstance(r, ImportError) or str(r) == "chave":
+                self.avisar("Serviço de recuperação não configurado",
+                            "A chave do servidor de atualização do Gurim não está neste sistema. Instale o Gurim "
+                            "Update 1.3.0 ou mais novo pela Gurim Store ou pelo próprio Gurim Update.", erro=True)
+            elif isinstance(r, Exception):
+                txt = str(r)
+                if "assinatura" in txt.lower():
+                    dica = "A assinatura do Gurim não confere. Nada foi aceito."
+                elif "name resolution" in txt.lower() or "name or service" in txt.lower():
+                    dica = ("O DNS não resolveu o endereço do servidor. Confira a rede e o DNS do roteador. "
+                            "Em uma VM, ative o adaptador em NAT e marque o cabo como conectado.")
+                elif "certificate" in txt.lower():
+                    dica = "Não foi possível validar o certificado HTTPS. Confira a data e a hora do computador."
+                else:
+                    dica = "Confira a conexão de rede e tente novamente."
+                self.avisar("Sem conexão com o serviço de recuperação", f"{dica}\n\nDetalhe: {txt}", erro=True)
+            else:
+                canais, ms, base = r
+                c = canais["canais"]
+                host = base.split("/")[2] if "//" in base else base
+                self.avisar("Serviço de recuperação conectado",
+                            f"Servidor {host} respondeu em {ms} ms e a lista de versões tem a assinatura do Gurim "
+                            f"(chave BEDC 89D7 … BBB6 4621).\n\n"
+                            f"Versão recente: {c['recente'].get('nome') or c['recente']['versao']}\n"
+                            f"Versão estável: {c['estavel'].get('nome') or c['estavel']['versao']}\n"
+                            f"Lista válida até {data_curta(canais.get('expira'))}.")
+        self.rodar_em_fundo(tarefa, fim)
+
+    def avisar(self, titulo, texto, erro=False):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, buttons=Gtk.ButtonsType.OK, text=titulo,
+                              message_type=Gtk.MessageType.ERROR if erro else Gtk.MessageType.INFO)
+        d.format_secondary_text(texto)
+        classe(d, "gr", "gr-dialogo")
+        d.run()
+        d.destroy()
+
+
+# ================================================================== modo sistema
+SECOES = (("geral", "Visão geral", "security-high-symbolic"),
+          ("particao", "Partição de recuperação", "drive-harddisk-symbolic"),
+          ("copia", "Cópia do boot", "document-save-symbolic"),
+          ("pontos", "Pontos de restauração", "document-open-recent-symbolic"))
+
+
+class Janela(Base):
+    def __init__(self, app, pagina="geral", estado=None):
+        super().__init__(app, NOME)
+        self.set_default_size(980, 680)
+        barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+        self.btn_recarregar = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
+        self.btn_recarregar.set_tooltip_text("Ler de novo")
+        self.btn_recarregar.connect("clicked", lambda *_: self.recarregar())
+        barra.pack_start(self.btn_recarregar)
+        if AP:
+            AP.preparar(self, barra, "gr", menus="motor")
+        else:
+            self.set_titlebar(barra)
+        raiz = Gtk.Box()
+        lateral = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "gr-lateral")
+        lateral.set_size_request(230, -1)
+        marca = Gtk.Box(spacing=10, margin=8, margin_bottom=14)
+        ic = Gtk.Image.new_from_icon_name("gurim-recovery", Gtk.IconSize.DND)
+        ic.set_pixel_size(36)
+        marca.pack_start(ic, False, False, 0)
+        tx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        tx.pack_start(rotulo("Recovery", "gr-medio"), False, False, 0)
+        tx.pack_start(rotulo(f"VERSÃO {VERSAO}", "gr-rotulo"), False, False, 0)
+        marca.pack_start(tx, False, False, 0)
+        lateral.pack_start(marca, False, False, 0)
+        self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        for chave, nome, icone in SECOES:
+            row = Gtk.ListBoxRow()
+            row.chave = chave
+            b = Gtk.Box(spacing=10)
+            b.pack_start(Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.MENU), False, False, 0)
+            b.pack_start(rotulo(nome, wrap=False), False, False, 0)
+            row.add(b)
+            self.lista.add(row)
+        self.lista.connect("row-selected", lambda _l, r: r and self.mostrar(r.chave))
+        lateral.pack_start(self.lista, False, False, 0)
+        self.resumo_lateral = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=8)
+        lateral.pack_end(self.resumo_lateral, False, False, 0)
+        raiz.pack_start(lateral, False, False, 0)
+        corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.rolagem = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.conteudo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=28)
+        self.conteudo.set_size_request(560, -1)
+        self.rolagem.add(self.conteudo)
+        corpo.pack_start(self.rolagem, True, True, 0)
+        rod = Gtk.Box(spacing=10, margin=14, margin_top=6)
+        self.progresso = Gtk.ProgressBar(no_show_all=True, valign=Gtk.Align.CENTER)
+        self.status = rotulo("", "gr-sub")
+        rod.pack_start(self.status, True, True, 0)
+        rod.pack_end(self.progresso, False, False, 0)
+        self.progresso.set_size_request(160, -1)
+        corpo.pack_end(rod, False, False, 0)
+        raiz.pack_start(corpo, True, True, 0)
+        if AP:
+            AP.adicionar(self, raiz)
+        else:
+            self.add(raiz)
+        self.estado, self.plano, self.pagina, self.ocupado = estado, None, pagina, False
+        self.show_all()
+        self.selecionar(pagina)
+        if estado is None:
+            self.recarregar()
+        else:
+            self.mostrar(pagina)
+
+    # ---------------------------------------------------------- dados
+    def recarregar(self):
+        self.status.set_text("Lendo os discos e a placa-mãe…")
+
+        def tarefa():
+            e = json.loads(self.auxiliar_sem_root("estado"))
+            p = json.loads(self.auxiliar_sem_root("plano")) if not e.get("recovery") else None
+            return e, p
+        self.rodar_em_fundo(tarefa, self._lido)
+
+    def _lido(self, r):
+        if isinstance(r, Exception):
+            self.status.set_text(f"Não deu para ler o sistema: {r}")
+            return
+        self.estado, self.plano = r
+        self.status.set_text("")
+        self.mostrar(self.pagina)
+
+    def auxiliar_sem_root(self, *args):
+        env = {**os.environ, "GURIM_RECOVERY_LIB": LIB}
+        cmd = [AUXILIAR, *args] if os.access(AUXILIAR, os.X_OK) else [sys.executable, AUXILIAR, *args]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
+        if r.returncode:
+            raise RuntimeError((r.stderr or r.stdout).strip()[-300:])
+        return r.stdout
+
+    def selecionar(self, chave):
+        for row in self.lista.get_children():
+            if row.chave == chave:
+                self.lista.select_row(row)
+
+    def mostrar(self, chave):
+        self.pagina = chave
+        limpar(self.conteudo)
+        self._resumo_lateral()
+        if self.estado is None:
+            self.conteudo.pack_start(rotulo("Lendo…", "gr-sub"), False, False, 0)
+        else:
+            getattr(self, "pag_" + chave)()
+        self.conteudo.show_all()
+        self.rolagem.get_vadjustment().set_value(0)
+
+    def titulo(self, rot, titulo, sub=None):
+        self.conteudo.pack_start(rotulo(rot, "gr-rotulo"), False, False, 0)
+        self.conteudo.pack_start(rotulo(titulo, "gr-titulo"), False, False, 0)
+        if sub:
+            self.conteudo.pack_start(rotulo(sub, "gr-sub"), False, False, 0)
+
+    def situacao(self):
+        """('ok'|'aviso'|'perigo', título, texto)."""
+        e = self.estado
+        if not e["uefi"]:
+            return "perigo", "Sem UEFI", "Este computador inicia no modo BIOS antigo; a partição de recuperação precisa de UEFI."
+        if not e["recovery"]:
+            return "perigo", "Sem proteção", "Ainda não há partição de recuperação. Se o boot quebrar, só um pendrive salva."
+        if not e.get("ultimo"):
+            return "aviso", "Sem cópia do boot", "A partição existe, mas a cópia do boot ainda não foi feita."
+        if not e.get("entrada_uefi"):
+            return "aviso", "Quase protegido", "Falta registrar o Gurim Recovery na placa-mãe."
+        return "ok", "Protegido", "Se o boot quebrar, inicie pelo Gurim Recovery (menu de boot da placa ou do GRUB)."
+
+    def _resumo_lateral(self):
+        limpar(self.resumo_lateral)
+        if not self.estado:
+            return
+        nivel, tit, _t = self.situacao()
+        self.resumo_lateral.pack_start(rotulo("PROTEÇÃO", "gr-rotulo"), False, False, 0)
+        self.resumo_lateral.pack_start(selo(tit.upper(), nivel), False, False, 0)
+        self.resumo_lateral.show_all()
+
+    # ---------------------------------------------------------- páginas
+    def pag_geral(self):
+        e = self.estado
+        nivel, tit, texto = self.situacao()
+        self.titulo("VISÃO GERAL", "Recuperação do Gurim OS")
+        icone = {"ok": "security-high-symbolic", "aviso": "security-medium-symbolic",
+                 "perigo": "security-low-symbolic"}[nivel]
+        topo = Gtk.Box(spacing=16)
+        im = Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.DIALOG)
+        im.set_pixel_size(56)
+        classe(im, "gr-" + nivel)
+        topo.pack_start(im, False, False, 0)
+        tx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        tx.pack_start(rotulo(tit, "gr-grande gr-" + nivel), False, False, 0)
+        tx.pack_start(rotulo(texto, "gr-sub"), False, False, 0)
+        topo.pack_start(tx, True, True, 0)
+        acoes = Gtk.Box(spacing=8)
+        if not e["recovery"] and e["uefi"]:
+            acoes.pack_start(botao("Criar partição de recuperação", "gr-principal",
+                                   lambda: self.selecionar("particao")), False, False, 0)
+        elif e["recovery"]:
+            acoes.pack_start(botao("Atualizar a cópia agora", "gr-principal", self.atualizar,
+                                   "document-save-symbolic"), False, False, 0)
+            acoes.pack_start(botao("TESTAR A RECUPERAÇÃO", "gr-contorno", self.testar), False, False, 0)
+        self.conteudo.pack_start(cartao(topo, acoes, cls=nivel + " destaque", espaco=14), False, False, 0)
+        grade = Gtk.Grid(column_spacing=12, row_spacing=12, column_homogeneous=True)
+        rec = e.get("recovery")
+        ult = e.get("ultimo") or {}
+        itens = [
+            ("PARTIÇÃO", rec["path"] if rec else "não existe",
+             f"{tam(rec['size'])} · FAT32 · tipo EFI" if rec else "2 GiB no fim do disco", "drive-harddisk-symbolic"),
+            ("ÚLTIMA CÓPIA DO BOOT", data_curta(ult.get("data")) if ult else "nunca",
+             ("kernel " + ", ".join(ult.get("kernels", []))) if ult.get("kernels") else "partição EFI, GPT, placa-mãe",
+             "document-save-symbolic"),
+            ("PLACA-MÃE (UEFI)", "Gurim Recovery no menu" if e.get("entrada_uefi") else "sem entrada",
+             "Secure Boot " + {True: "ligado", False: "desligado", None: "?"}[e.get("secure_boot")],
+             "computer-symbolic"),
+            ("MENU DO GRUB", "Gurim Recovery no menu" if e.get("grub") else "sem entrada",
+             "aparece ao iniciar o sistema", "view-list-symbolic"),
+        ]
+        for i, (rot, val, sub, ic) in enumerate(itens):
+            cab = Gtk.Box(spacing=8)
+            cab.pack_start(Gtk.Image.new_from_icon_name(ic, Gtk.IconSize.MENU), False, False, 0)
+            cab.pack_start(rotulo(rot, "gr-rotulo"), False, False, 0)
+            grade.attach(cartao(cab, rotulo(val, "gr-medio"), rotulo(sub, "gr-sub")), i % 2, i // 2, 1, 1)
+        self.conteudo.pack_start(grade, False, False, 0)
+        como = cartao(rotulo("COMO USAR SE O BOOT QUEBRAR", "gr-rotulo"),
+                      rotulo("1. Ligue o computador e abra o menu de boot da placa-mãe (F8, F11 ou F12, conforme a "
+                             "marca) e escolha <b>Gurim Recovery</b>. Se o GRUB ainda abrir, a opção também está lá.\n"
+                             "2. O Gurim Recovery confere o boot sozinho e mostra o que quebrou.\n"
+                             "3. Aperte <b>Consertar tudo</b>. Ele recria a partição EFI e a do sistema se foram apagadas "
+                             "(a do sistema sem formatar: seus arquivos ficam), devolve os arquivos de boot, acerta a "
+                             "placa-mãe e o fstab, reinstala o GRUB e o kernel se precisar e deixa o Gurim OS pronto "
+                             "para a próxima inicialização. Tudo pela tela; o terminal só existe como emergência.",
+                             markup=True))
+        self.conteudo.pack_start(como, False, False, 0)
+        acao = Gtk.Box()
+        acao.pack_start(botao("Testar conexão com o serviço de recuperação", "gr-contorno", self.testar_servico,
+                              "network-transmit-receive-symbolic"), False, False, 0)
+        self.conteudo.pack_start(cartao(rotulo("SERVIÇO DE RECUPERAÇÃO", "gr-rotulo"),
+                                        rotulo("Servidor do Gurim que entrega versões novas e reparos pela internet, "
+                                               "sempre assinados. O teste confere a conexão e a assinatura, sem "
+                                               "baixar o sistema.", "gr-sub"), acao), False, False, 0)
+
+    def pag_particao(self):
+        e = self.estado
+        self.titulo("PARTIÇÃO", "Partição de recuperação",
+                    "Fica isolada, fora do sistema (nunca é montada) e inicia pela placa-mãe mesmo se o GRUB, a "
+                    "partição EFI ou o sistema estiverem quebrados.")
+        rec = e.get("recovery")
+        disco = self._disco_lido()
+        if rec:
+            c = cartao(rotulo("ESTADO", "gr-rotulo"), cls="ok")
+            for n, v in (("Partição", rec["path"]), ("Tamanho", tam(rec["size"])),
+                         ("Livre dentro dela", tam(e.get("livre_rec")) if e.get("livre_rec") else "—"),
+                         ("UUID (FAT)", rec.get("uuid")), ("PARTUUID", rec.get("partuuid")),
+                         ("Entrada na placa-mãe", (f"Boot{e['entrada_uefi']['num']}" if e.get("entrada_uefi") else "não")),
+                         ("Entrada no GRUB", "sim" if e.get("grub") else "não")):
+                c.pack_start(linha_info(n, v, mono=n in ("UUID (FAT)", "PARTUUID")), False, False, 0)
+            if disco:
+                c.pack_start(MapaDisco(disco), False, False, 4)
+            ac = Gtk.Box(spacing=8)
+            ac.pack_start(botao("Atualizar a cópia agora", "gr-principal", self.atualizar), False, False, 0)
+            ac.pack_start(botao("REGISTRAR NA PLACA E NO GRUB", "gr-contorno", self.entradas), False, False, 0)
+            ac.pack_end(botao("REMOVER", "gr-perigo", self.remover), False, False, 0)
+            c.pack_start(ac, False, False, 6)
+            self.conteudo.pack_start(c, False, False, 0)
+            return
+        p = self.plano or {}
+        if p.get("modo") in ("livre", "encolher"):
+            if disco:
+                p = {**p, "raiz_path": p.get("raiz")}
+            c = cartao(rotulo("PRÉVIA", "gr-rotulo"), rotulo(p["motivo"], "gr-medio"), cls="destaque")
+            if disco:
+                c.pack_start(MapaDisco(disco, p), False, False, 6)
+                leg = Gtk.Box(spacing=14)
+                for txt, cls in (("■ partição de recuperação nova", "gr-sub"), ("tamanho: " + tam(p["tamanho"]), "gr-mono")):
+                    leg.pack_start(rotulo(txt, cls, wrap=False), False, False, 0)
+                c.pack_start(leg, False, False, 0)
+            passos = ["Cópia da tabela de partições em /var/lib/gurim antes de mexer."]
+            if p["modo"] == "encolher":
+                passos.append(f"O sistema (Btrfs) encolhe {tam(p['encolher'])} com ele ligado; nada é apagado.")
+                passos.append("A partição do sistema diminui o mesmo tanto (mesmo início, mesmo identificador).")
+            passos += [f"Partição nova de {tam(p['tamanho'])} no fim do disco, tipo EFI, rótulo GURIM-RECOVERY.",
+                       "Cópia do boot e ambiente de recuperação gravados e conferidos (SHA-256).",
+                       "\"Gurim Recovery\" na placa-mãe (no fim da ordem: o Gurim OS continua iniciando primeiro) e no GRUB."]
+            c.pack_start(rotulo("\n".join(f"{i}. {t}" for i, t in enumerate(passos, 1))), False, False, 4)
+            ac = Gtk.Box(spacing=8)
+            ac.pack_start(botao("Criar partição de recuperação", "gr-principal", self.criar,
+                                "list-add-symbolic"), False, False, 0)
+            c.pack_start(ac, False, False, 6)
+            self.conteudo.pack_start(c, False, False, 0)
+            self.conteudo.pack_start(rotulo("Recomendação: tenha as fotos e documentos importantes num backup antes "
+                                            "de mexer em partições.", "gr-fraco"), False, False, 0)
+        else:
+            self.conteudo.pack_start(cartao(rotulo("NÃO DÁ PARA CRIAR AGORA", "gr-rotulo"),
+                                            rotulo(p.get("motivo") or "Sem plano.", "gr-medio"), cls="aviso"),
+                                     False, False, 0)
+
+    def _disco_lido(self):
+        try:
+            discos = D.ler_lsblk()
+            d, _r, _e = D.achar_sistema(discos)
+            return d
+        except Exception:      # noqa: BLE001
+            return None
+
+    def pag_copia(self):
+        e = self.estado
+        self.titulo("CÓPIA DO BOOT", "O que fica guardado",
+                    "A cópia vai para a partição de recuperação e é atualizada sozinha quando o kernel, o GRUB ou a "
+                    "partição EFI mudam (depois de cada atualização).")
+        ult = e.get("ultimo") or {}
+        itens = (("Partição EFI inteira", f"{e['esp']['path']} · {tam(e['esp']['size'])} · UUID {e['esp'].get('uuid')}"
+                  if e.get("esp") else "não encontrada"),
+                 ("Tabela de partições", f"{e['disco']['path']} (GPT)" if e.get("disco") else "—"),
+                 ("Entradas da placa-mãe", f"{len(e.get('boot_ordem') or [])} na ordem de boot"),
+                 ("Arquivos do sistema", "fstab, /etc/default/grub(.d), grub.cfg, os-release"),
+                 ("Kernel e initrd", ", ".join(ult.get("kernels", [])) or "o em uso e um anterior"),
+                 ("Formato do Nexus Boot", "carregadores com .sha256 em EFI/NexusBoot/Backups"))
+        c = cartao(rotulo("CONTEÚDO", "gr-rotulo"))
+        for n, v in itens:
+            c.pack_start(linha_info(n, v), False, False, 0)
+        c.pack_start(linha_info("Última cópia", data_curta(ult.get("data"))), False, False, 0)
+        self.conteudo.pack_start(c, False, False, 0)
+        if e.get("recovery"):
+            ac = Gtk.Box(spacing=8)
+            ac.pack_start(botao("Atualizar a cópia agora", "gr-principal", self.atualizar), False, False, 0)
+            self.conteudo.pack_start(ac, False, False, 0)
+        amb = e.get("ambiente") or {}
+        c2 = cartao(rotulo("AMBIENTE DE RECUPERAÇÃO", "gr-rotulo"),
+                    linha_info("Sistema mínimo", tam(amb.get("recovery.squashfs")) if amb else "não instalado"),
+                    linha_info("Kernel + initrd", tam((amb.get("vmlinuz") or 0) + (amb.get("initrd.img") or 0))
+                               if amb else "—"),
+                    rotulo("Linux mínimo com o Gurim Recovery em tela cheia, ferramentas de disco, terminal e rede. "
+                           "Kernel e GRUB assinados: funciona com o Secure Boot ligado.", "gr-sub"))
+        self.conteudo.pack_start(c2, False, False, 0)
+
+    def pag_pontos(self):
+        self.titulo("PONTOS DE RESTAURAÇÃO", "Voltar o sistema no tempo",
+                    "Fotos do sistema (Btrfs) que voltam em segundos, também pelo modo recuperação.")
+        self.conteudo.pack_start(cartao(rotulo("NA PRÓXIMA ETAPA", "gr-rotulo"),
+                                        rotulo("Os pontos de restauração entram na próxima etapa do Gurim Recovery "
+                                               "(criar, agendar, comparar e voltar). Até lá, o Gurim Update continua "
+                                               "guardando a cópia do Btrfs antes de atualizar a versão do sistema.",
+                                               "gr-sub"), cls="aviso"), False, False, 0)
+
+    # ---------------------------------------------------------- ações (root)
+    def root(self, args, texto, depois=None):
+        if DEMO:
+            self.avisar("Demonstração", AVISO_DEMO)
+            return
+        if self.ocupado:
+            return
+        self.ocupado = True
+        self.status.set_text(texto)
+        self.progresso.show()
+        self.progresso.pulse()
+        pulsar = GLib.timeout_add(150, lambda: (self.progresso.pulse(), True)[1])
+
+        def tarefa():
+            p = subprocess.Popen(["pkexec", AUXILIAR, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, encoding="utf-8", errors="replace")
+            saida = []
+            for ln in p.stdout:
+                saida.append(ln)
+                if ln.startswith("gurim-recovery:"):
+                    GLib.idle_add(self.status.set_text, ln.split(":", 1)[1].strip()[:140])
+            return p.wait(), "".join(saida)
+
+        def fim(r):
+            GLib.source_remove(pulsar)
+            self.progresso.hide()
+            self.ocupado = False
+            if isinstance(r, Exception):
+                self.avisar("Não deu certo", str(r), erro=True)
+            else:
+                codigo, saida = r
+                if codigo in (126, 127):
+                    self.status.set_text("Cancelado.")
+                elif codigo:
+                    erro = [ln for ln in saida.splitlines() if ln.startswith("erro:")]
+                    self.avisar("Não deu certo", (erro or saida.strip().splitlines() or ["?"])[-1].replace("erro: ", ""),
+                                erro=True)
+                    self.status.set_text("")
+                else:
+                    self.status.set_text("Pronto.")
+                    if depois:
+                        depois()
+            self.recarregar()
+        self.rodar_em_fundo(tarefa, fim)
+
+    def criar(self):
+        p = self.plano or {}
+        txt = p.get("motivo", "") + "\n\nPede a sua senha. O computador continua ligado e usável durante o processo."
+        if self.perguntar("Criar a partição de recuperação?", txt, "Criar"):
+            self.root(["criar"], "Criando a partição de recuperação…")
+
+    def atualizar(self):
+        self.root(["atualizar"], "Atualizando a cópia do boot…")
+
+    def entradas(self):
+        self.root(["entradas"], "Registrando na placa-mãe e no GRUB…")
+
+    def testar(self):
+        if not self.perguntar("Testar a recuperação?",
+                              "O próximo boot (só ele) vai pela partição de recuperação. Depois de ver que ela abre, "
+                              "escolha \"Iniciar o Gurim OS\" e tudo volta ao normal.\n\nReiniciar agora?",
+                              "Preparar e reiniciar"):
+            return
+        self.root(["testar"], "Preparando o próximo boot…",
+                  depois=lambda: subprocess.Popen(["systemctl", "reboot"]))
+
+    def remover(self):
+        if self.perguntar("Remover a partição de recuperação?",
+                          "A partição, a entrada da placa-mãe e a do GRUB saem. O espaço fica livre no disco (não "
+                          "volta sozinho para o sistema). Sem ela, um boot quebrado só se resolve com pendrive.",
+                          "Remover", perigo=True):
+            self.root(["remover"], "Removendo…")
+
+
+# ================================================================== modo recuperação
+class JanelaRecuperacao(Base):
+    """Tela cheia no ambiente que inicia pela partição. Roda como root."""
+
+    def __init__(self, app, demo=None):
+        super().__init__(app, NOME)
+        self.demo = demo
+        if not demo:
+            # No ambiente de recuperação não há gerenciador de janelas: o fullscreen() sozinho não vale.
+            # A janela ocupa o monitor inteiro pelo tamanho e pela posição.
+            mon = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+            g = mon.get_geometry() if mon else None
+            if g:
+                self.set_default_size(g.width, g.height)
+                self.set_size_request(g.width, g.height)
+                self.move(g.x, g.y)
+            self.set_decorated(False)
+            self.fullscreen()
+        else:
+            self.set_default_size(1280, 800)
+        raiz = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        marca = classe(Gtk.Box(spacing=14), "gr-marca")
+        ic = Gtk.Image.new_from_icon_name("gurim-recovery", Gtk.IconSize.DND)
+        ic.set_pixel_size(40)
+        marca.pack_start(ic, False, False, 0)
+        tx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        tx.pack_start(rotulo("Gurim Recovery", "gr-medio"), False, False, 0)
+        tx.pack_start(rotulo(f"MODO RECUPERAÇÃO · {VERSAO}", "gr-rotulo", wrap=False), False, False, 0)
+        marca.pack_start(tx, False, False, 0)
+        for txt, cls, f in (("DESLIGAR", "gr-contorno", lambda: self.energia("poweroff")),
+                            ("REINICIAR", "gr-contorno", lambda: self.energia("reboot")),
+                            ("Iniciar o Gurim OS", "gr-principal", self.iniciar_sistema)):
+            marca.pack_end(botao(txt, cls, f), False, False, 0)
+        raiz.pack_start(marca, False, False, 0)
+        corpo = Gtk.Box(spacing=0)
+        esq = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=28)
+        esq.add(self.caixa)
+        corpo.pack_start(esq, True, True, 0)
+        dir_ = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=18)
+        dir_.set_size_request(440, -1)
+        # Tudo pela interface: o andamento em uma frase; o registro técnico fica fechado em "Detalhes"
+        dir_.pack_start(rotulo("ANDAMENTO", "gr-rotulo"), False, False, 0)
+        self.andamento = rotulo("Conferindo o computador…", "gr-sub")
+        dir_.pack_start(cartao(self.andamento), False, False, 0)
+        ac = Gtk.Box(spacing=8)
+        ac.pack_start(botao("DIAGNOSTICAR DE NOVO", "gr-contorno", self.diagnosticar, "view-refresh-symbolic"),
+                      False, False, 0)
+        dir_.pack_start(ac, False, False, 0)
+        # Mais opções, sem terminal: internet, kernel e carregador de boot
+        mais = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        mais.pack_start(rotulo("MAIS OPÇÕES", "gr-rotulo"), False, False, 0)
+        self.rede = rotulo("Internet: conferindo…", "gr-sub")
+        mais.pack_start(self.rede, False, False, 0)
+        for txt, f, ic in (("Conectar ao Wi-Fi", self.wifi, "network-wireless-symbolic"),
+                           ("Testar o serviço de recuperação", self.testar_servico, "network-transmit-receive-symbolic"),
+                           ("Reinstalar o kernel", self.reinstalar_kernel, "system-software-install-symbolic"),
+                           ("Reinstalar o carregador de boot", self.reinstalar_grub, "drive-harddisk-symbolic")):
+            linha = Gtk.Box()
+            linha.pack_start(botao(txt, "gr-contorno", f, ic), False, False, 0)
+            mais.pack_start(linha, False, False, 0)
+        dir_.pack_start(cartao(mais), False, False, 0)
+        GLib.timeout_add_seconds(1, self.conferir_rede)
+        GLib.timeout_add_seconds(15, lambda: self.conferir_rede() or True)
+        self.registro = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
+                                     wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=10, top_margin=8)
+        classe(self.registro, "gr-registro")
+        rr = Gtk.ScrolledWindow()
+        rr.set_size_request(-1, 220)
+        rr.add(self.registro)
+        detalhes = Gtk.Expander(label="Detalhes técnicos")
+        classe(detalhes, "gr-rotulo")
+        detalhes.add(rr)
+        dir_.pack_start(detalhes, True, True, 0)
+        # Saída de emergência: terminal só aqui, com aviso antes de abrir
+        em = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        em.pack_start(rotulo("EMERGÊNCIA", "gr-rotulo"), False, False, 0)
+        em.pack_start(rotulo("Só se o conserto pela tela não resolver. Para quem sabe usar comandos.", "gr-sub"),
+                      False, False, 0)
+        be = Gtk.Box()
+        be.pack_start(botao("Terminal de emergência", "gr-contorno", self.terminal_emergencia,
+                            "utilities-terminal-symbolic"), False, False, 0)
+        em.pack_start(be, False, False, 0)
+        dir_.pack_end(cartao(em), False, False, 0)
+        corpo.pack_start(dir_, False, False, 0)
+        raiz.pack_start(corpo, True, True, 0)
+        self.add(raiz)
+        self.ctx, self.probs, self.ocupado = None, None, False
+        self.show_all()
+        if demo:
+            self.ctx, self.probs = demo.get("ctx"), demo["probs"]
+            for ln in demo.get("registro", []):
+                self.log(ln)
+            self.montar()
+        else:
+            self.diagnosticar()
+
+    def log(self, texto):
+        def f():
+            buf = self.registro.get_buffer()
+            buf.insert(buf.get_end_iter(), texto.rstrip("\n") + "\n")
+            ultima = texto.strip().splitlines()[-1] if texto.strip() else ""
+            if ultima:
+                self.andamento.set_text(ultima[:1].upper() + ultima[1:])
+            self.registro.scroll_to_iter(buf.get_end_iter(), 0, False, 0, 0)
+        GLib.idle_add(f)
+
+    def diagnosticar(self):
+        import gurim_recovery_reparo as R
+        if DEMO:
+            self.probs = DEMO_RECUPERACAO["probs"]
+            return self.montar()
+        limpar(self.caixa)
+        self.caixa.pack_start(rotulo("DIAGNÓSTICO", "gr-rotulo"), False, False, 0)
+        self.caixa.pack_start(rotulo("Conferindo o boot…", "gr-titulo"), False, False, 0)
+        sp = Gtk.Spinner(active=True, halign=Gtk.Align.START)
+        sp.set_size_request(32, 32)
+        self.caixa.pack_start(sp, False, False, 0)
+        self.caixa.show_all()
+        self.log("conferindo discos, partição EFI, placa-mãe e sistema instalado")
+
+        def tarefa():
+            ctx = R.contexto()
+            return ctx, R.diagnosticar_contexto(ctx)
+
+        def fim(r):
+            if isinstance(r, Exception):
+                self.log(f"ERRO no diagnóstico: {r}")
+                self.ctx, self.probs = None, []
+            else:
+                self.ctx, self.probs = r
+            self.montar()
+        self.rodar_em_fundo(tarefa, fim)
+
+    def montar(self):
+        limpar(self.caixa)
+        probs = self.probs or []
+        m = (self.ctx or {}).get("manifesto") or {}
+        self.caixa.pack_start(rotulo("DIAGNÓSTICO", "gr-rotulo"), False, False, 0)
+        if not probs:
+            topo = Gtk.Box(spacing=16)
+            im = classe(Gtk.Image.new_from_icon_name("emblem-ok-symbolic", Gtk.IconSize.DIALOG), "gr-ok")
+            im.set_pixel_size(56)
+            topo.pack_start(im, False, False, 0)
+            t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            t.pack_start(rotulo("O boot está em ordem", "gr-grande gr-ok", wrap=False), False, False, 0)
+            t.pack_start(rotulo("A partição EFI, os carregadores, a placa-mãe e o sistema instalado conferem com a "
+                                "cópia. Use \"Iniciar o Gurim OS\".", "gr-sub"), False, False, 0)
+            topo.pack_start(t, True, True, 0)
+            self.caixa.pack_start(cartao(topo, cls="ok destaque"), False, False, 0)
+        else:
+            graves = sum(1 for p in probs if p.get("grave"))
+            topo = Gtk.Box(spacing=16)
+            im = classe(Gtk.Image.new_from_icon_name("dialog-warning-symbolic", Gtk.IconSize.DIALOG),
+                        "gr-perigo" if graves else "gr-aviso")
+            im.set_pixel_size(56)
+            topo.pack_start(im, False, False, 0)
+            t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            t.pack_start(rotulo(f"{len(probs)} problema(s) no boot", "gr-grande", wrap=False), False, False, 0)
+            t.pack_start(rotulo("Consertar tudo resolve na ordem certa e confere de novo depois de cada passo.",
+                                "gr-sub"), False, False, 0)
+            topo.pack_start(t, True, True, 0)
+            b = botao("Consertar tudo", "gr-principal", self.consertar_tudo, "emblem-system-symbolic")
+            b.set_valign(Gtk.Align.CENTER)
+            b.set_sensitive(any(p.get("conserto") for p in probs))
+            topo.pack_end(b, False, False, 0)
+            self.caixa.pack_start(cartao(topo, cls=("perigo" if graves else "aviso") + " destaque"), False, False, 0)
+            for p in probs:
+                cab = Gtk.Box(spacing=10)
+                cab.pack_start(rotulo(p["titulo"], "gr-medio"), True, True, 0)
+                cab.pack_end(selo("GRAVE" if p.get("grave") else "AVISO", "perigo" if p.get("grave") else "aviso"),
+                             False, False, 0)
+                c = cartao(cab, rotulo(p["texto"], "gr-sub"), cls="perigo" if p.get("grave") else "aviso")
+                if p.get("conserto"):
+                    ac = Gtk.Box()
+                    ac.pack_start(botao("CONSERTAR SÓ ESTE", "gr-contorno", lambda p=p: self.consertar(p)),
+                                  False, False, 0)
+                    c.pack_start(ac, False, False, 0)
+                self.caixa.pack_start(c, False, False, 0)
+        if m:
+            info = cartao(rotulo("CÓPIA DE SEGURANÇA", "gr-rotulo"),
+                          linha_info("Feita em", data_curta(m.get("data"))),
+                          linha_info("Disco", f"{(m.get('disco') or {}).get('path')} · {tam((m.get('disco') or {}).get('size'))}"),
+                          linha_info("Partição EFI", f"{(m.get('esp') or {}).get('path')} · UUID {(m.get('esp') or {}).get('serial')}"),
+                          linha_info("Kernels guardados", ", ".join(m.get("kernels") or []) or "nenhum"))
+            self.caixa.pack_start(info, False, False, 0)
+        self.caixa.show_all()
+
+    def _trabalhar(self, tarefa, texto, depois=None):
+        if DEMO:
+            return self.avisar("Demonstração", AVISO_DEMO)
+        if self.ocupado:
+            return
+        self.ocupado = True
+        limpar(self.caixa)
+        self.caixa.pack_start(rotulo("CONSERTANDO", "gr-rotulo"), False, False, 0)
+        self.caixa.pack_start(rotulo(texto, "gr-titulo"), False, False, 0)
+        sp = Gtk.Spinner(active=True, halign=Gtk.Align.START)
+        sp.set_size_request(32, 32)
+        self.caixa.pack_start(sp, False, False, 0)
+        self.caixa.pack_start(rotulo("Não desligue o computador. O andamento aparece no registro ao lado.", "gr-sub"),
+                              False, False, 0)
+        self.caixa.show_all()
+
+        def fim(r):
+            self.ocupado = False
+            if isinstance(r, Exception):
+                self.log(f"ERRO: {r}")
+            self.diagnosticar()
+            if depois and not isinstance(r, Exception):
+                depois(r)
+        self.rodar_em_fundo(tarefa, fim)
+
+    def consertar_tudo(self):
+        import gurim_recovery_reparo as R
+        def depois(r):
+            feitos, erros, resto = r
+            if feitos and not erros and not any(p.get("grave") for p in resto):
+                if self.perguntar("Pronto: o Gurim OS volta a iniciar",
+                                  "A partição, os arquivos de boot e a placa-mãe foram refeitos pelo espelho. O Gurim OS "
+                                  "já está marcado para a próxima inicialização.", ok="Reiniciar agora"):
+                    self.energia("reboot")
+            elif erros:
+                self.avisar("Faltou consertar alguma coisa",
+                            "\n".join(f"{t}: {e}" for t, e in erros), erro=True)
+        self._trabalhar(lambda: R.consertar_tudo(self.ctx, self.log), "Consertando o boot…", depois)
+
+    def consertar(self, p):
+        import gurim_recovery_reparo as R
+        self._trabalhar(lambda: R.consertar(p, self.ctx, self.log), p["titulo"] + "…")
+
+    def iniciar_sistema(self):
+        if DEMO:
+            return self.avisar("Demonstração", AVISO_DEMO)
+        # o próximo boot vai pelo Gurim OS (BootNext) e reinicia
+        b = D.ler_efibootmgr()
+        g = next((e for e in b["entradas"] if e["nome"] == "Gurim OS" or "ubuntu" in e["caminho"].lower()), None)
+        if g:
+            subprocess.run(["efibootmgr", "-q", "-n", g["num"]], capture_output=True)
+        self.energia("reboot")
+
+    def energia(self, acao):
+        if DEMO:
+            return self.avisar("Demonstração", AVISO_DEMO)
+        subprocess.Popen(["systemctl", acao])
+
+    # ---------------------------------------------------------------- internet, kernel e carregador
+    def conferir_rede(self):
+        def ver():
+            import gurim_ota as O
+            r = subprocess.run(["curl", "-sS", "-o", "/dev/null", "-m", "6", "-I",
+                                O.base() + "/canais.json"], capture_output=True)
+            if r.returncode == 0:
+                return "Rede conectada ao servidor do Gurim"
+            if r.returncode == 60:
+                return "Falha no certificado HTTPS. Confira a data e a hora."
+            for familia in ("-4", "-6"):
+                if subprocess.run(["ip", familia, "route", "show", "default"],
+                                  capture_output=True, timeout=3).stdout:
+                    return ("Rede com falha de DNS" if r.returncode == 6 else
+                            "Rede ativa, mas o servidor não respondeu")
+            return "Sem rota de rede. Verifique o cabo, o DHCP ou o Wi-Fi."
+
+        def mostrar(resultado):
+            self.rede.set_text("Não foi possível verificar a rede" if isinstance(resultado, Exception)
+                               else resultado)
+        self.rodar_em_fundo(ver, mostrar)
+        return False
+
+    def wifi(self):
+        def procurar():
+            tipos = subprocess.run(["nmcli", "-t", "-f", "TYPE", "device", "status"],
+                                   capture_output=True, text=True, timeout=8, env={**os.environ, "LC_ALL": "C"})
+            if tipos.returncode:
+                raise RuntimeError("O gerenciador de rede ainda não respondeu. Tente novamente.")
+            if "wifi" not in tipos.stdout.splitlines():
+                raise RuntimeError("Nenhum adaptador Wi-Fi detectado. Em máquinas virtuais, use Ethernet "
+                                   "em modo NAT, mesmo quando o computador estiver no Wi-Fi.")
+            return subprocess.run(["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list",
+                                   "--rescan", "yes"], capture_output=True, text=True, timeout=30)
+        self.rodar_em_fundo(procurar, self.mostrar_wifi)
+
+    def mostrar_wifi(self, r):
+        if isinstance(r, Exception) or r.returncode:
+            self.avisar("Wi-Fi indisponível", str(r) if isinstance(r, Exception) else
+                        (r.stderr.strip() or "Não foi possível procurar redes Wi-Fi."))
+            return
+        redes = {}
+        for ln in r.stdout.splitlines():
+            partes = re.split(r"(?<!\\):", ln)
+            if len(partes) >= 3 and partes[0]:
+                nome = partes[0].replace("\\:", ":")
+                sinal = int(partes[1] or 0)
+                if sinal > redes.get(nome, (-1, ""))[0]:
+                    redes[nome] = (sinal, partes[2])
+        if not redes:
+            self.avisar("Nenhuma rede Wi-Fi", "Não encontrei redes Wi-Fi. Confira se o computador tem Wi-Fi ou "
+                        "ligue o cabo de rede (ele conecta sozinho).")
+            return
+        d = Gtk.Dialog(title="Conectar ao Wi-Fi", transient_for=self, modal=True)
+        classe(d, "gr", "gr-dialogo")
+        caixa = d.get_content_area()
+        caixa.set_spacing(10)
+        caixa.set_border_width(18)
+        caixa.pack_start(rotulo("REDE", "gr-rotulo"), False, False, 0)
+        lista = Gtk.ComboBoxText()
+        for nome, (sinal, seg) in sorted(redes.items(), key=lambda x: -x[1][0]):
+            lista.append(nome, f"{nome}  ·  sinal {sinal}%" + ("  ·  com senha" if seg else ""))
+        lista.set_active(0)
+        caixa.pack_start(lista, False, False, 0)
+        caixa.pack_start(rotulo("SENHA", "gr-rotulo"), False, False, 0)
+        senha = Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD)
+        caixa.pack_start(senha, False, False, 0)
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        classe(d.add_button("Conectar", Gtk.ResponseType.OK), "gr-principal")
+        d.show_all()
+        resp = d.run()
+        nome, pw = lista.get_active_id(), senha.get_text()
+        d.destroy()
+        if resp != Gtk.ResponseType.OK or not nome:
+            return
+        if DEMO:
+            return self.avisar("Demonstração", AVISO_DEMO)
+        args = ["nmcli", "dev", "wifi", "connect", nome] + (["password", pw] if pw else [])
+
+        def conectar():
+            return subprocess.run(args, capture_output=True, text=True, timeout=60)
+
+        def fim(r):
+            if isinstance(r, Exception) or r.returncode:
+                self.avisar("Não conectou", "Não deu para conectar ao Wi-Fi. Confira a senha e tente de novo.",
+                            erro=True)
+            else:
+                self.log(f"conectado ao Wi-Fi {nome}")
+            self.conferir_rede()
+        self.log(f"conectando ao Wi-Fi {nome}…")
+        self.rodar_em_fundo(conectar, fim)
+
+    def reinstalar_kernel(self):
+        if self.perguntar("Reinstalar o kernel?",
+                          "Baixa de novo o kernel do sistema pela internet e gera o initrd. Use quando o "
+                          "computador para logo no começo do boot (kernel ou initrd corrompidos). Seus arquivos não "
+                          "são tocados.", ok="Reinstalar"):
+            self.consertar({"id": "reinstalar_kernel", "titulo": "Reinstalando o kernel",
+                            "conserto": "reinstalar_kernel"})
+
+    def reinstalar_grub(self):
+        if self.perguntar("Reinstalar o carregador de boot?",
+                          "Instala de novo o GRUB na partição EFI e refaz o menu de inicialização. Seus arquivos não "
+                          "são tocados.", ok="Reinstalar"):
+            self.consertar({"id": "grub_manual", "titulo": "Reinstalando o carregador de boot", "conserto": "grub"})
+
+    def terminal_emergencia(self):
+        if self.perguntar("Abrir o terminal de emergência?",
+                          "O terminal dá acesso total ao computador, como administrador. Use só se o conserto "
+                          "pela tela não resolveu ou se o suporte pediu. Para voltar, feche a janela do terminal.",
+                          ok="Abrir o terminal", perigo=True):
+            self.terminal()
+
+    def terminal(self):
+        try:
+            gi.require_version("Vte", "2.91")
+            from gi.repository import Vte
+        except (ValueError, ImportError):
+            self.avisar("Sem terminal", "O terminal não está neste ambiente. Use Ctrl+Alt+F2.")
+            return
+        w = Gtk.Window(title="Terminal — Gurim Recovery", transient_for=self)
+        w.set_default_size(980, 620)
+        t = Vte.Terminal()
+        t.spawn_async(Vte.PtyFlags.DEFAULT, "/root", ["/bin/bash", "-l"], ["TERM=xterm-256color", "LANG=pt_BR.UTF-8"],
+                      GLib.SpawnFlags.DEFAULT, None, None, -1, None, None)
+        t.connect("child-exited", lambda *_: w.destroy())
+        w.add(t)
+        w.show_all()
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID if not MODO_RECUPERACAO else None)
+
+    def do_activate(self):
+        jan = self.get_active_window()
+        if jan:
+            jan.present()
+            return
+        if MODO_RECUPERACAO:
+            JanelaRecuperacao(self, demo=DEMO_RECUPERACAO if DEMO else None)
+        else:
+            pag = sys.argv[sys.argv.index("--pagina") + 1] if "--pagina" in sys.argv else "geral"
+            Janela(self, pag if pag in {s[0] for s in SECOES} else "geral")
+
+
+def principal():
+    icones = os.path.join(os.path.dirname(AQUI), "share", "icons")
+    if os.path.isdir(icones) and not os.path.exists("/usr/share/icons/hicolor/scalable/apps/gurim-recovery.svg"):
+        Gtk.IconTheme.get_default().prepend_search_path(icones)
+    # No Wayland o painel acha o atalho (e o ícone) pelo app_id, que o GTK 3 tira do prgname: tem de ser
+    # igual ao nome do .desktop (io.github.gurim.Recovery.desktop), como no Player e no Monitor
+    Gdk.set_program_class(APP_ID)
+    GLib.set_prgname(APP_ID)
+    return App().run([sys.argv[0]])
+
+
+if __name__ == "__main__":
+    sys.exit(principal())

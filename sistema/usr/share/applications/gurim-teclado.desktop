@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Teclado
+Name[en]=Gurim Keyboard
+Comment=Luz do teclado sempre acesa, tecla Windows travada no jogo e atalhos gamer
+Comment[en]=Keep keyboard lighting on, lock the Windows key in games, gamer shortcuts
+Exec=gurim-teclado
+Icon=gurim-teclado
+Terminal=false
+Categories=Settings;HardwareSettings;Game;
+Keywords=teclado;teclado virtual;onboard;toque;led;luz;scroll lock;gamer;onled;atalho;keyboard;light;
+StartupWMClass=gurim-teclado

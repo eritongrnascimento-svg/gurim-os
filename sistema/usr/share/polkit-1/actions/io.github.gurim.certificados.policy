@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Gurim OS</vendor>
+  <action id="io.github.gurim.certificados">
+    <description>Install digital certificate support (ICP-Brasil)</description>
+    <description xml:lang="pt_BR">Instalar o suporte a certificados digitais (ICP-Brasil)</description>
+    <message>Authentication is required to change the digital certificate support</message>
+    <message xml:lang="pt_BR">O Gurim Certificados precisa da sua senha para instalar o suporte ou confiar na cadeia ICP-Brasil</message>
+    <icon_name>gurim-certificados</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/gurim-certificados-ajudante</annotate>
+  </action>
+</policyconfig>

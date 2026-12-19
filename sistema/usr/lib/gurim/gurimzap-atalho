@@ -1,0 +1,32 @@
+#!/bin/bash
+# Gurim OS: o ZapZap (WhatsApp, Flatpak com.rtosta.zapzap) aparece como "GurimZap", com o ícone do
+# Gurim. Grava no ~/.local/share/applications um atalho com o mesmo nome do do Flatpak (o do
+# usuário vale por cima), então o menu, a barra de tarefas e a janela usam o nome e o ícone novos.
+# Roda depois de instalar pelas boas-vindas e a cada login (gurim-tema-vigia); sem ZapZap, não faz nada.
+ID=com.rtosta.zapzap
+DESTINO=${XDG_DATA_HOME:-$HOME/.local/share}/applications/$ID.desktop
+for o in "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share/applications/$ID.desktop" \
+         "/var/lib/flatpak/exports/share/applications/$ID.desktop"; do
+    [[ -f $o ]] && { ORIGEM=$o; break; }
+done
+if [[ -z ${ORIGEM:-} ]]; then
+    # ZapZap removido: some também o atalho do GurimZap (só se foi o Gurim que criou)
+    grep -qs '^X-Gurim-Atalho=true' "$DESTINO" && rm -f "$DESTINO"
+    exit 0
+fi
+[[ -f $DESTINO && $DESTINO -nt $ORIGEM ]] && grep -qs '^X-Gurim-Atalho=true' "$DESTINO" && exit 0
+mkdir -p "$(dirname "$DESTINO")"
+awk '
+    /^\[/ { grupo = $0 }
+    grupo == "[Desktop Entry]" && /^(Name|GenericName|Comment|Icon|Keywords)(\[[^]]*\])?=/ { next }
+    { print }
+    $0 == "[Desktop Entry]" {
+        print "Name=GurimZap"
+        print "GenericName=WhatsApp"
+        print "Comment=WhatsApp no computador (cliente ZapZap)"
+        print "Keywords=whatsapp;zap;mensagens;chat;"
+        print "Icon=gurimzap"
+        print "X-Gurim-Atalho=true"
+    }' "$ORIGEM" > "$DESTINO.tmp" && mv "$DESTINO.tmp" "$DESTINO"
+command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 --noincremental >/dev/null 2>&1 &
+exit 0

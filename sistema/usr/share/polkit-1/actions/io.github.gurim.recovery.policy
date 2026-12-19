@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Gurim OS</vendor>
+  <action id="io.github.gurim.recovery.auxiliar">
+    <description>Protect and repair how the system starts</description>
+    <description xml:lang="pt_BR">Proteger e consertar a inicialização do sistema</description>
+    <message>Authentication is required to change the recovery partition or the boot backup</message>
+    <message xml:lang="pt_BR">O Gurim Recovery precisa da sua senha para mexer na partição de recuperação ou na cópia do boot</message>
+    <icon_name>gurim-recovery</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/gurim-recovery-auxiliar</annotate>
+  </action>
+</policyconfig>

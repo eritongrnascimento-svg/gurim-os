@@ -1,0 +1,246 @@
+#!/usr/bin/python3 -I
+"""Gurim Segurança — lê as entradas de boot da placa-mãe (UEFI) e diz quais valem. Só lê; roda pelo
+pkexec sem pedir senha para quem está na sessão ativa (polkit: io.github.gurim.seguranca.boot.ler):
+precisa de root para olhar dentro das partições EFI (que só o root lê) e conferir se o arquivo de
+boot de cada entrada ainda existe.
+
+  gurim-seguranca-boot-ler
+
+Saída (JSON): {"uefi": bool, "atual": "0006", "ordem": ["0006", ...], "ordem_orfa": ["0009"],
+  "timeout": 1, "entradas": [{"num", "nome", "ativa", "caminho", "tipo", "situacao", "motivo",
+  "disco", "arquivo", "pode_apagar"}]}
+situacao: atual | valida | invalida | duplicada | firmware
+tipo: disco | removivel | legado | firmware | rede | orfa | desconhecido
+Só "invalida" e "duplicada" podem ser apagadas, e nunca a entrada com que o PC ligou agora.
+Autocontido: não importa nada de fora (o gurim-seguranca-boot usa as funções daqui para conferir
+de novo antes de apagar).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+EFIVARS = "/sys/firmware/efi/efivars"
+# GUID que placas AMI (e outras) põem no lugar do caminho quando o disco da entrada sumiu: a
+# entrada fica só com o nome (Windows, Fedora...) e não leva a lugar nenhum.
+VENHW_ORFA = "99e275e7-75a0-4b37-a2e6-c5385e6c00cb"
+PADRAO_REMOVIVEL = "/EFI/BOOT/BOOTX64.EFI"
+
+
+def rodar(args, timeout=30):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, env=ENV, timeout=timeout,
+                              stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+# ------------------------------------------------------------------ leitura do efibootmgr
+def ler_efibootmgr(texto):
+    """Texto do `efibootmgr -v` → (cabeçalho, [entradas cruas])."""
+    cab = {"atual": "", "ordem": [], "timeout": None, "proxima": ""}
+    entradas = []
+    for linha in texto.splitlines():
+        if m := re.match(r"^BootCurrent:\s*([0-9A-Fa-f]{4})", linha):
+            cab["atual"] = m.group(1).upper()
+        elif m := re.match(r"^BootNext:\s*([0-9A-Fa-f]{4})", linha):
+            cab["proxima"] = m.group(1).upper()
+        elif m := re.match(r"^BootOrder:\s*(.*)$", linha):
+            cab["ordem"] = [n.upper() for n in re.findall(r"[0-9A-Fa-f]{4}", m.group(1))]
+        elif m := re.match(r"^Timeout:\s*(\d+)", linha):
+            cab["timeout"] = int(m.group(1))
+        elif m := re.match(r"^Boot([0-9A-Fa-f]{4})(\*?)\s(.*)$", linha):
+            resto = m.group(3)
+            if "\t" in resto:
+                nome, caminho = resto.split("\t", 1)
+            else:   # efibootmgr antigo: separa só por espaços
+                p = re.search(r"\s(HD|PciRoot|BBS|VenHw|FvVol|FvFile|MemoryMapped|File|Uri|MAC|USB)\(", resto)
+                nome, caminho = (resto[:p.start()], resto[p.start() + 1:]) if p else (resto, "")
+            entradas.append({"num": m.group(1).upper(), "ativa": m.group(2) == "*",
+                             "nome": nome.strip(), "caminho": caminho.strip()})
+    return cab, entradas
+
+
+def ler_hd(caminho):
+    """HD(part,GPT|MBR,assinatura,...)/\\EFI\\x.efi → (partuuid, arquivo ou "")."""
+    m = re.search(r"HD\((\d+),(GPT|MBR),([0-9A-Fa-fx-]+),[^)]*\)", caminho)
+    if not m:
+        return None, ""
+    part, tipo, sig = int(m.group(1)), m.group(2), m.group(3).lower()
+    if tipo == "GPT":
+        uuid = sig
+    else:
+        uuid = "%08x-%02x" % (int(sig, 16), part) if sig.startswith("0x") else f"{sig}-{part:02x}"
+    arq = ""
+    if a := re.search(r"\)/(?:File\()?(\\[^)\t]*?\.(?:efi|EFI))", caminho[m.end() - 1:]):
+        arq = a.group(1)
+    elif a := re.search(r"(\\[^\s)]*\.(?:efi|EFI))", caminho):
+        arq = a.group(1)
+    return uuid, arq.replace("\\", "/")
+
+
+# ------------------------------------------------------------------ discos
+def particoes():
+    """{partuuid: {"dev", "disco", "transporte", "montada", "fstype"}} pelo lsblk."""
+    try:
+        d = json.loads(rodar(["lsblk", "-J", "-o", "NAME,PATH,PARTUUID,FSTYPE,MOUNTPOINT,MODEL,TRAN,TYPE"]))
+    except ValueError:
+        return {}
+    res = {}
+
+    def andar(nos, modelo="", tran=""):
+        for n in nos or []:
+            if n.get("type") == "disk":
+                modelo, tran = (n.get("model") or "").strip(), n.get("tran") or ""
+            if n.get("partuuid"):
+                res[n["partuuid"].lower()] = {"dev": n.get("path") or "/dev/" + n["name"], "disco": modelo,
+                                              "transporte": tran, "montada": n.get("mountpoint") or "",
+                                              "fstype": n.get("fstype") or ""}
+            andar(n.get("children"), modelo, tran)
+    andar(d.get("blockdevices"))
+    return res
+
+
+class Conferidor:
+    """Confere se um arquivo existe numa partição EFI; monta só leitura num diretório temporário a
+    que não estiver montada (e desmonta no fim)."""
+
+    def __init__(self, parts):
+        self.parts, self.montadas, self.temp = parts, {}, None
+
+    def raiz(self, uuid):
+        p = self.parts.get(uuid)
+        if not p:
+            return None
+        if p["montada"]:
+            return p["montada"]
+        if uuid in self.montadas:
+            return self.montadas[uuid]
+        if p["fstype"] not in ("vfat", "fat", "msdos", "exfat") or os.geteuid() != 0:
+            return None
+        self.temp = self.temp or tempfile.mkdtemp(prefix="gurim-boot-", dir="/run")
+        alvo = os.path.join(self.temp, str(len(self.montadas)))
+        os.mkdir(alvo)
+        r = subprocess.run(["mount", "-o", "ro,nodev,nosuid,noexec", p["dev"], alvo], env=ENV,
+                           capture_output=True, stdin=subprocess.DEVNULL)
+        self.montadas[uuid] = alvo if r.returncode == 0 else None
+        return self.montadas[uuid]
+
+    def existe(self, uuid, arquivo):
+        """True/False, ou None quando não deu para olhar."""
+        raiz = self.raiz(uuid)
+        if raiz is None:
+            return None
+        atual = raiz
+        for parte in [p for p in arquivo.split("/") if p]:   # FAT não diferencia maiúsculas
+            try:
+                nomes = {n.lower(): n for n in os.listdir(atual)}
+            except OSError:
+                return None if atual == raiz else False
+            if parte.lower() not in nomes:
+                return False
+            atual = os.path.join(atual, nomes[parte.lower()])
+        return os.path.isfile(atual)
+
+    def fechar(self):
+        for alvo in self.montadas.values():
+            if alvo:
+                subprocess.run(["umount", alvo], env=ENV, capture_output=True, stdin=subprocess.DEVNULL)
+                os.rmdir(alvo)
+        if self.temp:
+            os.rmdir(self.temp)
+
+
+# ------------------------------------------------------------------ análise
+def analisar(cab, entradas, parts, existe):
+    """Decide a situação de cada entrada. existe(uuid, arquivo) → True/False/None."""
+    res = []
+    for e in entradas:
+        c = e["caminho"]
+        r = dict(e, tipo="desconhecido", situacao="firmware", motivo="", disco="", arquivo="", uuid="")
+        if "HD(" in c:
+            uuid, arq = ler_hd(c)
+            r["uuid"], r["arquivo"] = uuid or "", arq
+            removivel = "USB(" in c
+            p = parts.get(uuid or "")
+            r["tipo"] = "removivel" if removivel or (p and p["transporte"] == "usb") else "disco"
+            if not p:
+                r["situacao"] = "invalida"
+                r["motivo"] = ("O pendrive ou disco externo desta entrada não está conectado." if removivel else
+                               "A partição desta entrada não existe mais (disco formatado, trocado ou removido).")
+            else:
+                r["disco"] = f'{p["disco"] or p["dev"]} ({p["dev"]})'
+                ok = existe(uuid, arq or PADRAO_REMOVIVEL)
+                if ok is False:
+                    r["situacao"] = "invalida"
+                    r["motivo"] = (f"O arquivo de boot {arq or PADRAO_REMOVIVEL} não existe mais na partição "
+                                   "(sistema apagado ou reinstalado).")
+                else:
+                    r["situacao"] = "valida"
+                    r["motivo"] = ("Partição e arquivo de boot conferidos." if ok else
+                                   "A partição existe (o arquivo não pôde ser conferido).")
+        elif "BBS(" in c:
+            r["tipo"], r["motivo"] = "legado", "Entrada do modo legado (CSM) criada pela própria placa-mãe."
+        elif re.search(r"FvVol\(|FvFile\(|MemoryMapped\(", c):
+            r["tipo"], r["motivo"] = "firmware", "Ferramenta da própria placa-mãe (configuração, shell, diagnóstico)."
+        elif re.search(r"MAC\(|IPv4\(|IPv6\(|Uri\(", c):
+            r["tipo"], r["motivo"] = "rede", "Boot pela rede (PXE/HTTP), da própria placa-mãe."
+        elif VENHW_ORFA in c.lower():
+            r["tipo"], r["situacao"] = "orfa", "invalida"
+            r["motivo"] = ("Não aponta para nenhum disco: a placa guardou só o nome (sistema removido ou disco "
+                           "trocado). Se o sistema ainda existir, ele mesmo ou a placa recria a entrada.")
+        else:
+            r["motivo"] = "Entrada da placa-mãe (não aponta para um arquivo em disco)."
+        res.append(r)
+    # duplicadas: mesma partição e mesmo arquivo; fica a que está em uso ou a primeira da ordem
+    ordem = {n: i for i, n in enumerate(cab["ordem"])}
+    grupos = {}
+    for r in res:
+        if r["situacao"] == "valida" and r["uuid"]:
+            grupos.setdefault((r["uuid"], (r["arquivo"] or PADRAO_REMOVIVEL).lower()), []).append(r)
+    for lista in grupos.values():
+        lista.sort(key=lambda r: (r["num"] != cab["atual"], ordem.get(r["num"], 9999), r["num"]))
+        for r in lista[1:]:
+            r["situacao"] = "duplicada"
+            r["motivo"] = f'Repete a entrada Boot{lista[0]["num"]} (mesma partição e mesmo arquivo).'
+    for r in res:
+        if r["num"] == cab["atual"]:
+            r["situacao"] = "atual"
+            r["motivo"] = "O computador ligou por esta entrada agora. " + r["motivo"]
+        r["pode_apagar"] = r["situacao"] in ("invalida", "duplicada")
+        del r["uuid"]
+    return res
+
+
+def ler():
+    if not os.path.isdir(EFIVARS):
+        return {"uefi": False}
+    cab, entradas = ler_efibootmgr(rodar(["efibootmgr", "-v"]))
+    parts = particoes()
+    conf = Conferidor(parts)
+    try:
+        lista = analisar(cab, entradas, parts, conf.existe)
+    finally:
+        conf.fechar()
+    nums = {e["num"] for e in entradas}
+    return {"uefi": True, "atual": cab["atual"], "proxima": cab["proxima"], "ordem": cab["ordem"],
+            "ordem_orfa": [n for n in cab["ordem"] if n not in nums], "timeout": cab["timeout"],
+            "entradas": lista}
+
+
+def main(args):
+    if args:
+        print("erro: uso: gurim-seguranca-boot-ler", file=sys.stderr)
+        return 2
+    if os.geteuid() != 0:
+        print("erro: precisa rodar como root (pkexec)", file=sys.stderr)
+        return 2
+    print(json.dumps(ler(), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

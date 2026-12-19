@@ -1,0 +1,997 @@
+#!/usr/bin/python3
+"""Gurim Monitor — o monitor do sistema do Gurim OS.
+
+Páginas: Visão geral (processador por núcleo, memória e swap, discos, rede, placa de vídeo com temperatura,
+temperaturas, com histórico, numa tela só), Aplicativos (cada app pelo escopo systemd: memória, CPU,
+janela/segundo plano, encerrar, permitir em segundo plano), Processos (árvore, busca, prioridade, sinais),
+Serviços (systemd do usuário e do sistema, criar serviço, início automático), Otimizador (perfil, exceções,
+simulação, limpar agora, registro) e Sobre.
+
+Leve: lê os números a cada 2 s só com a janela visível (minimizada ou escondida, não lê nada), e só o
+que a página aberta mostra. Visual "vidro fino" (gurim_motor), claro e escuro.
+"""
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
+
+sys.path.insert(1, "/usr/lib/gurim")
+import gurim_aparencia as AP  # noqa: E402
+import gurim_motor as M  # noqa: E402
+import gurim_monitor_dados as D  # noqa: E402
+import gurim_otimizador as O  # noqa: E402
+from gurim_monitor_graficos import Barra, Historico, Nucleos, cores  # noqa: E402
+from gurim_monitor_otimizador import PaginaOtimizador  # noqa: E402
+from gurim_monitor_servicos import PaginaServicos  # noqa: E402
+from gurim_monitor_ui import CSS, aviso, botao, card, chip, classe, confirmar, rotulo  # noqa: E402
+
+VERSAO = "1.1.0"
+NOME = "Monitor"
+APP_ID = "io.github.gurim.Monitor"
+PAGINAS = [("geral", "Visão geral"), ("apps", "Aplicativos"), ("processos", "Processos"),
+           ("servicos", "Serviços"), ("otimizador", "Otimizador"), ("sobre", "Sobre")]
+INTERVALO_MS = 2000
+
+SINAIS = [("Parar (SIGSTOP)", signal.SIGSTOP), ("Continuar (SIGCONT)", signal.SIGCONT),
+          ("Recarregar (SIGHUP)", signal.SIGHUP), ("Interromper (SIGINT)", signal.SIGINT),
+          ("Encerrar (SIGTERM)", signal.SIGTERM), ("Forçar (SIGKILL)", signal.SIGKILL),
+          ("Usuário 1 (SIGUSR1)", signal.SIGUSR1), ("Usuário 2 (SIGUSR2)", signal.SIGUSR2)]
+PRIORIDADES = [("Muito alta", -10), ("Alta", -5), ("Normal", 0), ("Baixa", 10), ("Muito baixa", 19)]
+
+
+def mono_grande(texto=""):
+    return rotulo(texto, "gm-grande")
+
+
+# ====================================================================== Visão geral
+class PaginaGeral(Gtk.ScrolledWindow):
+    """Tudo numa tela só (1120×760 cabe sem rolar): 3 colunas, cards da mesma linha com a mesma altura,
+    gráficos que crescem para preencher, partições compactas e a faixa de temperaturas embaixo."""
+    MAX_PARTICOES = 3
+
+    def __init__(self):
+        super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.cpu = D.Cpu()
+        self.discos = D.Discos()
+        self.rede = D.Rede()
+        self.gpu = D.Gpu()
+        self.tique_n = 0
+        self.gpu_rodando = False
+        self.gpu_temps = []
+        grade = Gtk.Grid(column_spacing=12, row_spacing=12, column_homogeneous=True, margin_end=10)
+        self.add(grade)
+        self.grade = grade
+
+        # linha 1: processador (2 colunas) e memória
+        c = card("Processador", destaque=True)
+        topo = Gtk.Box(spacing=10)
+        self.lb_cpu = mono_grande("—")
+        topo.pack_start(self.lb_cpu, False, False, 0)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        self.lb_cpu_nome = rotulo(self.cpu.nome, "gm-sub", elipse=True)
+        self.lb_cpu_info = rotulo("", "gm-fraco", "gm-mono", elipse=True)
+        col.pack_start(self.lb_cpu_nome, False, False, 0)
+        col.pack_start(self.lb_cpu_info, False, False, 0)
+        topo.pack_start(col, True, True, 0)
+        self.lb_cpu_temp = rotulo("", "gm-medio", "gm-mono")
+        topo.pack_end(self.lb_cpu_temp, False, False, 0)
+        c.pack_start(topo, False, False, 0)
+        self.g_cpu = Historico(1, 100, altura=110)
+        c.pack_start(self.g_cpu, True, True, 0)
+        self.nucleos = Nucleos(self.cpu.nucleos)
+        c.pack_start(self.nucleos, False, False, 0)
+        grade.attach(c, 0, 0, 2, 1)
+
+        c = card("Memória", destaque=True)
+        self.lb_mem = mono_grande("—")
+        self.lb_mem_info = rotulo("", "gm-fraco", "gm-mono", wrap=True)
+        c.pack_start(self.lb_mem, False, False, 0)
+        c.pack_start(self.lb_mem_info, False, False, 0)
+        self.g_mem = Historico(2, 100, altura=80)
+        c.pack_start(self.g_mem, True, True, 0)
+        c.pack_start(self._legenda(("Memória", 0), ("Swap", 1)), False, False, 0)
+        grade.attach(c, 2, 0, 1, 1)
+
+        # linha 2: placa de vídeo, rede, discos
+        c = card("Placa de vídeo")
+        topo = Gtk.Box(spacing=10)
+        self.lb_gpu = mono_grande("—")
+        self.lb_gpu_temp = mono_grande("")
+        topo.pack_start(self.lb_gpu, False, False, 0)
+        topo.pack_end(self.lb_gpu_temp, False, False, 0)
+        c.pack_start(topo, False, False, 0)
+        self.lb_gpu_nome = rotulo("Procurando…", "gm-sub", elipse=True)
+        c.pack_start(self.lb_gpu_nome, False, False, 0)
+        self.lb_gpu_info = rotulo("", "gm-fraco", "gm-mono", elipse=True)
+        c.pack_start(self.lb_gpu_info, False, False, 0)
+        self.g_gpu = Historico(2, 100, altura=60)
+        c.pack_start(self.g_gpu, True, True, 0)
+        c.pack_start(self._legenda(("Uso", 0), ("Vídeo", 1)), False, False, 0)
+        grade.attach(c, 0, 1, 1, 1)
+
+        c = card("Rede")
+        self.lb_rede = mono_grande("—")
+        self.lb_rede_info = rotulo("", "gm-fraco", "gm-mono", elipse=True)
+        c.pack_start(self.lb_rede, False, False, 0)
+        c.pack_start(self.lb_rede_info, False, False, 0)
+        self.g_rede = Historico(2, None, altura=60, formato=lambda v: D.taxa(v))
+        c.pack_start(self.g_rede, True, True, 0)
+        c.pack_start(self._legenda(("Recebendo", 0), ("Enviando", 1)), False, False, 0)
+        grade.attach(c, 1, 1, 1, 1)
+
+        c = card("Discos")
+        self.lb_disco = mono_grande("—")
+        c.pack_start(self.lb_disco, False, False, 0)
+        self.lb_disco_info = rotulo("", "gm-fraco", "gm-mono", elipse=True)
+        c.pack_start(self.lb_disco_info, False, False, 0)
+        self.g_disco = Historico(2, None, altura=44, formato=lambda v: D.taxa(v))
+        c.pack_start(self.g_disco, True, True, 0)
+        self.caixa_part = Gtk.Grid(column_spacing=8, row_spacing=4)
+        c.pack_start(self.caixa_part, False, False, 0)
+        grade.attach(c, 2, 1, 1, 1)
+
+        # linha 3: temperaturas numa faixa só
+        c = classe(Gtk.Box(spacing=18), "gm-card")
+        c.pack_start(rotulo("TEMPERATURAS", "gm-rotulo"), False, False, 0)
+        self.caixa_temp = Gtk.Box(spacing=22)
+        c.pack_start(self.caixa_temp, True, True, 0)
+        grade.attach(c, 0, 2, 3, 1)
+        for filho in grade.get_children():
+            if filho is not c:
+                filho.set_vexpand(True)
+        self._parts_feitas = None
+
+    @staticmethod
+    def _legenda(*itens):
+        b = Gtk.Box(spacing=14)
+        for texto, i in itens:
+            r, g, bl = cores()["s"][i]
+            lb = rotulo(f"<span foreground='#{int(r * 255):02x}{int(g * 255):02x}{int(bl * 255):02x}'>●</span> "
+                        f"{texto}", "gm-fraco", "gm-mono", markup=True)
+            b.pack_start(lb, False, False, 0)
+        return b
+
+    def tique(self, visivel):
+        """Sempre (barato): CPU, memória, rede, discos para manter o histórico. Visível: placa e sensores."""
+        self.tique_n += 1
+        c = self.cpu.ler()
+        m = D.memoria()
+        r = self.rede.ler()
+        d = self.discos.ler()
+        self.g_cpu.adicionar(c["total"])
+        self.g_mem.adicionar(m["pct"], m["swap_pct"])
+        self.g_rede.adicionar(r["baixa"], r["sobe"])
+        self.g_disco.adicionar(d["leitura"], d["escrita"])
+        if not visivel:
+            return
+        self.nucleos.definir(c["nucleos"])
+        self.lb_cpu.set_text(f"{c['total']:.0f}%")
+        info = []
+        if c["mhz"]:
+            info.append(f"{c['mhz'] / 1000:.2f} GHz".replace(".", ","))
+        info.append(f"carga {c['carga'][0]:.2f}".replace(".", ","))
+        info.append(f"{self.cpu.nucleos} núcleos")
+        self.lb_cpu_info.set_text(" · ".join(info))
+        self.lb_mem.set_text(f"{D.tamanho(m['usado'])} de {D.tamanho(m['total'])}")
+        sw = f"swap {D.tamanho(m['swap_usado'])} de {D.tamanho(m['swap_total'])}" if m["swap_total"] else "sem swap"
+        self.lb_mem_info.set_text(f"{m['pct']:.0f}% · livre {D.tamanho(m['disponivel'])} · "
+                                  f"cache {D.tamanho(m['cache'])} · {sw}")
+        self.lb_rede.set_text(f"↓ {D.taxa(r['baixa'])}   ↑ {D.taxa(r['sobe'])}")
+        self.lb_rede_info.set_text(f"{', '.join(r['interfaces']) or 'desconectado'} · ↓ "
+                                   f"{D.tamanho(r['total_baixado'])} · ↑ {D.tamanho(r['total_enviado'])}")
+        self.lb_disco.set_text(f"L {D.taxa(d['leitura'])}   E {D.taxa(d['escrita'])}")
+        self.lb_disco_info.set_text(f"{len(d['particoes'])} partições montadas · leitura e escrita")
+        if self.tique_n % 5 == 1:
+            self._particoes(d["particoes"])
+            self._temperaturas()
+        self._gpu()
+
+    def _particoes(self, parts):
+        mostrar = parts[:self.MAX_PARTICOES]
+        chave = [p["ponto"] for p in mostrar] + [len(parts)]
+        if chave != self._parts_feitas:
+            for f in self.caixa_part.get_children():
+                self.caixa_part.remove(f)
+            self.barras_part = {}
+            for i, p in enumerate(mostrar):
+                nome = rotulo(p["ponto"] if p["ponto"] in ("/", "/home", "/boot/efi") else
+                              os.path.basename(p["ponto"].rstrip("/")) or p["ponto"], "gm-mono", elipse=True, largura=8)
+                nome.set_max_width_chars(12)
+                nome.set_tooltip_text(p["ponto"])
+                br = Barra()
+                br.set_hexpand(True)
+                br.set_valign(Gtk.Align.CENTER)
+                lb = rotulo("", "gm-fraco", "gm-mono", xalign=1.0)
+                self.caixa_part.attach(nome, 0, i, 1, 1)
+                self.caixa_part.attach(br, 1, i, 1, 1)
+                self.caixa_part.attach(lb, 2, i, 1, 1)
+                self.barras_part[p["ponto"]] = (lb, br)
+            if len(parts) > len(mostrar):
+                resto = ", ".join(p["ponto"] for p in parts[len(mostrar):])
+                mais = rotulo(f"+{len(parts) - len(mostrar)} partições", "gm-fraco", "gm-mono")
+                mais.set_tooltip_text(resto)
+                self.caixa_part.attach(mais, 0, len(mostrar), 3, 1)
+            self.caixa_part.show_all()
+            self._parts_feitas = chave
+        for p in mostrar:
+            lb, br = self.barras_part[p["ponto"]]
+            lb.set_text(f"{D.tamanho(p['usado'])} / {D.tamanho(p['total'])}")
+            lb.set_tooltip_text(f"{p['ponto']} · {p['tipo']} · {p['pct']:.0f}%")
+            br.definir(p["pct"])
+
+    def _temperaturas(self):
+        for f in self.caixa_temp.get_children():
+            self.caixa_temp.remove(f)
+        temps = D.temperaturas() + self.gpu_temps
+        if not temps:
+            self.caixa_temp.pack_start(rotulo("Nenhum sensor encontrado (lm-sensors)", "gm-fraco"), False, False, 0)
+        cpu = next((t for t in temps if t[0].startswith("Processador")), None)
+        self.lb_cpu_temp.set_text(f"{cpu[1]:.0f} °C" if cpu else "")
+        for nome, c, crit in temps:
+            par = Gtk.Box(spacing=8)
+            par.pack_start(rotulo(nome, "gm-sub"), False, False, 0)
+            lb = rotulo(f"{c:.0f} °C", "gm-mono", "gm-medio")
+            if crit and c >= crit - 10:
+                classe(lb, "gm-perigo")
+            elif c >= 80:
+                classe(lb, "gm-aviso")
+            par.pack_start(lb, False, False, 0)
+            self.caixa_temp.pack_start(par, False, False, 0)
+        self.caixa_temp.show_all()
+
+    def _gpu(self):
+        if self.gpu_rodando:
+            return
+        self.gpu_rodando = True
+
+        def ler():
+            try:
+                lista = self.gpu.ler()
+            except Exception:
+                lista = []
+            GLib.idle_add(self._gpu_pronta, lista)
+        threading.Thread(target=ler, daemon=True).start()
+
+    def _gpu_pronta(self, lista):
+        self.gpu_rodando = False
+        if not lista:
+            self.lb_gpu_nome.set_text("Placa não identificada")
+            self.gpu_temps = []
+            return False
+        primeira = not self.gpu_temps
+        self.gpu_temps = []
+        for k, g in enumerate(lista):
+            if g.get("temp") is not None:
+                nome = "Placa de vídeo" if len(lista) == 1 else f"Vídeo {g.get('fabricante') or k + 1}"
+                self.gpu_temps.append((nome, g["temp"], 90))
+        if primeira and self.gpu_temps:
+            self._temperaturas()
+        g = lista[0]
+        self.lb_gpu_nome.set_text(g["nome"] + (f"  (+{len(lista) - 1})" if len(lista) > 1 else ""))
+        self.lb_gpu.set_text(f"{g['uso']:.0f}%" if g.get("uso") is not None else "—")
+        t = g.get("temp")
+        self.lb_gpu_temp.set_text(f"{t:.0f} °C" if t is not None else "")
+        ctx = self.lb_gpu_temp.get_style_context()
+        for k in ("gm-aviso", "gm-perigo"):
+            ctx.remove_class(k)
+        if t is not None and t >= 85:
+            ctx.add_class("gm-perigo")
+        elif t is not None and t >= 75:
+            ctx.add_class("gm-aviso")
+        info = []
+        vram_pct = 0
+        if g.get("vram_total"):
+            vram_pct = 100 * (g.get("vram_usada") or 0) / g["vram_total"]
+            info.append(f"vídeo {D.tamanho(g.get('vram_usada'))} de {D.tamanho(g['vram_total'])}")
+        if g.get("watts") is not None:
+            info.append(f"{g['watts']:.0f} W")
+        if g.get("mhz"):
+            info.append(f"{g['mhz']} MHz")
+        for outra in lista[1:]:
+            info.append(f"{outra['nome']}: {outra['uso']:.0f}%" if outra.get("uso") is not None else outra["nome"])
+        self.lb_gpu_info.set_text(" · ".join(info) or "—")
+        self.g_gpu.adicionar(g.get("uso") or 0, vram_pct)
+        return False
+
+
+# ====================================================================== Aplicativos
+class PaginaApps(Gtk.Box):
+    def __init__(self, janela):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_end=10)
+        self.janela = janela
+        self.linhas = {}
+        self.cpu_antes = {}
+        self.t_antes = None
+        self.janelas_unidades = None     # nomes de unidades com janela (pelo serviço ou pelo KWin)
+        self.janelas_t = 0
+        self.consultando = False
+        self.sinais = {"bandeja": set(), "audio": set()}
+        topo = Gtk.Box(spacing=10)
+        self.busca = classe(Gtk.SearchEntry(placeholder_text="Buscar app"), "gm-campo")
+        self.busca.connect("search-changed", lambda *_: self._filtrar())
+        topo.pack_start(self.busca, False, False, 0)
+        self.lb_resumo = rotulo("", "gm-sub")
+        topo.pack_start(self.lb_resumo, True, True, 0)
+        self.ck_sistema = Gtk.CheckButton(label="Mostrar serviços essenciais")
+        self.ck_sistema.connect("toggled", lambda *_: self._filtrar())
+        topo.pack_end(self.ck_sistema, False, False, 0)
+        self.pack_start(topo, False, False, 0)
+        cab = Gtk.Box(spacing=8, margin_start=8, margin_end=8)
+        cab.pack_start(rotulo("APLICATIVO", "gm-rotulo"), True, True, 0)
+        for t, w in (("CPU", 7), ("MEMÓRIA", 10)):
+            cab.pack_start(rotulo(t, "gm-rotulo", xalign=1, largura=w), False, False, 0)
+        cab.pack_start(rotulo("", largura=34), False, False, 0)
+        self.pack_start(cab, False, False, 0)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.lista.set_filter_func(self._visivel)
+        self.lista.set_sort_func(lambda a, b: (b._mem > a._mem) - (b._mem < a._mem))
+        rol.add(self.lista)
+        self.pack_start(rol, True, True, 0)
+        self.lb_nota = rotulo("", "gm-fraco", wrap=True)
+        self.pack_start(self.lb_nota, False, False, 0)
+
+    # --- sinais (janelas, bandeja, áudio): pelo serviço se estiver rodando, senão direto, a cada 10 s
+    def _consultar_sinais(self):
+        if self.consultando or time.monotonic() - self.janelas_t < 10:
+            return
+        self.consultando = True
+
+        def rodar():
+            import json
+            import gurim_otimizador_sinais as S
+            unidades, origem = None, ""
+            try:
+                bus = S.sessao()
+                st = json.loads(bus.call_sync("org.gurim.Otimizador", S.CAMINHO, S.INTERFACE, "Estado", None,
+                                              GLib.VariantType("(s)"), Gio.DBusCallFlags.NO_AUTO_START, 1500,
+                                              None).unpack()[0])
+                if st.get("janelas_ok"):
+                    unidades, origem = set(st.get("unidades_com_janela", [])), "serviço"
+            except Exception:
+                bus = None
+            if unidades is None:
+                js = S.janelas_uma_vez(3)
+                if js is not None:
+                    unidades = set()
+                    for j in js:
+                        try:
+                            with open(f"/proc/{int(j.get('pid') or 0)}/cgroup") as f:
+                                unidades.add(O.unidade_do_cgroup(f.read().strip().splitlines()[-1]))
+                        except (OSError, IndexError, ValueError):
+                            pass
+                        unidades.add("id:" + O.normalizar(j.get("app") or ""))
+                    origem = "KWin"
+            sinais = {"bandeja": set(), "audio": set()}
+            try:
+                if bus is not None:
+                    sinais["bandeja"] = S.bandeja_pids(bus)
+                    sinais["audio"] = S.mpris_tocando(bus) | S.audio_ativo()[0]
+            except Exception:
+                pass
+            GLib.idle_add(self._sinais_prontos, unidades, sinais, origem)
+        threading.Thread(target=rodar, daemon=True).start()
+
+    def _sinais_prontos(self, unidades, sinais, origem):
+        self.consultando = False
+        self.janelas_t = time.monotonic()
+        self.janelas_unidades = unidades
+        self.sinais = sinais
+        self.lb_nota.set_text("Janelas vistas pelo " + origem + "." if origem else
+                              "Sem acesso às janelas do KWin: o estado janela/segundo plano não aparece.")
+        return False
+
+    def tique(self):
+        self._consultar_sinais()
+        q = O.ler_quadro(fatias=("app.slice",))
+        agora = time.monotonic()
+        dt = (agora - self.t_antes) if self.t_antes else None
+        self.t_antes = agora
+        cfg = self.janela.pagina_otim.cfg
+        ids_janela = {x[3:] for x in (self.janelas_unidades or ()) if x.startswith("id:")}
+        vistos = set()
+        total_mem = 0
+        for membros in O.grupos(q.unidades):
+            u0 = membros[0]
+            chave = O.normalizar(u0.app_id)
+            vistos.add(chave)
+            mem = sum(u.memoria for u in membros)
+            cpu = 0.0
+            for u in membros:
+                antes = self.cpu_antes.get(u.nome)
+                if antes is not None and dt:
+                    cpu += max(0.0, (u.cpu_usec - antes) / 1e6 / dt * 100 / max(1, os.cpu_count() or 1))
+                self.cpu_antes[u.nome] = u.cpu_usec
+            pids = {p for u in membros for p in u.pids}
+            essencial = O.essencial(O._juntar(membros), cfg)
+            estado = {
+                "janela": None if self.janelas_unidades is None else (
+                    any(u.nome in self.janelas_unidades for u in membros) or chave in ids_janela),
+                "bandeja": bool(pids & self.sinais["bandeja"]),
+                "audio": bool(pids & self.sinais["audio"]),
+                "essencial": essencial,
+                "permitido": O.excecao(u0, cfg),
+            }
+            total_mem += mem
+            linha = self.linhas.get(chave)
+            if linha is None:
+                linha = self._linha(u0)
+                self.linhas[chave] = linha
+                self.lista.add(linha)
+                linha.show_all()
+            linha._membros = membros
+            linha._mem = mem
+            linha._essencial = bool(essencial)
+            self._atualizar_linha(linha, membros, mem, cpu, estado)
+        for chave in list(self.linhas):
+            if chave not in vistos:
+                self.lista.remove(self.linhas.pop(chave))
+        self.lista.invalidate_sort()
+        self.lista.invalidate_filter()
+        n = sum(1 for ln in self.linhas.values() if not ln._essencial)
+        self.lb_resumo.set_text(f"{n} apps · {D.tamanho(total_mem)} nos escopos de apps")
+
+    def _linha(self, u):
+        info = O.info_app(u.app_id)
+        row = Gtk.ListBoxRow()
+        row._mem = 0
+        row._essencial = False
+        row._permitido = False
+        row._nome = (u.nome_app + " " + u.app_id).lower()
+        caixa = Gtk.Box(spacing=8, margin=6)
+        caixa.pack_start(Gtk.Image.new_from_icon_name(info["icone"], Gtk.IconSize.DND), False, False, 0)
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        topo = Gtk.Box(spacing=6)
+        topo.pack_start(rotulo(u.nome_app, "gm-medio", elipse=True), False, False, 0)
+        row._chips = Gtk.Box(spacing=4)
+        topo.pack_start(row._chips, False, False, 0)
+        t.pack_start(topo, False, False, 0)
+        row._sub = rotulo("", "gm-fraco", "gm-mono", elipse=True)
+        t.pack_start(row._sub, False, False, 0)
+        caixa.pack_start(t, True, True, 0)
+        row._cpu = rotulo("", "gm-mono", xalign=1, largura=7)
+        row._memlb = rotulo("", "gm-mono", xalign=1, largura=10)
+        caixa.pack_start(row._cpu, False, False, 0)
+        caixa.pack_start(row._memlb, False, False, 0)
+        bts = Gtk.Box(spacing=4)
+        row._b_perm = botao("Permitir", "gm-contorno", "Pode ficar em segundo plano (exceção do otimizador)")
+        row._b_perm.connect("clicked", lambda *_: self._permitir(row))
+        row._b_rec = botao("Recuperar", "gm-contorno", "Devolve memória ao sistema sem fechar o app")
+        row._b_rec.connect("clicked", lambda *_: self._recuperar(row))
+        row._b_enc = botao("Encerrar", "gm-contorno perigo", "Encerra o app inteiro (SIGTERM, depois SIGKILL)")
+        row._b_enc.connect("clicked", lambda *_: self._encerrar(row))
+        for b in (row._b_perm, row._b_rec, row._b_enc):
+            bts.pack_start(b, False, False, 0)
+        bts.set_size_request(290, -1)
+        caixa.pack_start(bts, False, False, 0)
+        row.add(caixa)
+        return row
+
+    def _atualizar_linha(self, row, membros, mem, cpu, estado):
+        nproc = sum(len(u.processos) for u in membros)
+        sub = f"{membros[0].app_id} · {nproc} processo{'s' if nproc != 1 else ''}"
+        if len(membros) > 1:
+            sub += f" · {len(membros)} escopos"
+        row._sub.set_text(sub)
+        row._cpu.set_text(f"{cpu:.1f}%".replace(".", ","))
+        row._memlb.set_text(D.tamanho(mem))
+        chips = []
+        if estado["essencial"]:
+            chips.append(("essencial", "essencial"))
+        if estado["janela"]:
+            chips.append(("janela", "janela"))
+        elif estado["janela"] is False and not estado["essencial"]:
+            chips.append(("segundo plano", "fundo"))
+        if estado["bandeja"]:
+            chips.append(("bandeja", ""))
+        if estado["audio"]:
+            chips.append(("tocando", ""))
+        if estado["permitido"]:
+            chips.append(("permitido", "permitido"))
+        chave = tuple(chips)
+        if getattr(row, "_chips_feitos", None) != chave:
+            for f in row._chips.get_children():
+                row._chips.remove(f)
+            for texto, tipo in chips:
+                row._chips.pack_start(chip(texto, tipo), False, False, 0)
+            row._chips.show_all()
+            row._chips_feitos = chave
+        row._b_perm.set_label("PERMITIDO" if estado["permitido"] else "PERMITIR")
+        row._b_perm.set_sensitive(not estado["essencial"])
+        row._b_rec.set_visible(O.reclaim_disponivel() and not estado["janela"])
+        row._b_enc.set_sensitive(not estado["essencial"])
+        row._permitido = estado["permitido"]
+        row._tooltip = None
+
+    def _visivel(self, row):
+        if row._essencial and not self.ck_sistema.get_active():
+            return False
+        termo = self.busca.get_text().strip().lower()
+        return not termo or termo in row._nome
+
+    def _filtrar(self):
+        self.lista.invalidate_filter()
+
+    def _permitir(self, row):
+        app = row._membros[0].app_id
+        self.janela.pagina_otim.permitir(app, not row._permitido)
+        self.tique()
+
+    def _recuperar(self, row):
+        def rodar():
+            total = sum(O.recuperar_memoria(u) for u in row._membros)
+            GLib.idle_add(self.lb_nota.set_text, f"{row._membros[0].nome_app}: {D.tamanho(total)} devolvidos ao "
+                                                 "sistema (o app continua aberto).")
+        threading.Thread(target=rodar, daemon=True).start()
+
+    def _encerrar(self, row):
+        membros = row._membros
+        nome = membros[0].nome_app
+        if not confirmar(self.janela, f"Encerrar {nome}?",
+                         f"Todos os {sum(len(u.processos) for u in membros)} processos do app recebem SIGTERM e, "
+                         "se não saírem em alguns segundos, SIGKILL. O que não foi salvo se perde.", "Encerrar"):
+            return
+        espera = self.janela.pagina_otim.cfg["espera_term_s"]
+
+        def rodar():
+            liberado, ok, sinal = 0, True, ""
+            for u in membros:
+                r = O.encerrar_unidade(u, espera)
+                liberado += r.get("liberado", 0) if r.get("ok") else 0
+                ok = ok and r.get("ok", False)
+                sinal = r.get("sinal") or sinal
+                if r.get("erro"):
+                    GLib.idle_add(aviso, self.janela, f"Não encerrei {nome}", r["erro"])
+            O.registrar({"quando": int(time.time()), "motivo": "monitor", "perfil": "", "app": membros[0].app_id,
+                         "nome": nome, "unidade": membros[0].nome, "processos": sum(len(u.processos) for u in membros),
+                         "liberado": liberado, "sinal": sinal, "ok": ok, "por_que": "encerrado no Gurim Monitor"})
+            GLib.idle_add(self.lb_nota.set_text, f"{nome} encerrado ({sinal}), {D.tamanho(liberado)} liberados.")
+        threading.Thread(target=rodar, daemon=True).start()
+
+
+# ====================================================================== Processos
+COL = {"pid": 0, "nome": 1, "usuario": 2, "cpu": 3, "mem": 4, "nice": 5, "estado": 6, "cmd": 7, "cpu_txt": 8,
+       "mem_txt": 9, "meu": 10}
+
+
+class PaginaProcessos(Gtk.Box):
+    def __init__(self, janela):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_end=10)
+        self.janela = janela
+        self.dados = D.Processos()
+        self.refs = {}       # pid → (TreeRowReference, pai na árvore)
+        self.ultimo = []
+        topo = Gtk.Box(spacing=10)
+        self.busca = classe(Gtk.SearchEntry(placeholder_text="Buscar por nome, comando ou PID"), "gm-campo")
+        self.busca.set_width_chars(32)
+        self.busca.connect("search-changed", lambda *_: self.refazer())
+        topo.pack_start(self.busca, False, False, 0)
+        self.ck_arvore = Gtk.CheckButton(label="Árvore", active=True)
+        self.ck_arvore.connect("toggled", lambda *_: self.refazer())
+        topo.pack_start(self.ck_arvore, False, False, 0)
+        self.ck_todos = Gtk.CheckButton(label="De todos os usuários", active=False)
+        self.ck_todos.connect("toggled", lambda *_: self.refazer())
+        topo.pack_start(self.ck_todos, False, False, 0)
+        self.lb_resumo = rotulo("", "gm-sub")
+        topo.pack_end(self.lb_resumo, False, False, 0)
+        self.pack_start(topo, False, False, 0)
+
+        self.loja = Gtk.TreeStore(int, str, str, float, GObject.TYPE_INT64, int, str, str, str, str, bool)
+        self.ordem = Gtk.TreeModelSort(model=self.loja)
+        self.ordem.set_sort_column_id(COL["mem"], Gtk.SortType.DESCENDING)
+        self.vista = Gtk.TreeView(model=self.ordem, enable_search=False, headers_clickable=True)
+        self.vista.set_tooltip_column(COL["cmd"])
+        for titulo, col_txt, col_ord, expande, alinhar in (
+                ("NOME", "nome", "nome", True, 0.0), ("PID", "pid", "pid", False, 1.0),
+                ("USUÁRIO", "usuario", "usuario", False, 0.0), ("CPU", "cpu_txt", "cpu", False, 1.0),
+                ("MEMÓRIA", "mem_txt", "mem", False, 1.0), ("PRIOR.", "nice", "nice", False, 1.0),
+                ("ESTADO", "estado", "estado", False, 0.0)):
+            cel = Gtk.CellRendererText(xalign=alinhar)
+            if col_txt in ("pid", "cpu_txt", "mem_txt", "nice"):
+                cel.set_property("family", "JetBrains Mono")
+            c = Gtk.TreeViewColumn(titulo, cel, text=COL[col_txt])
+            c.set_sort_column_id(COL[col_ord])
+            c.set_resizable(True)
+            c.set_expand(expande)
+            if expande:
+                cel.set_property("ellipsize", 3)
+                c.set_min_width(220)
+            self.vista.append_column(c)
+        self.vista.connect("button-press-event", self._clique)
+        self.vista.get_selection().connect("changed", lambda *_: self._selecao())
+        rol = Gtk.ScrolledWindow()
+        rol.add(self.vista)
+        self.pack_start(rol, True, True, 0)
+
+        acoes = Gtk.Box(spacing=8)
+        self.lb_sel = rotulo("Nenhum processo escolhido", "gm-fraco", "gm-mono", elipse=True)
+        acoes.pack_start(self.lb_sel, True, True, 0)
+        self.b_sinal = Gtk.MenuButton(label="SINAL", popup=self._menu_sinais())
+        classe(self.b_sinal, "gm-contorno")
+        self.b_prio = Gtk.MenuButton(label="PRIORIDADE", popup=self._menu_prioridade())
+        classe(self.b_prio, "gm-contorno")
+        self.b_term = botao("Encerrar", "gm-contorno perigo", "SIGTERM: pede para o processo sair")
+        self.b_term.connect("clicked", lambda *_: self.sinal(signal.SIGTERM))
+        self.b_kill = botao("Forçar", "gm-contorno perigo", "SIGKILL: encerra na hora")
+        self.b_kill.connect("clicked", lambda *_: self.sinal(signal.SIGKILL))
+        for b in (self.b_prio, self.b_sinal, self.b_term, self.b_kill):
+            acoes.pack_start(b, False, False, 0)
+        self.pack_start(acoes, False, False, 0)
+        self._selecao()
+        self.primeira = True
+
+    def _menu_sinais(self):
+        menu = Gtk.Menu()
+        for texto, sig in SINAIS:
+            it = Gtk.MenuItem(label=texto)
+            it.connect("activate", lambda _i, s=sig: self.sinal(s))
+            menu.append(it)
+        menu.show_all()
+        return menu
+
+    def _menu_prioridade(self):
+        menu = Gtk.Menu()
+        for texto, n in PRIORIDADES:
+            it = Gtk.MenuItem(label=f"{texto} ({n:+d})" if n else f"{texto} (0)")
+            it.connect("activate", lambda _i, v=n: self.prioridade(v))
+            menu.append(it)
+        menu.show_all()
+        return menu
+
+    def _clique(self, vista, ev):
+        if ev.type == Gdk.EventType.BUTTON_PRESS and ev.button == 3:
+            r = vista.get_path_at_pos(int(ev.x), int(ev.y))
+            if r:
+                vista.get_selection().select_path(r[0])
+                menu = Gtk.Menu()
+                for texto, sig in SINAIS[4:6]:
+                    it = Gtk.MenuItem(label=texto)
+                    it.connect("activate", lambda _i, s=sig: self.sinal(s))
+                    menu.append(it)
+                menu.append(Gtk.SeparatorMenuItem())
+                sub = Gtk.MenuItem(label="Enviar sinal")
+                sub.set_submenu(self._menu_sinais())
+                menu.append(sub)
+                sub = Gtk.MenuItem(label="Prioridade")
+                sub.set_submenu(self._menu_prioridade())
+                menu.append(sub)
+                menu.show_all()
+                menu.attach_to_widget(vista, None)
+                menu.popup_at_pointer(ev)
+                return True
+        return False
+
+    def selecionado(self):
+        m, it = self.vista.get_selection().get_selected()
+        if it is None:
+            return None
+        return {k: m[it][v] for k, v in COL.items()}
+
+    def _selecao(self):
+        p = self.selecionado()
+        for b in (self.b_sinal, self.b_prio, self.b_term, self.b_kill):
+            b.set_sensitive(p is not None)
+        self.lb_sel.set_text(f"{p['nome']} · PID {p['pid']} · {p['cmd'][:120]}" if p else "Nenhum processo escolhido")
+
+    def sinal(self, sig):
+        p = self.selecionado()
+        if not p:
+            return
+        nome_sinal = signal.Signals(sig).name
+        if sig in (signal.SIGTERM, signal.SIGKILL, signal.SIGSTOP, signal.SIGINT):
+            if not confirmar(self.janela, f"Enviar {nome_sinal} para {p['nome']} (PID {p['pid']})?",
+                             "SIGKILL encerra na hora, sem salvar; SIGSTOP congela até receber SIGCONT."
+                             if sig != signal.SIGTERM else "O processo recebe o pedido para sair.", nome_sinal):
+                return
+        try:
+            os.kill(p["pid"], sig)
+        except PermissionError:
+            if confirmar(self.janela, "Precisa de administrador",
+                         f"{p['nome']} é de outro usuário. Enviar {nome_sinal} como administrador?", "Continuar",
+                         perigo=False):
+                subprocess.Popen(["pkexec", "kill", "-s", nome_sinal[3:], str(p["pid"])], stdin=subprocess.DEVNULL)
+        except ProcessLookupError:
+            pass
+        GLib.timeout_add(400, lambda: self.tique() and False)
+
+    def prioridade(self, n):
+        p = self.selecionado()
+        if not p:
+            return
+        try:
+            os.setpriority(os.PRIO_PROCESS, p["pid"], n)
+        except PermissionError:
+            if confirmar(self.janela, "Precisa de administrador",
+                         "Subir a prioridade (ou mexer em processo de outro usuário) pede a senha de administrador.",
+                         "Continuar", perigo=False):
+                subprocess.Popen(["pkexec", "renice", "-n", str(n), "-p", str(p["pid"])], stdin=subprocess.DEVNULL)
+        except ProcessLookupError:
+            pass
+        GLib.timeout_add(400, lambda: self.tique() and False)
+
+    # --- árvore incremental (sem perder seleção, rolagem e o que está aberto)
+    def _desejados(self, procs):
+        termo = self.busca.get_text().strip().lower()
+        todos = self.ck_todos.get_active()
+        arvore = self.ck_arvore.get_active() and not termo
+        incl = {}
+        for p in procs:
+            if not todos and not p["meu"]:
+                continue
+            if termo and termo not in p["nome"].lower() and termo not in p["cmd"].lower() and termo != str(p["pid"]):
+                continue
+            incl[p["pid"]] = p
+        pais = {}
+        for pid, p in incl.items():
+            pais[pid] = p["ppid"] if arvore and p["ppid"] in incl and p["ppid"] != pid else 0
+        return incl, pais
+
+    @staticmethod
+    def _valores(p):
+        return [p["pid"], p["nome"], p["usuario"], p["cpu"], p["mem"], p["nice"],
+                D.ESTADOS.get(p["estado"], p["estado"]), p["cmd"] or p["nome"],
+                f"{p['cpu']:.1f}%".replace(".", ","), D.tamanho(p["mem"]), p["meu"]]
+
+    def refazer(self):
+        self.loja.clear()
+        self.refs = {}
+        self.primeira = True
+        self._aplicar(self.ultimo)
+
+    def tique(self):
+        self.ultimo = self.dados.ler(todos=True)
+        self._aplicar(self.ultimo)
+        return False
+
+    def _aplicar(self, procs):
+        incl, pais = self._desejados(procs)
+        # sai: quem morreu, mudou de pai ou ficou de fora do filtro
+        for pid in list(self.refs):
+            ref, pai = self.refs[pid]
+            if pid not in incl or pais[pid] != pai or not ref.valid():
+                if ref.valid():
+                    self.loja.remove(self.loja.get_iter(ref.get_path()))
+                del self.refs[pid]
+        self.refs = {pid: v for pid, v in self.refs.items() if v[0].valid()}
+        # entra: pais antes dos filhos
+
+        def profundidade(pid, n=0):
+            while pais.get(pid) and n < 64:
+                pid, n = pais[pid], n + 1
+            return n
+        for pid in sorted(incl, key=profundidade):
+            vals = self._valores(incl[pid])
+            if pid in self.refs:
+                it = self.loja.get_iter(self.refs[pid][0].get_path())
+                linha = self.loja[it]
+                for i in (3, 4, 5, 6, 8, 9):
+                    if linha[i] != vals[i]:
+                        self.loja.set_value(it, i, vals[i])
+                continue
+            pai = pais[pid]
+            it_pai = self.loja.get_iter(self.refs[pai][0].get_path()) if pai and pai in self.refs else None
+            it = self.loja.append(it_pai, vals)
+            self.refs[pid] = (Gtk.TreeRowReference.new(self.loja, self.loja.get_path(it)), pai if it_pai else 0)
+        if self.primeira and self.refs:
+            self.vista.expand_all()
+            self.primeira = False
+        cpu = sum(p["cpu"] for p in procs)
+        self.lb_resumo.set_text(f"{len(incl)} de {len(procs)} processos · CPU {cpu:.0f}%")
+
+
+# ====================================================================== Sobre
+class PaginaSobre(Gtk.Box):
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER,
+                         valign=Gtk.Align.CENTER, margin=24)
+        icone = Gtk.Image.new_from_icon_name("gurim-monitor", Gtk.IconSize.DIALOG)
+        icone.set_pixel_size(112)
+        self.pack_start(icone, False, False, 0)
+        self.pack_start(rotulo("Gurim Monitor", "gm-titulo", xalign=0.5), False, False, 0)
+        self.pack_start(rotulo(f"VERSÃO {VERSAO}", "gm-rotulo", xalign=0.5), False, False, 0)
+        texto = rotulo("Processador, memória, discos, rede, placa de vídeo e temperaturas numa tela só; apps, "
+                       "processos e serviços do sistema; e o otimizador de memória do Gurim OS. Lê os números só "
+                       "com a janela à vista.", "gm-sub", xalign=0.5, wrap=True)
+        texto.set_justify(Gtk.Justification.CENTER)
+        texto.set_max_width_chars(64)
+        self.pack_start(texto, False, False, 6)
+        c = card(espaco=6)
+        c.set_size_request(460, -1)
+        for k, v in (("Atalhos", "Ctrl+1 a Ctrl+6 trocam de aba · Ctrl+F busca · Delete encerra o processo"),
+                     ("Dados", "/proc, /sys, psutil, nvidia-smi e systemd"),
+                     ("Licença", "GNU GPL v3"), ("Site", "gurimos.cloud")):
+            linha = Gtk.Box(spacing=12)
+            linha.pack_start(rotulo(k.upper(), "gm-rotulo", largura=9), False, False, 0)
+            linha.pack_start(rotulo(v, "gm-sub", wrap=True), True, True, 0)
+            c.pack_start(linha, False, False, 0)
+        self.pack_start(c, False, False, 6)
+        self.pack_start(rotulo("Gurim OS", "gm-fraco", "gm-mono", xalign=0.5), False, False, 0)
+
+
+# ====================================================================== janela
+class Janela(Gtk.ApplicationWindow):
+    def __init__(self, app, pagina="geral"):
+        super().__init__(application=app, title=NOME)
+        self.set_default_size(1120, 760)
+        self.set_icon_name("gurim-monitor")
+        classe(self, "gmon")
+        M.aplicar(self, CSS)
+        tela = self.get_screen()
+        if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and tela.get_rgba_visual() is not None \
+                and tela.is_composited():
+            self.set_visual(tela.get_rgba_visual())
+            self.set_app_paintable(True)
+        else:
+            classe(self, "opaco")
+        barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+        barra.pack_end(self._menu())
+        barra.show_all()
+        AP.preparar(self, barra, "gmon", menus="motor")
+        principal = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=14, margin_top=4,
+                            margin_end=4)
+        AP.adicionar(self, principal)
+        abas = classe(Gtk.Box(), "gm-abas")
+        self.abas = {}
+        for chave, nome in PAGINAS:
+            b = Gtk.ToggleButton(label=nome.upper())
+            b.set_can_focus(False)
+            b.connect("toggled", self._aba, chave)
+            abas.pack_start(b, False, False, 0)
+            self.abas[chave] = b
+        principal.pack_start(abas, False, False, 0)
+        self.paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+        principal.pack_start(self.paginas, True, True, 0)
+        self.pagina_geral = PaginaGeral()
+        self.pagina_apps = PaginaApps(self)
+        self.pagina_proc = PaginaProcessos(self)
+        self.pagina_otim = PaginaOtimizador(self)
+        self.pagina_serv = PaginaServicos(self)
+        self.pagina_sobre = PaginaSobre()
+        for chave, w in (("geral", self.pagina_geral), ("apps", self.pagina_apps), ("processos", self.pagina_proc),
+                         ("servicos", self.pagina_serv), ("otimizador", self.pagina_otim),
+                         ("sobre", self.pagina_sobre)):
+            self.paginas.add_named(w, chave)
+        principal.show_all()
+        self.timer = None
+        self.minimizada = False
+        self.connect("map", lambda *_: self._ligar())
+        self.connect("unmap", lambda *_: self._desligar())
+        self.connect("window-state-event", self._estado)
+        self.connect("key-press-event", self._tecla)
+        M.ao_mudar(lambda _e: self.queue_draw())
+        self.pagina = None
+        self.mudar_pagina(pagina)
+
+    def _menu(self):
+        menu = Gtk.Menu()
+        itens = [("Atualizar agora", self._tique), (None, None),
+                 ("Aparência da janela…", lambda: AP.dialogo(self)),
+                 ("Sobre o Gurim Monitor", self.sobre)]
+        for texto, acao in itens:
+            if texto is None:
+                menu.append(Gtk.SeparatorMenuItem())
+                continue
+            it = Gtk.MenuItem(label=texto)
+            it.connect("activate", lambda _i, a=acao: a())
+            menu.append(it)
+        menu.show_all()
+        b = Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+        b.set_can_focus(False)
+        return classe(b, "gm-plano")
+
+    def sobre(self):
+        self.mudar_pagina("sobre")
+
+    def mudar_pagina(self, chave):
+        if chave not in dict(PAGINAS):
+            chave = "geral"
+        self.pagina = chave
+        for k, b in self.abas.items():
+            b._travado = True
+            b.set_active(k == chave)
+            b._travado = False
+        self.paginas.set_visible_child_name(chave)
+        if chave == "otimizador":
+            self.pagina_otim.ao_mostrar()
+        elif chave == "servicos":
+            self.pagina_serv.ao_mostrar()
+        self._tique()
+
+    def _aba(self, b, chave):
+        if getattr(b, "_travado", False):
+            return
+        if not b.get_active():
+            if self.pagina == chave:
+                b._travado = True
+                b.set_active(True)
+                b._travado = False
+            return
+        self.mudar_pagina(chave)
+
+    def _tecla(self, _w, ev):
+        ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+        if ctrl and Gdk.KEY_1 <= ev.keyval < Gdk.KEY_1 + len(PAGINAS):
+            self.mudar_pagina(PAGINAS[ev.keyval - Gdk.KEY_1][0])
+            return True
+        if ctrl and ev.keyval in (Gdk.KEY_f, Gdk.KEY_F) and self.pagina in ("apps", "processos", "servicos"):
+            {"apps": self.pagina_apps, "processos": self.pagina_proc,
+             "servicos": self.pagina_serv}[self.pagina].busca.grab_focus()
+            return True
+        if ev.keyval == Gdk.KEY_Delete and self.pagina == "processos":
+            self.pagina_proc.sinal(signal.SIGTERM)
+            return True
+        return False
+
+    # --- só trabalha com a janela à vista
+    def _estado(self, _w, ev):
+        self.minimizada = bool(ev.new_window_state & Gdk.WindowState.ICONIFIED)
+        (self._desligar if self.minimizada else self._ligar)()
+        return False
+
+    def _ligar(self):
+        if self.timer is None and not self.minimizada:
+            self._tique()
+            self.timer = GLib.timeout_add(INTERVALO_MS, self._tique)
+
+    def _desligar(self):
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+
+    def _tique(self):
+        self.pagina_geral.tique(self.pagina == "geral")
+        if self.pagina == "apps":
+            self.pagina_apps.tique()
+        elif self.pagina == "processos":
+            self.pagina_proc.tique()
+        elif self.pagina == "otimizador" and int(time.monotonic()) % 10 < 2:
+            self.pagina_otim.atualizar_estado()
+        return True
+
+
+class Aplicacao(Gtk.Application):
+    def __init__(self, pagina="geral"):
+        super().__init__(application_id=APP_ID)
+        self.janela = None
+        self.pagina = pagina
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        GLib.set_application_name("Gurim Monitor")
+        Gtk.Window.set_default_icon_name("gurim-monitor")
+
+    def do_activate(self):
+        if not self.janela:
+            self.janela = Janela(self, self.pagina)
+        self.janela.present()
+
+
+def main(argv):
+    pagina = "geral"
+    resto = [argv[0]]
+    i = 1
+    while i < len(argv):
+        if argv[i] == "--pagina" and i + 1 < len(argv):
+            pagina = argv[i + 1]
+            i += 2
+            continue
+        if argv[i] in ("--versao", "--version"):
+            print(VERSAO)
+            return 0
+        resto.append(argv[i])
+        i += 1
+    if D.psutil is None:
+        print("gurim-monitor: falta o python3-psutil (processos e sensores)", file=sys.stderr)
+    return Aplicacao(pagina).run(resto)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,6 @@
+# Gurim OS: sem o cursor saltitante ao abrir apps (o ícone no Dock já mostra que está abrindo)
+[FeedbackStyle]
+BusyCursor=false
+
+[BusyCursorSettings]
+Bouncing=false

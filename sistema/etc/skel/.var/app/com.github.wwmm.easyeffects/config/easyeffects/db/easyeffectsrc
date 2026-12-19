@@ -1,0 +1,9 @@
+[StreamInputs]
+plugins=rnnoise#0,gate#0,compressor#0,limiter#0
+
+[StreamOutputs]
+plugins=
+
+[Window]
+autostartOnLogin=true
+showTrayIcon=true

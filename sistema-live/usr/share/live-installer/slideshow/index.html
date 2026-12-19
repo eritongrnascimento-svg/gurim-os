@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Gurim OS</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%;overflow:hidden;font-family:Ubuntu,"Noto Sans",sans-serif;color:#f2f5fb;background:#060c1c}
+.fundo{position:fixed;inset:0;background:url(/usr/share/backgrounds/gurim/gaturamo.png) 75% center/cover;opacity:.45}
+.slide{position:absolute;inset:0;padding:8% 9%;display:flex;flex-direction:column;justify-content:center;
+  opacity:0;transition:opacity .8s;background:linear-gradient(90deg,rgba(6,12,28,.92) 0%,rgba(6,12,28,.6) 60%,rgba(6,12,28,0) 100%)}
+.slide.on{opacity:1}
+.slide img{width:72px;height:72px;margin-bottom:22px}
+h1{font-size:34px;font-weight:700;margin-bottom:14px;max-width:560px}
+h1 span{color:#f6b800}
+p{font-size:17px;line-height:1.55;max-width:520px;opacity:.88}
+ul{margin-top:12px;padding-left:20px;font-size:16px;line-height:1.7;opacity:.88}
+.pontos{position:absolute;bottom:26px;left:9%;display:flex;gap:8px}
+.pontos i{width:9px;height:9px;border-radius:50%;background:#33415f}
+.pontos i.on{background:#f6b800}
+</style></head><body>
+<div class="fundo"></div>
+<div class="slide on">
+  <img src="/usr/share/icons/hicolor/scalable/apps/gurim-logo.svg" alt="">
+  <h1>Bem-vindo ao Gurim <span>OS</span></h1>
+  <p>O sistema está sendo instalado. Enquanto isso, conheça um pouco do que vem com ele.</p>
+</div>
+<div class="slide">
+  <h1>Pronto para <span>NVIDIA</span></h1>
+  <p>Driver configurado para não dar tela preta no boot, com opção de trocar de versão e voltar para a anterior com um clique.</p>
+</div>
+<div class="slide">
+  <h1>Feito para <span>jogos</span></h1>
+  <ul><li>Steam e pacote de jogos na tela de boas-vindas</li><li>Gurim Jogos: modo jogo automático</li><li>GPU-PRO: monitoramento da placa de vídeo</li></ul>
+</div>
+<div class="slide">
+  <h1>Seus apps em um <span>lugar</span></h1>
+  <p>A Gurim Store reúne aplicativos do sistema e do Flathub. Pacotes .deb e .rpm abrem com dois cliques pelo GurimDeb.</p>
+</div>
+<div class="pontos"><i class="on"></i><i></i><i></i><i></i></div>
+<script>
+const s=[...document.querySelectorAll(".slide")],d=[...document.querySelectorAll(".pontos i")];let i=0;
+setInterval(()=>{s[i].classList.remove("on");d[i].classList.remove("on");i=(i+1)%s.length;s[i].classList.add("on");d[i].classList.add("on")},9000);
+</script>
+</body></html>

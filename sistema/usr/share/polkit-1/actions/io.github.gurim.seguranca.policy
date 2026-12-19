@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Gurim OS</vendor>
+  <action id="io.github.gurim.seguranca">
+    <description>Run security and disk health checks</description>
+    <description xml:lang="pt_BR">Verificar segurança e saúde dos discos</description>
+    <message>Authentication is required to read protected system information</message>
+    <message xml:lang="pt_BR">O Gurim Segurança precisa da sua senha para ler informações protegidas do sistema</message>
+    <icon_name>gurim-logo</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/gurim-seguranca-auxiliar</annotate>
+  </action>
+  <action id="io.github.gurim.seguranca.firewall">
+    <description>Change the firewall</description>
+    <description xml:lang="pt_BR">Mudar o firewall</description>
+    <message>Authentication is required to change the firewall</message>
+    <message xml:lang="pt_BR">O Gurim Segurança precisa da sua senha para mudar o firewall</message>
+    <icon_name>gurim-seguranca</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/gurim-seguranca-firewall</annotate>
+  </action>
+  <action id="io.github.gurim.seguranca.firewall.ler">
+    <description>Read the firewall rules</description>
+    <description xml:lang="pt_BR">Ler as regras do firewall</description>
+    <message>Authentication is required to read the firewall rules</message>
+    <message xml:lang="pt_BR">O Gurim Segurança precisa da sua senha para ler o firewall</message>
+    <icon_name>gurim-seguranca</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/gurim-seguranca-firewall-ler</annotate>
+  </action>
+  <action id="io.github.gurim.seguranca.boot">
+    <description>Clean up the firmware boot entries</description>
+    <description xml:lang="pt_BR">Limpar as entradas de boot da placa-mãe</description>
+    <message>Authentication is required to change the firmware boot entries</message>
+    <message xml:lang="pt_BR">O Gurim Segurança precisa da sua senha para mudar as entradas de boot da placa-mãe</message>
+    <icon_name>gurim-seguranca</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/gurim-seguranca-boot</annotate>
+  </action>
+  <action id="io.github.gurim.seguranca.boot.ler">
+    <description>Read the firmware boot entries</description>
+    <description xml:lang="pt_BR">Ler as entradas de boot da placa-mãe</description>
+    <message>Authentication is required to read the firmware boot entries</message>
+    <message xml:lang="pt_BR">O Gurim Segurança precisa da sua senha para ler as entradas de boot</message>
+    <icon_name>gurim-seguranca</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/gurim-seguranca-boot-ler</annotate>
+  </action>
+</policyconfig>

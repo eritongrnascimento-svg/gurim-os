@@ -1,0 +1,32 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Monitor
+GenericName=Monitor do sistema
+GenericName[en]=System Monitor
+Comment=Processador, memória, discos, rede, placa de vídeo, apps, processos, serviços e o otimizador de memória
+Comment[en]=CPU, memory, disks, network, GPU, apps, processes and the memory optimizer
+Icon=gurim-monitor
+Exec=gurim-monitor
+TryExec=gurim-monitor
+Terminal=false
+StartupWMClass=gurim-monitor
+Categories=System;Monitor;
+Keywords=monitor;sistema;processos;tarefas;gerenciador de tarefas;memória;ram;cpu;processador;desempenho;otimizador;encerrar;matar;kill;task manager;system monitor;serviços;services;daemon;systemd;início automático;autostart;process;memory;performance;ksysguard;htop;top;
+StartupNotify=true
+X-KDE-Shortcuts=Meta+Esc
+Actions=otimizador;processos;servicos;
+
+[Desktop Action otimizador]
+Name=Otimizador de memória
+Name[en]=Memory optimizer
+Exec=gurim-monitor --pagina otimizador
+
+[Desktop Action processos]
+Name=Processos
+Name[en]=Processes
+Exec=gurim-monitor --pagina processos
+
+[Desktop Action servicos]
+Name=Serviços
+Name[en]=Services
+Exec=gurim-monitor --pagina servicos

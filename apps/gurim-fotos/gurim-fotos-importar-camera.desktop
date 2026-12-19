@@ -1,0 +1,9 @@
+[Desktop Entry]
+X-KDE-Solid-Predicate=[ Camera.supportedDrivers == 'gphoto' OR PortableMediaPlayer.supportedProtocols == 'mtp' ]
+Type=Service
+Actions=importar;
+
+[Desktop Action importar]
+Name=Importar fotos com o Gurim Fotos
+Icon=gurim-fotos
+Exec=gurim-fotos --importar

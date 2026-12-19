@@ -1,0 +1,69 @@
+#!/bin/bash
+# Gurim Welcome — parte que roda como root (via pkexec).
+# Recebe IDs da lista fixa /usr/share/gurim/welcome/itens.json; nunca comandos.
+# Saída linha a linha para a interface:  INICIO <id> | OK <id> | ERRO <id> <mensagem> | FIM
+set -uo pipefail
+LISTA=/usr/share/gurim/welcome/itens.json
+export DEBIAN_FRONTEND=noninteractive
+(( $# )) || { echo "nenhum item" >&2; exit 2; }
+
+# Para cada id: "<tipo>\t<pacotes separados por espaço>" (tipo: apt, flatpak ou especial)
+plano=$(python3 - "$LISTA" "$@" <<'PY'
+import json, sys
+itens = {i["id"]: i for c in json.load(open(sys.argv[1]))["categorias"] for i in c["itens"]}
+for pedido in sys.argv[2:]:
+    item = itens.get(pedido)
+    if not item:
+        print(f"invalido\t{pedido}\t"); continue
+    print(f"{pedido}\tapt\t{' '.join(item.get('apt', []))}")
+    print(f"{pedido}\tflatpak\t{' '.join(item.get('flatpak', []))}")
+    print(f"{pedido}\tespecial\t{item.get('especial', '')}")
+PY
+) || exit 2
+grep -q '^invalido' <<<"$plano" && { echo "item desconhecido: $(grep '^invalido' <<<"$plano" | cut -f2)" >&2; exit 3; }
+
+ids=()
+for id in "$@"; do [[ " ${ids[*]} " == *" $id "* ]] || ids+=("$id"); done
+
+atualizado=0
+instalar_apt() {
+    (( atualizado )) || { apt-get update -q > /var/log/gurim-welcome-apt.log 2>&1; atualizado=1; }
+    apt-get install -y -q "$@" >> /var/log/gurim-welcome-apt.log 2>&1
+}
+
+instalar_chrome() {
+    local tmp; tmp=$(mktemp -d)
+    curl -fsSL --retry 3 -o "$tmp/chrome.deb" \
+        https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb || return 1
+    [[ $(dpkg-deb -f "$tmp/chrome.deb" Package) == google-chrome-stable ]] || return 1
+    # O pacote do Chrome cadastra o repositório e a chave do Google: atualizações vêm pelo sistema
+    instalar_apt "$tmp/chrome.deb"
+    local rc=$?
+    rm -rf "$tmp"
+    return $rc
+}
+
+for id in "${ids[@]}"; do
+    echo "INICIO $id"
+    apt_pkgs=$(awk -F'\t' -v i="$id" '$1 == i && $2 == "apt" {print $3}' <<<"$plano")
+    fp_pkgs=$(awk -F'\t' -v i="$id" '$1 == i && $2 == "flatpak" {print $3}' <<<"$plano")
+    especial=$(awk -F'\t' -v i="$id" '$1 == i && $2 == "especial" {print $3}' <<<"$plano")
+    erro=""
+    if [[ $especial == chrome ]]; then
+        instalar_chrome || erro="não foi possível baixar ou instalar o Chrome"
+    elif [[ $especial == teclado-luz ]]; then
+        /usr/libexec/gurim-teclado-aplicar sempre notebook-nao >/dev/null || erro="não foi possível ligar a luz do teclado"
+    fi
+    if [[ -z $erro && -n $apt_pkgs ]]; then
+        # shellcheck disable=SC2086
+        instalar_apt $apt_pkgs || erro="falha no apt (detalhes em /var/log/gurim-welcome-apt.log)"
+    fi
+    if [[ -z $erro && -n $fp_pkgs ]]; then
+        flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+        # shellcheck disable=SC2086
+        saida=$(flatpak install --system -y --noninteractive flathub $fp_pkgs 2>&1) \
+            || erro="flatpak: $(tail -1 <<<"$saida")"
+    fi
+    if [[ -z $erro ]]; then echo "OK $id"; else echo "ERRO $id $erro"; fi
+done
+echo "FIM"

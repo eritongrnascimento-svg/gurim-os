@@ -1,0 +1,27 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim PDF
+GenericName=Leitor e editor de PDF
+GenericName[en]=PDF Viewer and Editor
+Comment=Leia, anote, assine, preencha e organize PDFs: juntar, dividir, comprimir, OCR e marca d'água
+Comment[en]=Read, annotate, sign, fill in and organize PDFs: merge, split, compress, OCR and watermark
+Icon=gurim-pdf
+Exec=gurim-pdf %U
+TryExec=gurim-pdf
+Terminal=false
+StartupWMClass=gurim-pdf
+Categories=Office;Viewer;
+Keywords=pdf;okular;leitor;visualizador;editor;documento;anotar;anotação;realce;assinar;assinatura;formulário;juntar;mesclar;dividir;comprimir;ocr;marca d'água;viewer;reader;document;annotate;highlight;sign;signature;form;merge;split;compress;watermark;evince;acrobat;
+MimeType=application/pdf;application/x-pdf;
+StartupNotify=true
+Actions=nova-janela;juntar;
+
+[Desktop Action nova-janela]
+Name=Abrir PDF
+Name[en]=Open PDF
+Exec=gurim-pdf
+
+[Desktop Action juntar]
+Name=Juntar PDFs
+Name[en]=Merge PDFs
+Exec=gurim-pdf --juntar

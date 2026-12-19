@@ -1,0 +1,1011 @@
+#!/usr/bin/python3
+"""Gurim Welcome — boas-vindas do Gurim OS.
+
+Guia o primeiro uso: escolhe navegador (Chrome padrão), escritório, imagem,
+jogos, mídia e a aparência; instala tudo de uma vez no fim.
+  gurim-welcome              abre
+  gurim-welcome --autostart  abre só no sistema instalado e se o usuário ainda não dispensou
+                             (na live não abre sozinho: lá fica o atalho "Instalar o Gurim OS")
+"""
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import threading
+
+import cairo
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/gurim")
+import gurim_layout as gl  # noqa: E402
+import gurim_aparencia as AP  # noqa: E402
+
+ITENS = "/usr/share/gurim/welcome/itens.json"
+AJUDANTE = "/usr/libexec/gurim-welcome-instalar"
+LOGO = "/usr/share/icons/hicolor/256x256/apps/gurim-logo.png"
+FUNDO = "/usr/share/backgrounds/gurim/gaturamo.png"
+CONFIG = os.path.join(GLib.get_user_config_dir(), "gurim")
+MARCA = os.path.join(CONFIG, "welcome-dispensado")
+LIVE = os.path.exists("/rofs") or "boot=casper" in open("/proc/cmdline").read()
+
+AMARELO = "#F6B800"
+COBALTO = "#1F3F8F"
+
+CSS = f"""
+.gw {{ background-color: alpha(#0a1430, 0.88); color: #e8ecf6; }}
+.gw.opaco {{ background-color: #0a1430; }}
+.gw headerbar {{ background: transparent; border: none; box-shadow: none; min-height: 34px; padding: 0 12px; }}
+.gw.opaco headerbar {{ background-color: #0a1430; background-image: none; }}
+/* botões da janela desenhados pelo próprio app (não dependem do tema de decoração do KWin) */
+.gw-janela-botao {{ min-width: 14px; min-height: 14px; padding: 0; margin: 0 4px; border-radius: 8px;
+                    border: none; background-image: none; box-shadow: none; }}
+.gw-janela-botao label {{ font-size: 8pt; font-weight: 900; color: transparent; }}
+.gw-janela-botao:hover label {{ color: alpha(black, 0.65); }}
+.gw-fechar {{ background-color: #e9524a; }}
+.gw-minimizar {{ background-color: #f1ae1b; }}
+.gw-maximizar {{ background-color: #59c837; }}
+
+/* barra lateral de etapas */
+.gw-lado {{ background-image: linear-gradient(180deg, alpha(#13265c, 0.55), alpha(#0a1430, 0.25)); padding: 26px 18px;
+            border-right: 1px solid alpha(white, 0.06); }}
+.gw-marca {{ font-size: 15pt; font-weight: 800; color: white; }}
+.gw-marca-os {{ color: {AMARELO}; }}
+.gw-etapa {{ padding: 9px 12px; border-radius: 10px; color: alpha(#e8ecf6, 0.55);
+             transition: all 200ms ease; }}
+.gw-etapa-num {{ min-width: 24px; min-height: 24px; border-radius: 12px; font-weight: 800;
+                 font-size: 9pt; background-color: alpha(white, 0.08); color: alpha(white, 0.6); }}
+.gw-etapa.atual {{ background-color: alpha(white, 0.10); color: white; }}
+.gw-etapa.atual .gw-etapa-num {{ background-color: {AMARELO}; color: #0c1a42; }}
+.gw-etapa.feita {{ color: alpha(#e8ecf6, 0.85); }}
+.gw-etapa.feita .gw-etapa-num {{ background-color: alpha({AMARELO}, 0.25); color: {AMARELO}; }}
+
+/* conteúdo */
+.gw-conteudo {{ padding: 34px 44px 18px 44px; }}
+.gw-sobretitulo {{ color: {AMARELO}; font-weight: 800; font-size: 9pt; letter-spacing: 2px; }}
+.gw-titulo {{ font-size: 26pt; font-weight: 800; color: white; }}
+.gw-subtitulo {{ font-size: 11.5pt; color: alpha(#e8ecf6, 0.70); }}
+
+.gw-hero-titulo {{ font-size: 34pt; font-weight: 800; color: white; }}
+.gw-hero-texto {{ font-size: 13pt; color: alpha(white, 0.82); }}
+.gw-chip {{ background-color: alpha(white, 0.10); border-radius: 20px; padding: 5px 13px;
+            font-size: 9.5pt; color: white; }}
+
+/* cartões selecionáveis */
+.gw-cartao {{ background-color: alpha(white, 0.045); border: 1px solid alpha(white, 0.08);
+              border-radius: 16px; padding: 16px; transition: all 180ms ease; }}
+.gw-cartao:hover, .gw-cartao.sobre {{ background-color: alpha(white, 0.09); border-color: alpha(white, 0.22);
+                                     box-shadow: 0 4px 14px alpha(black, 0.18); }}
+/* o clique: afunda um pouco (sombra de dentro) e pisca a borda amarela ao soltar */
+.gw-cartao.apertado {{ background-color: alpha(white, 0.13); box-shadow: inset 0 0 0 2px alpha({AMARELO}, 0.45); }}
+.gw-cartao.pulso {{ border-color: {AMARELO}; box-shadow: 0 0 0 4px alpha({AMARELO}, 0.22); }}
+.gw-cartao.marcado {{ background-image: linear-gradient(135deg, alpha({COBALTO}, 0.55), alpha({COBALTO}, 0.25));
+                      border: 1px solid alpha({AMARELO}, 0.85); box-shadow: 0 6px 22px alpha(black, 0.25); }}
+.gw-cartao.marcado.sobre {{ background-image: linear-gradient(135deg, alpha({COBALTO}, 0.70), alpha({COBALTO}, 0.35)); }}
+.gw-cartao-nome {{ font-weight: 800; font-size: 12pt; color: white; }}
+.gw-cartao-desc {{ color: alpha(#e8ecf6, 0.66); font-size: 9.5pt; }}
+.gw-check {{ min-width: 22px; min-height: 22px; border-radius: 11px; border: 2px solid alpha(white, 0.25);
+             color: transparent; font-weight: 900; font-size: 9pt; }}
+.gw-cartao.marcado .gw-check {{ background-color: {AMARELO}; border-color: {AMARELO}; color: #0c1a42; }}
+.gw-selo {{ font-size: 8pt; font-weight: 800; color: {AMARELO}; background-color: alpha({AMARELO}, 0.14);
+            border-radius: 6px; padding: 1px 7px; }}
+.gw-cartao.instalado {{ opacity: 0.55; }}
+
+/* botões */
+.gw-rodape {{ padding: 14px 44px 22px 44px; }}
+.gw button.gw-primario {{ background-image: none; background-color: {AMARELO}; color: #0c1a42;
+                          font-weight: 800; border: none; border-radius: 12px; padding: 10px 26px;
+                          box-shadow: 0 4px 16px alpha({AMARELO}, 0.30); }}
+.gw button.gw-primario:hover {{ background-color: shade({AMARELO}, 1.08); box-shadow: 0 6px 20px alpha({AMARELO}, 0.40); }}
+.gw button.gw-primario:active {{ background-color: shade({AMARELO}, 0.90); box-shadow: inset 0 2px 6px alpha(black, 0.25); }}
+.gw button.gw-primario:disabled {{ background-color: alpha({AMARELO}, 0.35); color: alpha(#0c1a42, 0.6); }}
+.gw button.gw-secundario {{ background-image: none; background-color: alpha(white, 0.07); color: white;
+                            border: 1px solid alpha(white, 0.10); border-radius: 12px; padding: 10px 22px; }}
+.gw button.gw-secundario {{ transition: all 160ms ease; }}
+.gw button.gw-secundario:hover {{ background-color: alpha(white, 0.13); border-color: alpha(white, 0.22); }}
+.gw button.gw-secundario:active {{ background-color: alpha(white, 0.18); box-shadow: inset 0 2px 6px alpha(black, 0.30); }}
+/* a opção em uso (tema e acabamento): borda amarela e fundo cobalto, como os cartões marcados */
+.gw button.gw-secundario.escolhido {{ background-image: linear-gradient(135deg, alpha({COBALTO}, 0.60), alpha({COBALTO}, 0.30));
+                                      border: 1px solid alpha({AMARELO}, 0.85); color: white; }}
+.gw button.gw-secundario.escolhido label {{ font-weight: 700; }}
+.gw button.gw-secundario.pulso {{ border-color: {AMARELO}; box-shadow: 0 0 0 4px alpha({AMARELO}, 0.22); }}
+.gw button.gw-link {{ background: none; border: none; box-shadow: none; color: alpha(white, 0.6); }}
+.gw button.gw-link:hover {{ color: white; }}
+
+.gw progressbar trough {{ min-height: 8px; border-radius: 4px; background-color: alpha(white, 0.08); }}
+.gw progressbar progress {{ min-height: 8px; border-radius: 4px; background-image: none;
+                            background-color: {AMARELO}; }}
+.gw-resumo-linha {{ padding: 10px 14px; border-radius: 12px; background-color: alpha(white, 0.04); }}
+
+/* áreas de rolagem e grades que quebram linha: fundo transparente (o da janela aparece) */
+.gw scrolledwindow, .gw viewport, .gw flowbox, .gw flowboxchild {{ background: transparent; border: none; }}
+.gw flowboxchild {{ padding: 0; }}
+
+/* tela pequena (1280x768, 1024x768, 800x600): fontes e margens menores, janela maximizada */
+.gw.compacto .gw-lado {{ padding: 16px 10px; }}
+.gw.compacto .gw-marca {{ font-size: 13pt; }}
+.gw.compacto .gw-etapa {{ padding: 6px 8px; }}
+.gw.compacto .gw-conteudo {{ padding: 18px 22px 10px 22px; }}
+.gw.compacto .gw-titulo {{ font-size: 19pt; }}
+.gw.compacto .gw-subtitulo {{ font-size: 10pt; }}
+.gw.compacto .gw-hero-titulo {{ font-size: 24pt; }}
+.gw.compacto .gw-hero-texto {{ font-size: 11pt; }}
+.gw.compacto .gw-cartao {{ padding: 11px; border-radius: 12px; }}
+.gw.compacto .gw-cartao-nome {{ font-size: 11pt; }}
+.gw.compacto .gw-rodape {{ padding: 8px 22px 12px 22px; }}
+.gw.compacto button.gw-primario, .gw.compacto button.gw-secundario {{ padding: 7px 16px; }}
+.gw-ok {{ color: #6fdc8c; font-weight: 800; }}
+.gw-erro {{ color: #ff8a80; font-weight: 800; }}
+.gw checkbutton {{ color: alpha(white, 0.7); }}
+"""
+
+
+def icone_de(nomes, tamanho=48):
+    tema = Gtk.IconTheme.get_default()
+    for n in nomes:
+        if tema.has_icon(n):
+            img = Gtk.Image.new_from_icon_name(n, Gtk.IconSize.DIALOG)
+            img.set_pixel_size(tamanho)
+            return img
+    img = Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG)
+    img.set_pixel_size(tamanho)
+    return img
+
+
+def rotulo(texto, classe=None, xalign=0.0, wrap=True, markup=False):
+    l = Gtk.Label(xalign=xalign)
+    if markup:
+        l.set_markup(texto)
+    else:
+        l.set_text(texto)
+    l.set_line_wrap(wrap)
+    for c in (classe or "").split():
+        l.get_style_context().add_class(c)
+    return l
+
+
+def instalado(item):
+    pacote = item.get("instalado")
+    if pacote:
+        return subprocess.run(["dpkg-query", "-W", "-f=${Status}", pacote], capture_output=True,
+                              text=True).stdout.startswith("install ok")
+    if item.get("especial") == "chrome":
+        return shutil.which("google-chrome") is not None
+    fps = item.get("flatpak") or []
+    if fps and shutil.which("flatpak"):
+        lista = subprocess.run(["flatpak", "list", "--app", "--columns=application"],
+                               capture_output=True, text=True).stdout.split()
+        return all(f in lista for f in fps)
+    return False
+
+
+# ============================================================================ cartão
+def pulsar(widget, ms=260):
+    """Retorno visual do clique: a classe "pulso" acende a borda e some sozinha (transição do CSS)."""
+    ctx = widget.get_style_context()
+    ctx.add_class("pulso")
+
+    def apagar():
+        ctx.remove_class("pulso")
+        return False
+    GLib.timeout_add(ms, apagar)
+
+
+def interativo(ev, caixa):
+    """Realce sob o mouse e animação do clique num cartão (EventBox + caixa com .gw-cartao).
+
+    No GTK3 o estado :hover do EventBox não passa para a caixa de dentro: o realce vem pela classe
+    "sobre"; apertar afunda o cartão ("apertado") e soltar acende a borda ("pulso")."""
+    ev.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK
+                  | Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK)
+    ctx = caixa.get_style_context()
+
+    def entrou(_w, _e):
+        if caixa.get_sensitive():
+            ctx.add_class("sobre")
+        return False
+
+    def saiu(_w, e):
+        if e.detail != Gdk.NotifyType.INFERIOR:   # passar para um filho não é sair
+            ctx.remove_class("sobre")
+            ctx.remove_class("apertado")
+        return False
+
+    def apertou(_w, e):
+        if e.button == 1 and caixa.get_sensitive():
+            ctx.add_class("apertado")
+        return False
+
+    def soltou(_w, e):
+        if e.button == 1 and ctx.has_class("apertado"):
+            ctx.remove_class("apertado")
+            pulsar(caixa)
+        return False
+    ev.connect("enter-notify-event", entrou)
+    ev.connect("leave-notify-event", saiu)
+    ev.connect("button-press-event", apertou)
+    ev.connect("button-release-event", soltou)
+    ev.connect("realize", lambda w: w.get_window().set_cursor(
+        Gdk.Cursor.new_from_name(w.get_display(), "pointer")))
+
+
+class Cartao(Gtk.EventBox):
+    def __init__(self, item, ao_mudar):
+        super().__init__()
+        self.item = item
+        self.ao_mudar = ao_mudar
+        self.ja_instalado = instalado(item)
+        self.marcado = bool(item.get("marcado")) and not self.ja_instalado
+        self.set_above_child(False)
+        caixa = Gtk.Box(spacing=14)
+        caixa.get_style_context().add_class("gw-cartao")
+        self.caixa = caixa
+        caixa.pack_start(icone_de(item.get("icones", []), 48), False, False, 0)
+        textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
+        topo = Gtk.Box(spacing=8)
+        topo.pack_start(rotulo(item["nome"], "gw-cartao-nome", wrap=False), False, False, 0)
+        if item.get("especial") == "chrome":
+            topo.pack_start(rotulo("PADRÃO", "gw-selo", wrap=False), False, False, 0)
+        if self.ja_instalado:
+            topo.pack_start(rotulo("INSTALADO", "gw-selo", wrap=False), False, False, 0)
+        textos.pack_start(topo, False, False, 0)
+        desc = rotulo(item.get("desc", ""), "gw-cartao-desc")
+        desc.set_max_width_chars(30)
+        textos.pack_start(desc, False, False, 0)
+        caixa.pack_start(textos, True, True, 0)
+        self.check = rotulo("✓", "gw-check", xalign=0.5, wrap=False)
+        self.check.set_valign(Gtk.Align.CENTER)
+        caixa.pack_end(self.check, False, False, 0)
+        self.add(caixa)
+        self.set_size_request(260, -1)
+        if self.ja_instalado:
+            caixa.get_style_context().add_class("instalado")
+        else:
+            self.connect("button-press-event", lambda _w, e: e.button == 1 and self.alternar())
+            interativo(self, caixa)
+        self.atualizar()
+
+    def alternar(self, valor=None):
+        self.marcado = (not self.marcado) if valor is None else valor
+        self.atualizar()
+        self.ao_mudar(self)
+
+    def atualizar(self):
+        ctx = self.caixa.get_style_context()
+        (ctx.add_class if self.marcado else ctx.remove_class)("marcado")
+
+
+# ============================================================================ prévia do layout
+class PreviaLayout(Gtk.DrawingArea):
+    """Mini desktop do layout (desenho compartilhado com o gurim-layout)."""
+
+    LARGURA, ALTURA = 208, 130   # proporção 16:10, sempre a mesma (nunca esticada)
+
+    def __init__(self, tipo, largura=None):
+        super().__init__(halign=Gtk.Align.START, hexpand=False)
+        self.tipo = tipo
+        largura = largura or self.LARGURA
+        self.set_size_request(largura, round(largura * self.ALTURA / self.LARGURA))
+        self.fundo = None
+        self.connect("draw", self.desenhar)
+
+    @staticmethod
+    def fundo_cobrindo(caminho, w, h):
+        """O papel de parede cobrindo w×h sem distorcer: escala pelo lado que falta e corta o centro."""
+        _fmt, fw, fh = GdkPixbuf.Pixbuf.get_file_info(caminho)
+        if not fw or not fh:
+            return None
+        esc = max(w / fw, h / fh)
+        pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(caminho, max(w, round(fw * esc)),
+                                                      max(h, round(fh * esc)), False)
+        return pix.new_subpixbuf((pix.get_width() - w) // 2, (pix.get_height() - h) // 2, w, h)
+
+    def desenhar(self, _w, cr):
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        if os.path.exists(FUNDO) and (self.fundo is None or self.fundo.get_width() != w
+                                      or self.fundo.get_height() != h):
+            try:
+                self.fundo = self.fundo_cobrindo(FUNDO, w, h)
+            except (GLib.Error, TypeError):
+                self.fundo = None
+        gl.desenhar_previa(cr, w, h, self.tipo, gl.LADO_PADRAO[self.tipo], self.fundo)
+        return False
+
+
+# ============================================================================ janela
+class Welcome(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Bem-vindo ao Gurim OS")
+        if LIVE and os.access("/usr/lib/gurim/gurim-live-tela", os.X_OK):
+            # live: cada monitor na resolução nativa antes de medir a tela
+            try:
+                subprocess.run(["/usr/lib/gurim/gurim-live-tela"], timeout=25)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        area = self.area_util()
+        # Tela pequena (notebook antigo, projetor, framebuffer do firmware sem driver de vídeo):
+        # fontes e margens menores e a janela maximizada, para nada ficar fora da tela
+        self.compacto = area.width < 1180 or area.height < 780
+        self.largura_util = area.width
+        self.set_default_size(min(1080, area.width - 32), min(720, area.height - 32))
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("gurim-logo")
+        self.get_style_context().add_class("gw")
+        if self.compacto:
+            self.get_style_context().add_class("compacto")
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS.encode())
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        # Vidro: janela com canal alfa (o KWin desfoca o que está atrás). Sem compositor, opaca.
+        tela = self.get_screen()
+        visual = tela.get_rgba_visual()
+        # Gurim: apps nossos ficam opacos em azul-marinho (sem compositor por trás: nada de janela
+        # nítida atrás, faixa branca na barra ou rastro). GURIM_APPS_TRANSLUCIDOS=1 volta o vidro.
+        if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and visual is not None and tela.is_composited():
+            self.set_visual(visual)
+            self.set_app_paintable(True)
+        else:
+            self.get_style_context().add_class("opaco")
+        barra = Gtk.HeaderBar(show_close_button=False, title="")
+        if not AP.decoracao_do_sistema():
+            self.botoes_janela(barra)   # com a decoração do KWin os botões são dele
+        AP.botao(barra, self)
+        AP.preparar(self, barra, "gw")
+
+        with open(ITENS, encoding="utf-8") as f:
+            self.categorias = json.load(f)["categorias"]
+        self.cartoes = {}
+
+        raiz = Gtk.Box()
+        AP.adicionar(self, raiz)
+
+        # --------------------------------------------- lado: marca + etapas
+        lado = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, width_request=190 if self.compacto else 240)
+        lado.get_style_context().add_class("gw-lado")
+        marca = Gtk.Box(spacing=10, margin_bottom=12 if self.compacto else 26)
+        if os.path.exists(LOGO):
+            marca.pack_start(Gtk.Image.new_from_pixbuf(
+                GdkPixbuf.Pixbuf.new_from_file_at_scale(LOGO, 38, 38, True)), False, False, 0)
+        marca.pack_start(rotulo("Gurim <span foreground='#F6B800'>OS</span>", "gw-marca",
+                                wrap=False, markup=True), False, False, 0)
+        lado.pack_start(marca, False, False, 0)
+        # etapas com rolagem: em tela baixa (800x600) a lista não empurra a janela para fora da tela
+        lista_etapas = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        rol_etapas = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        rol_etapas.add(lista_etapas)
+        lado.pack_start(rol_etapas, True, True, 0)
+        raiz.pack_start(lado, False, False, 0)
+
+        # --------------------------------------------- páginas
+        direita = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        raiz.pack_start(direita, True, True, 0)
+        self.paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
+                                 transition_duration=320)
+        direita.pack_start(self.paginas, True, True, 0)
+
+        self.ordem = [("inicio", "Boas-vindas")]
+        self.paginas.add_named(self.pagina_inicio(), "inicio")
+        for cat in self.categorias:
+            self.paginas.add_named(self.pagina_categoria(cat), cat["id"])
+            self.ordem.append((cat["id"], cat["titulo"]))
+        self.paginas.add_named(self.pagina_aparencia(), "aparencia")
+        self.ordem.append(("aparencia", "Aparência"))
+        self.paginas.add_named(self.pagina_resumo(), "resumo")
+        self.ordem.append(("resumo", "Instalar"))
+
+        self.etapas = []
+        for i, (_id, nome) in enumerate(self.ordem):
+            linha = Gtk.Box(spacing=12)
+            linha.get_style_context().add_class("gw-etapa")
+            num = rotulo(str(i + 1), "gw-etapa-num", xalign=0.5, wrap=False)
+            linha.pack_start(num, False, False, 0)
+            linha.pack_start(rotulo(nome, wrap=False), False, False, 0)
+            botao = Gtk.EventBox()
+            botao.add(linha)
+            botao.connect("button-press-event", lambda *_a, n=i: not self.instalando and self.ir(n))
+            lista_etapas.pack_start(botao, False, False, 0)
+            self.etapas.append(linha)
+
+        lado.pack_end(self.rodape_lado(), False, False, 0)
+
+        # --------------------------------------------- rodapé de navegação
+        rodape = Gtk.Box(spacing=10)
+        rodape.get_style_context().add_class("gw-rodape")
+        self.voltar = self.botao("Voltar", "gw-secundario", lambda *_: self.ir(self.atual - 1))
+        self.proximo = self.botao("Próximo", "gw-primario", self.avancar)
+        self.contador = rotulo("", "gw-subtitulo", wrap=False)
+        rodape.pack_start(self.voltar, False, False, 0)
+        rodape.pack_start(self.contador, True, True, 0)
+        rodape.pack_end(self.proximo, False, False, 0)
+        direita.pack_end(rodape, False, False, 0)
+
+        self.atual = 0
+        self.instalando = False
+        self.concluido = False
+        self.show_all()
+        if self.compacto:
+            self.maximize()
+        # resolução trocada com a janela aberta (ex.: o driver de vídeo subiu depois): cabe de novo
+        self.get_screen().connect("monitors-changed", lambda *_: GLib.idle_add(self.caber_na_tela))
+        self.get_screen().connect("size-changed", lambda *_: GLib.idle_add(self.caber_na_tela))
+        # GURIM_WELCOME_PAGINA=n abre direto numa etapa (testes de tela)
+        self.ir(int(os.environ.get("GURIM_WELCOME_PAGINA", "0") or 0))
+
+    # ------------------------------------------------------------------ tamanho
+    def area_util(self):
+        """Área útil (sem painéis) do monitor onde a janela vai abrir: o do mouse, senão o principal."""
+        tela = Gdk.Display.get_default()
+        monitor = None
+        try:
+            _s, x, y = tela.get_default_seat().get_pointer().get_position()[0:3]
+            monitor = tela.get_monitor_at_point(x, y)
+        except Exception:
+            monitor = None
+        monitor = monitor or tela.get_primary_monitor() or tela.get_monitor(0)
+        if monitor is None:
+            r = Gdk.Rectangle()
+            r.width, r.height = 1080, 720
+            return r
+        return monitor.get_workarea()
+
+    def caber_na_tela(self):
+        area = self.area_util()
+        largura, altura = self.get_size()
+        if largura > area.width or altura > area.height:
+            if area.width < 1180 or area.height < 780:
+                self.maximize()
+            else:
+                self.resize(min(1080, area.width - 32), min(720, area.height - 32))
+        return False
+
+    # ------------------------------------------------------------------ peças
+    def botoes_janela(self, barra):
+        """Fechar/minimizar/maximizar próprios, no lado que o usuário escolheu (gtk-decoration-layout)."""
+        layout = Gtk.Settings.get_default().get_property("gtk-decoration-layout") or ":minimize,maximize,close"
+        esquerda, _, direita = layout.partition(":")
+        acoes = {"close": ("gw-fechar", "×", "Fechar", self.close),
+                 "minimize": ("gw-minimizar", "–", "Minimizar", self.iconify),
+                 "maximize": ("gw-maximizar", "+", "Maximizar",
+                              lambda: self.unmaximize() if self.is_maximized() else self.maximize())}
+        def criar(nome):
+            classe, simbolo, dica, funcao = acoes[nome]
+            b = Gtk.Button(label=simbolo, tooltip_text=dica, valign=Gtk.Align.CENTER)
+            for c in ("gw-janela-botao", classe):
+                b.get_style_context().add_class(c)
+            b.connect("clicked", lambda *_: funcao())
+            return b
+        nomes_e = [n for n in esquerda.split(",") if n in acoes]
+        nomes_d = [n for n in direita.split(",") if n in acoes]
+        if not nomes_e and not nomes_d:
+            nomes_d = ["minimize", "maximize", "close"]
+        for n in nomes_e:
+            barra.pack_start(criar(n))
+        for n in reversed(nomes_d):
+            barra.pack_end(criar(n))
+
+    @staticmethod
+    def botao(texto, classe, acao):
+        b = Gtk.Button(label=texto)
+        b.get_style_context().add_class(classe)
+        b.connect("clicked", acao)
+        return b
+
+    def rodape_lado(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.mostrar = Gtk.CheckButton(label="Mostrar ao iniciar")
+        self.mostrar.set_active(not os.path.exists(MARCA))
+        self.mostrar.connect("toggled", self.salvar_preferencia)
+        if not LIVE:   # na live as boas-vindas não abrem sozinhas
+            caixa.pack_start(self.mostrar, False, False, 0)
+        return caixa
+
+    def salvar_preferencia(self, check):
+        os.makedirs(CONFIG, exist_ok=True)
+        if check.get_active():
+            if os.path.exists(MARCA):
+                os.unlink(MARCA)
+        else:
+            open(MARCA, "w").close()
+
+    def cabecalho(self, sobre, titulo, subtitulo):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_bottom=22)
+        caixa.pack_start(rotulo(sobre.upper(), "gw-sobretitulo", wrap=False), False, False, 0)
+        caixa.pack_start(rotulo(titulo, "gw-titulo"), False, False, 0)
+        caixa.pack_start(rotulo(subtitulo, "gw-subtitulo"), False, False, 0)
+        return caixa
+
+    # ------------------------------------------------------------------ páginas
+    def pagina_inicio(self):
+        overlay = Gtk.Overlay()
+        fundo = Gtk.DrawingArea()
+        pix = None
+        if os.path.exists(FUNDO):
+            try:
+                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(FUNDO, 1600, -1, True)
+            except GLib.Error:
+                pix = None
+        cache = {}
+
+        def desenhar(w, cr):
+            aw, ah = w.get_allocated_width(), w.get_allocated_height()
+            if pix:
+                # escala só quando o tamanho muda (redesenhar a imagem inteira pesa na CPU)
+                if cache.get("tamanho") != (aw, ah):
+                    escala = max(aw / pix.get_width(), ah / pix.get_height())
+                    cache["p"] = pix.scale_simple(int(pix.get_width() * escala) + 1,
+                                                  int(pix.get_height() * escala) + 1,
+                                                  GdkPixbuf.InterpType.BILINEAR)
+                    cache["tamanho"] = (aw, ah)
+                p = cache["p"]
+                Gdk.cairo_set_source_pixbuf(cr, p, (aw - p.get_width()) / 2, (ah - p.get_height()) / 2)
+                cr.paint()
+            # véu azul para o texto ler bem, mais forte à esquerda
+            g = cairo.LinearGradient(0, 0, aw, 0)
+            g.add_color_stop_rgba(0, 0.027, 0.05, 0.12, 0.97)
+            g.add_color_stop_rgba(0.55, 0.05, 0.1, 0.25, 0.78)
+            g.add_color_stop_rgba(1, 0.05, 0.1, 0.25, 0.15)
+            cr.set_source(g)
+            cr.paint()
+            return False
+        fundo.connect("draw", desenhar)
+        overlay.add(fundo)
+
+        margem = 24 if self.compacto else 56
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10 if self.compacto else 14,
+                        valign=Gtk.Align.CENTER, halign=Gtk.Align.START, margin_start=margem, margin_end=margem,
+                        margin_top=16, margin_bottom=16)
+        if os.path.exists(LOGO):
+            lado_logo = 64 if self.compacto else 96
+            logo = Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(LOGO, lado_logo, lado_logo, True))
+            logo.set_halign(Gtk.Align.START)
+            caixa.pack_start(logo, False, False, 0)
+        caixa.pack_start(rotulo("BEM-VINDO", "gw-sobretitulo", wrap=False), False, False, 0)
+        caixa.pack_start(rotulo("Seu novo sistema\nestá quase pronto.", "gw-hero-titulo"), False, False, 0)
+        texto = rotulo("Em poucos passos você escolhe navegador, programas de escritório, "
+                       "editores de imagem, jogos e a aparência da área de trabalho. "
+                       "No fim, o Gurim instala tudo de uma vez.", "gw-hero-texto")
+        texto.set_max_width_chars(52)
+        caixa.pack_start(texto, False, False, 0)
+        chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=8,
+                            margin_top=6, max_children_per_line=4, min_children_per_line=2,
+                            halign=Gtk.Align.START)
+        for c in ("Feito para NVIDIA", "Modo de jogo", "Gurim Store", "Atualizações pelo GitHub"):
+            chips.add(rotulo(c, "gw-chip", wrap=False))
+        caixa.pack_start(chips, False, False, 0)
+        botoes = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=10, row_spacing=10,
+                             margin_top=10 if self.compacto else 18, max_children_per_line=2,
+                             min_children_per_line=2, halign=Gtk.Align.START)
+        botoes.add(self.botao("Começar", "gw-primario", lambda *_: self.ir(1)))
+        if LIVE and (shutil.which("gurim-instalar") or shutil.which("live-installer")):
+            botoes.add(self.botao("Instalar o Gurim OS no computador", "gw-secundario",
+                                  lambda *_: self.abrir_instalador()))
+        caixa.pack_start(botoes, False, False, 0)
+        if LIVE:
+            caixa.pack_start(rotulo("Você está no modo live: o que instalar aqui some ao desligar. "
+                                    "Instale o sistema para manter suas escolhas.", "gw-subtitulo"),
+                             False, False, 6)
+        # rolagem: em tela baixa o texto não empurra a janela para fora da tela
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        rol.get_style_context().add_class("gw-rolagem")
+        rol.add(caixa)
+        overlay.add_overlay(rol)
+        return overlay
+
+    def pagina_categoria(self, cat):
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        caixa.get_style_context().add_class("gw-conteudo")
+        indice = self.categorias.index(cat) + 2
+        caixa.pack_start(self.cabecalho(f"Passo {indice}", cat["titulo"], cat["subtitulo"]), False, False, 0)
+        grade = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=2,
+                            min_children_per_line=1, column_spacing=14, row_spacing=14, homogeneous=True,
+                            valign=Gtk.Align.START)
+        grupo = []
+        for item in cat["itens"]:
+            c = Cartao(item, lambda cartao, g=grupo, ex=cat.get("exclusivo"): self.mudou(cartao, g, ex))
+            grupo.append(c)
+            self.cartoes[item["id"]] = c
+            grade.add(c)
+        caixa.pack_start(grade, False, False, 0)
+        texto_dica = cat.get("aviso")
+        if cat["id"] == "jogos":
+            texto_dica = ("O modo jogo do Gurim já vem pronto no app Gurim Jogos: ele pede o máximo de "
+                          "desempenho enquanto um jogo está aberto e devolve o modo econômico ao sair.")
+        if texto_dica:
+            dica = rotulo(texto_dica, "gw-subtitulo")
+            dica.set_margin_top(18)
+            caixa.pack_start(dica, False, False, 0)
+        rol.add(caixa)
+        return rol
+
+    def mudou(self, cartao, grupo, exclusivo):
+        if exclusivo and cartao.marcado:
+            for outro in grupo:
+                if outro is not cartao and outro.marcado:
+                    outro.marcado = False
+                    outro.atualizar()
+        self.atualizar_contador()
+
+    def pagina_aparencia(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        caixa.get_style_context().add_class("gw-conteudo")
+        caixa.pack_start(self.cabecalho(f"Passo {len(self.categorias) + 2}", "Aparência",
+                                        "Escolha o visual, o layout da área de trabalho e o tema. Dá para "
+                                        "mudar depois em “Layout da área de trabalho”."), False, False, 0)
+        # O visual: moderno (Gurim Shell) ou o padrão, com os painéis do Plasma.
+        self.visual_cartoes = {}
+        self.visual = gl.visual_atual()
+        if gl.ilha_instalada():
+            caixa.pack_start(rotulo("Visual", "gw-cartao-nome", wrap=False), False, False, 4)
+            visuais = Gtk.Box(spacing=14, homogeneous=True)
+            for valor, nome, desc in (
+                    ("shell", "Visual moderno — Gurim Shell",
+                     "Ilha no topo com o menu e os controles, dock com Liquid Glass e o GurimPad na tecla Windows."),
+                    ("plasma", "Visual padrão do Plasma",
+                     "Os painéis do Plasma de sempre, com o layout escolhido abaixo.")):
+                ev = Gtk.EventBox()
+                v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                v.get_style_context().add_class("gw-cartao")
+                v.pack_start(rotulo(nome, "gw-cartao-nome"), False, False, 0)
+                v.pack_start(rotulo(desc, "gw-cartao-desc"), False, False, 0)
+                ev.add(v)
+                ev.connect("button-press-event", lambda _w, e, x=valor: e.button == 1 and self.escolher_visual(x))
+                interativo(ev, v)
+                visuais.pack_start(ev, True, True, 0)
+                self.visual_cartoes[valor] = v
+            caixa.pack_start(visuais, False, False, 0)
+            self.aviso_visual = rotulo("", "gw-cartao-desc")
+            caixa.pack_start(self.aviso_visual, False, False, 0)
+            self._marcar_visual(gl.visual_atual())
+            caixa.pack_start(rotulo("Layout", "gw-cartao-nome", wrap=False), False, False, 10)
+        layouts = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=14, row_spacing=14,
+                              max_children_per_line=3, min_children_per_line=3, valign=Gtk.Align.START,
+                              halign=Gtk.Align.START, homogeneous=True)
+        self.layout_cartoes = {}
+        for tipo, (nome, desc) in gl.LAYOUTS.items():
+            ev = Gtk.EventBox(halign=Gtk.Align.START, hexpand=False)
+            ev.set_no_show_all(tipo == "plank")   # o Plank só aparece no visual do Plasma
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            v.get_style_context().add_class("gw-cartao")
+            # os 3 layouts lado a lado: prévia menor na tela compacta; a marca fica no canto da prévia
+            largura = 196 if not self.compacto else (148 if self.largura_util >= 1000 else 112)
+            v.set_size_request(largura, -1)
+            sobre = Gtk.Overlay()
+            sobre.add(PreviaLayout(tipo, largura))
+            marca = rotulo("✓", "gw-check", xalign=0.5, wrap=False)
+            marca.set_halign(Gtk.Align.END)
+            marca.set_valign(Gtk.Align.START)
+            marca.set_margin_top(8)
+            marca.set_margin_end(8)
+            sobre.add_overlay(marca)
+            v.pack_start(sobre, False, False, 0)
+            textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            titulo_l = rotulo(nome, "gw-cartao-nome")
+            descricao = rotulo(desc, "gw-cartao-desc")
+            for r in (titulo_l, descricao):   # quebram linha: o cartão fica da largura da prévia
+                r.set_max_width_chars(1)
+                r.set_size_request(largura, -1)
+            textos.pack_start(titulo_l, False, False, 0)
+            textos.pack_start(descricao, False, False, 0)
+            v.pack_start(textos, False, False, 0)
+            if tipo == "plank" and not gl.sessao_x11():
+                v.set_sensitive(False)
+                v.set_tooltip_text("Disponível na sessão “Plasma (X11)”, escolhida na tela de login.")
+            ev.add(v)
+            ev.connect("button-press-event", lambda _w, e, tp=tipo: e.button == 1 and self.escolher_layout(tp))
+            interativo(ev, v)
+            layouts.add(ev)
+            if tipo == "plank":
+                ev.get_parent().set_no_show_all(True)
+            self.layout_cartoes[tipo] = v
+        caixa.pack_start(layouts, False, False, 0)
+        self._marcar_layout(gl.atual())
+        self._marcar_visual(self.visual)   # com os cartões prontos: o Plank aparece ou não
+        self.aviso_layout = rotulo("", "gw-cartao-desc")
+        caixa.pack_start(self.aviso_layout, False, False, 0)
+
+        caixa.pack_start(rotulo("Tema", "gw-cartao-nome", wrap=False), False, False, 10)
+        temas = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=10, row_spacing=10,
+                            max_children_per_line=3)
+        self.botoes_tema = {}
+        for texto, modo in (("Automático (claro de dia, escuro à noite)", "automatico"),
+                            ("Escuro", "escuro"), ("Claro", "claro")):
+            b = self.botao(texto, "gw-secundario", lambda w, m=modo: self.escolher_tema(w, m, self.botoes_tema))
+            self.botoes_tema[modo] = b
+            temas.add(b)
+        self._marcar_botoes(self.botoes_tema, self.tema_atual())
+        caixa.pack_start(temas, False, False, 0)
+
+        caixa.pack_start(rotulo("Acabamento", "gw-cartao-nome", wrap=False), False, False, 10)
+        acab = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=10, row_spacing=10,
+                           max_children_per_line=3)
+        self.botoes_acab = {}
+        for texto, modo in (("Vidro (com desfoque)", "vidro"), ("Vidro fosco (sem desfoque)", "fosco"),
+                            ("Opaco (sem transparência)", "opaco")):
+            b = self.botao(texto, "gw-secundario", lambda w, m=modo: self.escolher_tema(w, m, self.botoes_acab))
+            self.botoes_acab[modo] = b
+            acab.add(b)
+        self._marcar_botoes(self.botoes_acab, self.acabamento_atual())
+        caixa.pack_start(acab, False, False, 0)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        rol.add(caixa)
+        return rol
+
+    def _marcar_visual(self, visual):
+        self.visual = visual
+        for x, v in self.visual_cartoes.items():
+            (v.get_style_context().add_class if x == visual else v.get_style_context().remove_class)("marcado")
+        # o Plank só existe no visual do Plasma (e só funciona na sessão X11)
+        if "plank" in getattr(self, "layout_cartoes", {}):
+            ev = self.layout_cartoes["plank"].get_parent()
+            # o FlowBoxChild que embrulha o cartão também some: senão fica um buraco na grade
+            filho = ev.get_parent()
+            for w in (ev, filho) if isinstance(filho, Gtk.FlowBoxChild) else (ev,):
+                w.set_no_show_all(visual != "plasma")
+                w.set_visible(visual == "plasma")
+            if visual == "plasma":
+                ev.show_all()
+
+    def escolher_visual(self, visual):
+        # Escolher o visual só marca: a área de trabalho muda ao escolher um layout dele, abaixo.
+        if getattr(self, "trocando_visual", False):
+            return
+        self._marcar_visual(visual)
+        self.aviso_visual.set_text("" if visual == gl.visual_atual() else
+                                   "Agora escolha um layout abaixo: só então a área de trabalho muda "
+                                   "(seus apps continuam abertos).")
+
+    def _marcar_layout(self, tipo):
+        for t, v in self.layout_cartoes.items():
+            (v.get_style_context().add_class if t == tipo else v.get_style_context().remove_class)("marcado")
+
+    def escolher_layout(self, tipo):
+        if tipo == "plank" and not gl.sessao_x11():
+            return
+        if getattr(self, "trocando_visual", False):
+            return
+        restaurar = gl.perguntar_restaurar(self, tipo)
+        if restaurar is None:
+            return
+        visual = self.visual if self.visual_cartoes else gl.visual_atual()
+        mesmo = visual == gl.visual_atual()
+        # Aplicar remonta os painéis (o Plasma leva alguns segundos) e trocar de visual reinicia o
+        # painel: tudo numa thread, para a janela não congelar.
+        self.trocando_visual = True
+        aviso = self.aviso_layout if mesmo else self.aviso_visual
+        aviso.set_text(f"Aplicando o layout {gl.LAYOUTS[tipo][0]}…" if mesmo
+                       else "Aplicando o visual moderno…" if visual == "shell"
+                       else "Voltando aos painéis do Plasma…")
+        espera = gl.janela_aguarde(self, f"Aguarde a aplicação do layout {gl.LAYOUTS[tipo][0]}" if mesmo
+                                   else "Aguarde a troca de visual")
+
+        def tarefa():
+            ok, msg = (gl.aplicar(tipo, restaurar=restaurar) if mesmo
+                       else gl.aplicar_com_visual(visual, tipo, restaurar=restaurar))
+
+            def fim():
+                espera.destroy()
+                self.trocando_visual = False
+                self._marcar_visual(gl.visual_atual())
+                if ok:
+                    self._marcar_layout(tipo)
+                aviso.set_text("" if ok and mesmo else msg)
+            GLib.idle_add(fim)
+        import threading
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    @staticmethod
+    def _ler_config(nome, padrao, validos):
+        try:
+            with open(os.path.join(CONFIG, nome)) as f:
+                v = f.read().strip()
+        except OSError:
+            return padrao
+        return v if v in validos else padrao
+
+    def tema_atual(self):
+        # o mesmo arquivo que o gurim-tema lê (sem ele: automático)
+        return self._ler_config("tema", "automatico", ("automatico", "escuro", "claro"))
+
+    def acabamento_atual(self):
+        return self._ler_config("acabamento", "vidro", ("vidro", "fosco", "opaco"))
+
+    @staticmethod
+    def _marcar_botoes(botoes, atual):
+        for modo, b in botoes.items():
+            (b.get_style_context().add_class if modo == atual else b.get_style_context().remove_class)("escolhido")
+
+    def escolher_tema(self, botao, modo, grupo):
+        self._marcar_botoes(grupo, modo)
+        pulsar(botao)
+        self.tema(modo)
+
+    @staticmethod
+    def tema(modo):
+        # gurim-tema troca o tema global do Plasma (cores, Plasma style, bordas, ícones e estilo Liquid Glass)
+        subprocess.Popen(["gurim-tema", modo])
+
+    def pagina_resumo(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        caixa.get_style_context().add_class("gw-conteudo")
+        self.resumo_cab = self.cabecalho("Último passo", "Tudo pronto para instalar",
+                                         "Confira o que você escolheu. O sistema pede sua senha uma vez.")
+        caixa.pack_start(self.resumo_cab, False, False, 0)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self.resumo_lista = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        rol.add(self.resumo_lista)
+        caixa.pack_start(rol, True, True, 0)
+        self.barra = Gtk.ProgressBar(no_show_all=True)
+        caixa.pack_start(self.barra, False, False, 4)
+        self.estado = rotulo("", "gw-subtitulo")
+        caixa.pack_start(self.estado, False, False, 0)
+        return caixa
+
+    # ------------------------------------------------------------------ navegação
+    def selecionados(self):
+        return [c.item for c in self.cartoes.values() if c.marcado]
+
+    def atualizar_contador(self):
+        n = len(self.selecionados())
+        self.contador.set_text(f"{n} app(s) escolhido(s)" if n else "")
+
+    def ir(self, n):
+        n = max(0, min(n, len(self.ordem) - 1))
+        self.atual = n
+        self.paginas.set_visible_child_name(self.ordem[n][0])
+        for i, linha in enumerate(self.etapas):
+            ctx = linha.get_style_context()
+            (ctx.add_class if i == n else ctx.remove_class)("atual")
+            (ctx.add_class if i < n else ctx.remove_class)("feita")
+        self.voltar.set_visible(n > 0)
+        ultima = self.ordem[n][0] == "resumo"
+        if ultima:
+            self.montar_resumo()
+        self.proximo.set_label("Instalar" if ultima else "Próximo")
+        self.proximo.set_sensitive(not ultima or bool(self.selecionados()))
+        self.proximo.set_visible(n > 0 or ultima)
+        self.atualizar_contador()
+
+    def avancar(self, *_):
+        if self.concluido:
+            self.destroy()
+        elif self.ordem[self.atual][0] == "resumo":
+            self.instalar()
+        else:
+            self.ir(self.atual + 1)
+
+    def montar_resumo(self):
+        for filho in self.resumo_lista.get_children():
+            self.resumo_lista.remove(filho)
+        self.linhas_resumo = {}
+        itens = self.selecionados()
+        if not itens:
+            self.resumo_lista.pack_start(rotulo("Nenhum app escolhido. Volte e marque o que quiser, "
+                                                "ou feche esta janela.", "gw-subtitulo"), False, False, 0)
+        for item in itens:
+            linha = Gtk.Box(spacing=12)
+            linha.get_style_context().add_class("gw-resumo-linha")
+            linha.pack_start(icone_de(item.get("icones", []), 32), False, False, 0)
+            linha.pack_start(rotulo(item["nome"], "gw-cartao-nome", wrap=False), True, True, 0)
+            estado = rotulo("Na fila", "gw-cartao-desc", wrap=False)
+            linha.pack_end(estado, False, False, 0)
+            self.linhas_resumo[item["id"]] = estado
+            self.resumo_lista.pack_start(linha, False, False, 0)
+        self.resumo_lista.show_all()
+
+    # ------------------------------------------------------------------ instalação
+    def instalar(self, *_):
+        if self.ordem[self.atual][0] != "resumo" or self.instalando:
+            return
+        itens = self.selecionados()
+        if not itens:
+            return
+        self.instalando = True
+        self.proximo.set_sensitive(False)
+        self.voltar.set_sensitive(False)
+        self.barra.show()
+        self.barra.set_fraction(0.02)
+        self.estado.set_text("Aguardando sua senha…")
+        ids = [i["id"] for i in itens]
+        total = len(ids)
+
+        def tarefa():
+            feitos, erros = 0, []
+            try:
+                proc = subprocess.Popen(["pkexec", AJUDANTE, *ids], stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True)
+                for linha in proc.stdout:
+                    partes = linha.strip().split(" ", 2)
+                    if len(partes) < 2:
+                        continue
+                    acao, ident = partes[0], partes[1]
+                    if acao == "INICIO":
+                        GLib.idle_add(self.marcar, ident, "Instalando…", None, feitos / total + 0.02)
+                    elif acao in ("OK", "ERRO"):
+                        feitos += 1
+                        msg = partes[2] if len(partes) > 2 else ""
+                        if acao == "ERRO":
+                            erros.append(ident)
+                        GLib.idle_add(self.marcar, ident, "Instalado" if acao == "OK" else "Falhou",
+                                      acao == "OK", feitos / total, msg)
+                proc.wait()
+                if proc.returncode and feitos == 0:
+                    erro = proc.stderr.read().strip() or "instalação cancelada"
+                    GLib.idle_add(self.terminou, erro)
+                    return
+            except OSError as e:
+                GLib.idle_add(self.terminou, str(e))
+                return
+            GLib.idle_add(self.terminou, None, erros)
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def marcar(self, ident, texto, ok, fracao, detalhe=""):
+        rot = self.linhas_resumo.get(ident)
+        if rot:
+            rot.set_text(texto)
+            ctx = rot.get_style_context()
+            if ok is True:
+                ctx.add_class("gw-ok")
+            elif ok is False:
+                ctx.add_class("gw-erro")
+                rot.set_tooltip_text(detalhe)
+        self.barra.set_fraction(min(fracao, 1))
+        nome = self.cartoes[ident].item["nome"] if ident in self.cartoes else ident
+        self.estado.set_text(f"{texto} — {nome}")
+
+    def terminou(self, erro, falhas=()):
+        self.instalando = False
+        self.voltar.set_sensitive(True)
+        if erro:
+            self.estado.set_text(f"Não foi possível instalar: {erro}")
+            self.proximo.set_sensitive(True)
+            return
+        # Navegador padrão: o Chrome (ou o primeiro navegador escolhido que instalou)
+        for item in self.selecionados():
+            if item.get("navegador") and item["id"] not in falhas:
+                subprocess.run(["xdg-settings", "set", "default-web-browser", item["navegador"]])
+                break
+        self.barra.set_fraction(1)
+        if falhas:
+            self.estado.set_text("Concluído com falhas. Passe o mouse sobre “Falhou” para ver o motivo; "
+                                 "dá para tentar de novo pela Gurim Store.")
+        else:
+            self.estado.set_text("Tudo instalado. Aproveite o Gurim OS!")
+        self.proximo.set_label("Concluir")
+        self.proximo.set_sensitive(True)
+        self.concluido = True
+        for c in self.cartoes.values():
+            c.marcado = False
+
+    def abrir_instalador(self):
+        # Calamares com a identidade Gurim (gurim-instalar cai no live-installer se faltar)
+        for cmd in ("gurim-instalar", "live-installer"):
+            if shutil.which(cmd):
+                subprocess.Popen([cmd], start_new_session=True)
+                return
+
+
+class Aplicacao(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="io.github.gurim.Welcome")
+        self.janela = None
+
+    def do_activate(self):
+        if not self.janela:
+            self.janela = Welcome(self)
+        self.janela.present()
+
+
+if __name__ == "__main__":
+    if "--autostart" in sys.argv:
+        if LIVE or os.path.exists(MARCA):
+            sys.exit(0)
+        sys.argv.remove("--autostart")
+    sys.exit(Aplicacao().run(sys.argv))

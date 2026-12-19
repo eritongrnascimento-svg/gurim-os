@@ -1,0 +1,163 @@
+# Pacotes removidos da base do Linux Mint (Fase 2 — limpeza)
+# Um nome por linha. Aceita * (ex.: rhythmbox*). Comentários com #.
+# Itens marcados "PENDENTE" só saem quando o substituto do Gurim existir.
+
+# --- símbolos de depuração que vieram na beta
+*-dbg
+
+# --- apps pouco usados
+hypnotix
+mintchat
+thingy
+sticky
+bulky
+drawing
+pix
+pix-data
+rhythmbox*
+celluloid
+transmission-gtk
+transmission-common
+webapp-manager
+warpinator
+
+# --- viram opção na tela de boas-vindas
+thunderbird
+thunderbird-locale-*
+libreoffice-*
+# Navegador: o usuário escolhe nas Boas-vindas (Chrome marcado; o Firefox virou opção lá)
+firefox
+firefox-locale-*
+# Editor de texto: o Gurim Bloco de Notas faz o papel (abre os arquivos de texto desde a 0.2.4)
+kate
+kate-data
+
+# --- ferramentas do Mint substituídas
+mintreport
+mintbackup
+mintinstall
+mintinstall-*
+mintwelcome
+# (Gurim Welcome entra na F7)
+# Gerenciador de atualizações do Mint: o Gurim Update faz esse papel (nada depende dele)
+mintupdate
+# Gerenciador de drivers do Mint: a aba Drivers do Gurim Update faz esse papel (nada depende dele;
+# os drivers NVIDIA do Ubuntu já vêm assinados, a chave MOK do mintdrivers não faz falta)
+mintdrivers
+# Administração do sistema do Mint: kernels e limpeza ficam na aba Kernels do Gurim Update; a hibernação
+# desligada (o único ajuste dele em uso) vem de /etc/systemd/sleep.conf.d/90-gurim.conf
+mintsysadm
+# nvidia-prime-applet     PENDENTE: gurim-nvidia (F3)
+
+# --- substituídos por Dolphin, Okular, Gwenview, Kate e Konsole (F5)
+# (o pacote nemo fica: ele desenha os ícones da área de trabalho; some do menu)
+nemo-emblems
+nemo-preview
+nemo-share
+xreader
+xreader-common
+xviewer
+xviewer-plugins
+xed
+xed-common
+velocitty
+
+# --- aparência do Mint (o Gurim usa WhiteSur + identidade própria)
+mint-themes
+mint-l-theme
+mint-l-icons
+mint-x-icons
+mint-y-icons
+
+# --- nicho / instalados sob demanda
+hplip
+hplip-data
+simple-scan
+brasero-common
+gucharmap
+gnome-font-viewer
+seahorse
+fonts-noto-cjk
+
+# --- drivers Xorg legados (modesetting cobre Intel/AMD modernos)
+xserver-xorg-video-all
+xserver-xorg-video-radeon
+xserver-xorg-video-ati
+xserver-xorg-video-intel
+
+# Acessibilidade (onboard, orca, speech-dispatcher): decisão pendente — mantidos.
+
+# --- monitor do sistema antigo do Mint (substituído pelo Monitor do sistema do Plasma, página Gurim)
+superlight
+
+# --- ProGamer: o modo jogo agora é do Gurim Jogos (serviço gurim-nucleos)
+progamer
+
+# --- players de vídeo: viram opção nas boas-vindas (o Gurim Player toca vídeo e música)
+haruna
+kdeconnect
+# A meta do Mint não pode repor VLC em atualizações; os codecs do Gurim Player ficam instalados
+# individualmente na lista pacotes-instalar.txt (FFmpeg e GStreamer).
+mint-meta-codecs
+vlc*
+libvlc*
+phonon4qt6-backend-vlc
+phonon-backend-vlc-common
+mpv
+# Alarmes e Calendário do Mint (Clockenstein): a Gurim Agenda os substitui (10/12)
+clockenstein-clocks
+clockenstein-calendar
+clockenstein-notification-agent
+clockenstein-daemon
+
+# --- Onda 1 da migração (11/12): dependências reversas checadas no status da Beta One
+# Rede avançada: o plasma-nm faz tudo (o applet GTK só existia por causa do editor)
+nm-connection-editor
+network-manager-applet
+# Seletor de cor do MATE, menu e textos de atualização do Mint, papéis de parede e cursores do Mint
+mate-desktop
+mate-desktop-common
+mintmenu
+mint-upgrade-info
+mint-backgrounds-wallpapers
+mint-cursor-themes
+# Miniaturas do Nemo (o Dolphin usa as próprias)
+xapp-*-thumbnailer
+xapp-thumbnailers-common
+# Fontes de software: a aba Fontes do Gurim Update faz esse papel (nada depende do mintsources)
+mintsources
+mint-mirrors
+# Editor de menus do Plasma: o lançador da Ilha não usa (o plasma-desktop só recomenda)
+kmenuedit
+# Ficam de propósito: mint-info-cinnamon (o mintsystem depende), imagemagick (gurim-converter, menu
+# Imagens do Dolphin), gparted (o live-installer depende)
+# Gravador e formatador de pendrive do Mint: trocado pelo Gurim Pendrive (pacotes-prontos/gurim-pendrive_*.deb)
+mintstick
+# Discos do GNOME: trocado pelo Gurim Discos (pacotes-prontos/gurim-discos_*.deb; nenhum pacote depende dele)
+gnome-disk-utility
+# Leitor de EPUB do Mint: trocado pelo Gurim Leitor (pacotes-prontos/gurim-leitor_*.deb; nenhum pacote depende dele)
+xepub
+
+# --- Timeshift (12/12/2026): pontos de restauração ficam com o Gurim Recovery
+timeshift
+
+# Efeitos de áudio substituídos pelo Gurim Effects
+easyeffects
+jamesdsp
+jdsp4linux
+
+# Spectacle: o Gurim Captura faz a captura de tela (Print, Meta+Shift+S e os outros atalhos)
+kde-spectacle
+
+# Monitor do Sistema do Plasma: o Gurim Monitor faz o papel (visão geral, apps, processos, serviços)
+plasma-systemmonitor
+
+# Boot Repair: vinha da base do Mint para a sessão live; o Gurim Recovery conserta a inicialização
+boot-repair
+boot-sav
+boot-sav-extra
+glade2script
+glade2script-python3
+
+# Gerenciador de partições do KDE: o Gurim Discos faz o papel (a libkpmcore fica: o Calamares usa)
+partitionmanager

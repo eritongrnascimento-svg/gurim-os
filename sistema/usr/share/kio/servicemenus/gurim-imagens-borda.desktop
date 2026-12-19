@@ -1,0 +1,37 @@
+[Desktop Entry]
+Type=Service
+MimeType=image/png;image/jpeg;image/webp;image/avif;image/heif;image/bmp;image/tiff;image/gif;
+Actions=amarelo;azul;branco;preto;escolher;
+X-KDE-Submenu=Borda colorida
+X-KDE-Submenu[en]=Colored border
+Icon=draw-rectangle
+
+[Desktop Action amarelo]
+Name=Amarelo Gurim
+Name[en]=Gurim yellow
+Icon=color-management
+Exec=gurim-converter borda-amarelo %F
+
+[Desktop Action azul]
+Name=Azul Gurim
+Name[en]=Gurim blue
+Icon=color-management
+Exec=gurim-converter borda-azul %F
+
+[Desktop Action branco]
+Name=Branca
+Name[en]=White
+Icon=color-management
+Exec=gurim-converter borda-branco %F
+
+[Desktop Action preto]
+Name=Preta
+Name[en]=Black
+Icon=color-management
+Exec=gurim-converter borda-preto %F
+
+[Desktop Action escolher]
+Name=Escolher cor…
+Name[en]=Choose color…
+Icon=color-picker
+Exec=gurim-converter borda-escolher %F

@@ -1,0 +1,9 @@
+{
+  "KPlugin": {
+    "Id": "Gurim-Dinamico",
+    "Name": "Gurim — Dinâmico",
+    "Description": "Claro de dia, azul à noite: acompanha o estilo claro ou escuro do Plasma",
+    "License": "CC-BY-SA-4.0",
+    "Authors": [{"Name": "Gurim OS"}]
+  }
+}

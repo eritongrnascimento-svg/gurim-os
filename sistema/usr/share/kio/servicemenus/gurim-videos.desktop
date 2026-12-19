@@ -1,0 +1,27 @@
+[Desktop Entry]
+Type=Service
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/x-flv;video/3gpp;video/ogg;
+Actions=mp4;webm;mp3;gif;
+X-KDE-Submenu=Converter vídeo
+X-KDE-Submenu[en]=Convert video
+Icon=video-x-generic
+
+[Desktop Action mp4]
+Name=Para MP4 (compatível com tudo)
+Icon=video-mp4
+Exec=gurim-converter mp4 %F
+
+[Desktop Action webm]
+Name=Para WebM
+Icon=video-webm
+Exec=gurim-converter webm %F
+
+[Desktop Action mp3]
+Name=Extrair o áudio (MP3)
+Icon=audio-x-generic
+Exec=gurim-converter mp3 %F
+
+[Desktop Action gif]
+Name=Para GIF animado
+Icon=image-gif
+Exec=gurim-converter gif %F

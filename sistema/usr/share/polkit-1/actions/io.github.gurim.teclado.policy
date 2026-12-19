@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Gurim OS</vendor>
+  <action id="io.github.gurim.teclado">
+    <description>Change keyboard lighting</description>
+    <description xml:lang="pt_BR">Alterar a luz do teclado</description>
+    <message>Authentication is required to change the keyboard lighting</message>
+    <message xml:lang="pt_BR">O Gurim Teclado precisa da sua senha para mudar a luz do teclado</message>
+    <icon_name>gurim-logo</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/gurim-teclado-aplicar</annotate>
+  </action>
+</policyconfig>

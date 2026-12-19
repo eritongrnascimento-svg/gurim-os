@@ -1,0 +1,16 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Gurim OS" }],
+        "Category": "Application Launchers",
+        "Description": "Compact system menu in the style of the macOS menu: about, settings, store, force quit, sleep, restart, shut down",
+        "Description[pt_BR]": "Menu compacto do sistema no estilo do macOS: sobre, configurações, loja, forçar encerramento, repousar, reiniciar, desligar",
+        "Icon": "gurim-logo-symbolic",
+        "Id": "org.gurim.menu",
+        "License": "GPL-3.0-or-later",
+        "Name": "Gurim Menu",
+        "Name[pt_BR]": "Menu Gurim",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

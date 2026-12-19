@@ -1,0 +1,136 @@
+#!/usr/bin/python3
+"""Gurim OS — corrige as janelas em branco do Plasma (config. de widgets, "Obter novos...").
+
+O Qt 6.10 passou a recusar o handler `onActiveValueChanged:` dentro de `xAxis { }` nos
+arquivos DrawerHandle.qml e HandleButton.qml do Kirigami ("not available due to component
+versioning"). O tipo DrawerHandle fica indisponível e derruba OverlayDrawer, ApplicationItem
+e toda a janela de configuração de widgets e o diálogo do KNewStuff.
+
+A correção troca o handler por um `Connections` (resolvido em tempo de execução) e tira a
+linha `prefer :/qt/qml/...` do qmldir dos módulos afetados, para o Qt usar os arquivos do disco
+(corrigidos) em vez da cópia embutida na biblioteca.
+
+Idempotente. Roda no build da ISO e depois de cada atualização do APT (o pacote do Kirigami
+sobrescreve os arquivos). Quando o Kirigami corrigir isso de fábrica, não há o que trocar.
+
+A partir do Kirigami 6.24 o Qt carrega a cópia embutida (comprimida) na libKirigamiTemplates
+mesmo sem o `prefer`: a correção no disco não basta. Por isso o build da ISO recompila a
+biblioteca com os arquivos corrigidos (tools/compilar-kirigami.sh), usando este script no
+código-fonte: corrigir-kirigami --fonte <pasta do kirigami-X.Y.Z>.
+"""
+import glob
+import os
+import re
+import sys
+
+BASE = "/usr/lib/x86_64-linux-gnu/qt6/qml/org/kde/kirigami"
+ALVOS = {
+    "templates/private/DrawerHandle.qml": "templates/qmldir",
+    "controls/private/globaltoolbar/HandleButton.qml": "controls/qmldir",
+}
+MARCA = "// Gurim OS: corrigir-kirigami"
+silencioso = "--silencioso" in sys.argv
+
+
+def log(msg):
+    if not silencioso:
+        print(msg)
+
+
+def fecha(texto, inicio):
+    """Índice da chave que fecha a aberta em texto[inicio] == '{'."""
+    nivel = 0
+    for i in range(inicio, len(texto)):
+        if texto[i] == "{":
+            nivel += 1
+        elif texto[i] == "}":
+            nivel -= 1
+            if nivel == 0:
+                return i
+    raise ValueError("chave sem par")
+
+
+def corrigir_qml(caminho, n):
+    s = open(caminho, encoding="utf-8").read()
+    m = re.search(r"onActiveValueChanged:\s*\(delta\)\s*=>\s*\{", s)
+    if not m:
+        return False
+    abre = m.end() - 1
+    corpo = s[abre + 1:fecha(s, abre)]
+    # tira o handler (e a quebra de linha antes dele)
+    ini = s.rfind("\n", 0, m.start())
+    s = s[:ini] + s[fecha(s, abre) + 1:]
+    # DragHandler que continha o handler: ganha um id
+    dh = s.rfind("DragHandler {", 0, ini)
+    if dh < 0:
+        raise ValueError("DragHandler não encontrado")
+    ident = f"gurimArrasto{n}"
+    recuo = re.search(r"[ \t]*$", s[:dh]).group(0)
+    fim_dh = fecha(s, dh + len("DragHandler "))
+    s = (s[:dh + len("DragHandler {")] + f"\n{recuo}    id: {ident}  {MARCA}" +
+         s[dh + len("DragHandler {"):fim_dh + 1] +
+         f"\n{recuo}Connections {{  {MARCA}\n{recuo}    target: {ident}.xAxis\n"
+         f"{recuo}    function onActiveValueChanged(delta) {{{corpo}}}\n{recuo}}}" +
+         s[fim_dh + 1:])
+    open(caminho, "w", encoding="utf-8").write(s)
+    return True
+
+
+def tirar_prefer(qmldir):
+    linhas = open(qmldir, encoding="utf-8").read().splitlines(keepends=True)
+    novas = [l for l in linhas if not l.startswith("prefer ")]
+    if len(novas) != len(linhas):
+        open(qmldir, "w", encoding="utf-8").writelines(novas)
+        return True
+    return False
+
+
+def main():
+    global BASE
+    if "--fonte" in sys.argv:
+        # só os .qml do código-fonte (sem qmldir instalado nem caches)
+        BASE = os.path.join(sys.argv[sys.argv.index("--fonte") + 1], "src")
+        ok = True
+        for n, rel in enumerate(ALVOS, 1):
+            caminho = os.path.join(BASE, rel)
+            if not os.path.exists(caminho):
+                print(f"corrigir-kirigami: falta {caminho}", file=sys.stderr)
+                ok = False
+            elif corrigir_qml(caminho, n) or MARCA in open(caminho, encoding="utf-8").read():
+                log(f"fonte corrigida: {caminho}")
+            else:
+                log(f"fonte sem o handler (já corrigida de fábrica?): {caminho}")
+        return 0 if ok else 1
+    if not os.path.isdir(BASE):
+        log("Kirigami não instalado; nada a fazer.")
+        return 0
+    mudou = False
+    for n, (rel, qmldir) in enumerate(ALVOS.items(), 1):
+        caminho = os.path.join(BASE, rel)
+        if not os.path.exists(caminho):
+            continue
+        try:
+            if corrigir_qml(caminho, n):
+                log(f"corrigido: {caminho}")
+                mudou = True
+        except (ValueError, OSError) as e:
+            print(f"corrigir-kirigami: {caminho}: {e}", file=sys.stderr)
+            continue
+        if MARCA in open(caminho, encoding="utf-8").read() and tirar_prefer(os.path.join(BASE, qmldir)):
+            log(f"qmldir usa os arquivos do disco: {qmldir}")
+            mudou = True
+    if mudou:
+        # caches QML antigos dos usuários apontam para a versão embutida
+        for d in glob.glob("/home/*/.cache/*/qmlcache") + glob.glob("/root/.cache/*/qmlcache"):
+            for f in glob.glob(os.path.join(d, "*")):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+    else:
+        log("Kirigami já está corrigido.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

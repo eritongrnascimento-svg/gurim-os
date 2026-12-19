@@ -1,0 +1,29 @@
+[General]
+ColorScheme=GurimEscuro
+font=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+menuFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+toolBarFont=Inter,9,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+smallestReadableFont=Inter,8,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+fixed=JetBrains Mono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+TerminalApplication=konsole
+TerminalService=org.kde.konsole.desktop
+
+[WM]
+activeFont=Inter,10,-1,5,600,0,0,0,0,0,0,0,0,0,0,1
+
+[Icons]
+Theme=Gurim-Icones-Claro
+
+[KDE]
+LookAndFeelPackage=org.gurim.escuro
+widgetStyle=Breeze
+SingleClick=false
+# Escuro à noite, claro de dia (troca automática do Plasma 6.5+).
+# O layout (painéis) nunca muda com o tema: os temas do Gurim não trazem layout.
+AutomaticLookAndFeel=true
+DefaultDarkLookAndFeel=org.gurim.escuro
+DefaultLightLookAndFeel=org.gurim.claro
+
+# Sons do Gurim (cantos de aves; o que faltar vem do Ocean)
+[Sounds]
+Theme=gurim

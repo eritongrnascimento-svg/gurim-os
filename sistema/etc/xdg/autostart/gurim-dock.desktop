@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Dock
+Exec=/usr/bin/gurim-dock
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-AutostartDelay=2

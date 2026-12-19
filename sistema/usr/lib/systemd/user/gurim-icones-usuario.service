@@ -1,0 +1,12 @@
+[Unit]
+Description=Gurim Ícones: camada do usuário (Flatpak --user e atalhos próprios)
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 20
+ExecStart=/usr/lib/gurim/gurim-icones-atualizar --usuario
+Nice=19
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

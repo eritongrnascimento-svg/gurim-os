@@ -1,0 +1,32 @@
+/* Gurim OS — diálogo de senha do polkit (escuro). Mesmo desenho do Gurim Welcome e do instalador:
+   fundo #0A1430, cantos de 10 px, campo com foco cobalto e o amarelo do gaturamo na ação principal. */
+QDialog, QWidget { background-color: #0A1430; color: rgba(232,236,246,0.80); font-size: 10pt; }
+QLabel { background: transparent; }
+QLabel#lblHeader, QLabel[objectName^="header"] { font-weight: bold; font-size: 11pt; color: #FFFFFF; }
+QLineEdit, QComboBox {
+    min-height: 30px; padding: 2px 10px; border-radius: 10px;
+    background-color: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.16); color: #FFFFFF;
+    selection-background-color: #4F7BD9; selection-color: #FFFFFF;
+}
+QLineEdit:focus, QComboBox:focus { border: 1px solid #4F7BD9; background-color: rgba(79,123,217,0.14); }
+QComboBox QAbstractItemView { background-color: #101C3E; border: 1px solid rgba(255,255,255,0.16); border-radius: 8px; }
+QPushButton {
+    min-height: 30px; padding: 4px 18px; border-radius: 10px;
+    color: #FFFFFF; background-color: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.16);
+}
+QPushButton:hover { background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.26); }
+QPushButton:pressed { background-color: rgba(255,255,255,0.20); }
+QPushButton:disabled { color: rgba(232,236,246,0.35); background-color: rgba(255,255,255,0.03); }
+QPushButton:default { color: #0C1A42; font-weight: bold; background-color: #F6B800; border: 1px solid #FFD24D; }
+QPushButton:default:hover { background-color: #FFC928; }
+QPushButton:default:pressed { background-color: #DDA400; }
+QPushButton:default:disabled { color: rgba(232,236,246,0.35); background-color: rgba(255,255,255,0.03); border: 1px solid rgba(246,184,0,0.30); }
+QTreeView, QTreeWidget, QListView, QTextBrowser {
+    background-color: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.16); border-radius: 10px;
+    alternate-background-color: rgba(255,255,255,0.03);
+}
+QHeaderView::section { background-color: rgba(255,255,255,0.08); color: rgba(232,236,246,0.80); border: none; padding: 4px 8px; }
+QScrollBar:vertical { width: 8px; background: transparent; }
+QScrollBar::handle:vertical { background: rgba(255,255,255,0.26); border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QToolTip { color: #FFFFFF; background-color: #101C3E; border: 1px solid rgba(255,255,255,0.16); border-radius: 8px; }

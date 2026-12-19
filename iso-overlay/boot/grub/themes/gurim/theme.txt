@@ -1,0 +1,64 @@
+# Tema GRUB do Gurim OS (ISO live e sistema instalado)
+title-text: ""
+desktop-image: "fundo.png"
+desktop-image-scale-method: "stretch"
+desktop-color: "#fef3d4"
+terminal-font: "DejaVu Sans Mono Regular 16"
+# Terminal na tela inteira e sem borda: ao iniciar uma entrada, o GRUB troca o
+# menu pelo terminal; assim a troca fica contínua (o mesmo fundo, sem moldura).
+terminal-left: "0"
+terminal-top: "0"
+terminal-width: "100%"
+terminal-height: "100%"
+terminal-border: "0"
+
++ boot_menu {
+    left = 30%
+    top = 46%
+    width = 40%
+    height = 34%
+    item_font = "DejaVu Sans Regular 20"
+    item_color = "#10163a"
+    selected_item_font = "DejaVu Sans Bold 20"
+    selected_item_color = "#0c1a42"
+    selected_item_pixmap_style = "select_*.png"
+    item_height = 44
+    item_padding = 22
+    item_spacing = 10
+    icon_width = 0
+    icon_height = 0
+    item_icon_space = 0
+    scrollbar = false
+}
+
++ progress_bar {
+    id = "__timeout__"
+    left = 30%
+    top = 84%
+    width = 40%
+    height = 6
+    bar_style = "barra_*.png"
+    highlight_style = "barra_hl_*.png"
+    show_text = false
+}
+
++ label {
+    id = "__timeout__"
+    left = 30%
+    top = 84%-30
+    width = 40%
+    height = 22
+    text = "Iniciando automaticamente em %d s"
+    color = "#8c5c00"
+    font = "DejaVu Sans Regular 16"
+}
+
++ label {
+    left = 30%
+    top = 100%-48
+    width = 60%
+    height = 22
+    text = "↑ ↓  escolher     Enter  iniciar     E  editar     C  linha de comando"
+    color = "#5a6380"
+    font = "DejaVu Sans Regular 16"
+}

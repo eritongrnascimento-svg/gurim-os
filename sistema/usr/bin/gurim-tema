@@ -1,0 +1,175 @@
+#!/bin/bash
+# Gurim OS — aparência: escuro, claro ou troca automática dia/noite, em três acabamentos.
+#   gurim-tema escuro | claro | automatico
+#   gurim-tema vidro | fosco | opaco   acabamento:
+#        vidro  vidro com desfoque (Better Blur DX); o desfoque fica ligado na captura de
+#               tela (o KWin do Gurim corrige a piscada do OBS na NVIDIA)
+#        fosco  vidro fosco (quase opaco) com desfoque atrás
+#        opaco  sem transparência nem desfoque (temas globais "Gurim Escuro/Claro Opaco")
+#   gurim-tema --kvantum       só reaplica o Kvantum (conforme o acabamento e a placa)
+#   gurim-tema --sincronizar   no login: se o tema global foi trocado nas Configurações
+#                              (Opaco ou não), acerta o acabamento junto
+#   gurim-tema --avisar-apps   avisa os apps Qt abertos (Dolphin etc.) para recarregar estilo e cores
+#   gurim-tema restaurar       devolve toda a aparência do Gurim (depois de trocar o tema global,
+#                              o Kvantum, a decoração ou o tema GTK); não mexe nos painéis
+# Trocar o tema por aqui (e na troca automática dia/noite) nunca mexe nos painéis. Os temas globais
+# do Gurim trazem o layout do Gurim só para quem marca "Layout da área de trabalho" nas Configurações
+# do Plasma (tools/gerar-temas-layout.py); os layouts também são temas globais (org.gurim.layout-*).
+set -u
+CFG=${XDG_CONFIG_HOME:-$HOME/.config}
+EFEITOS=(better_blur_dx blur contrast)
+
+acab() { local a; a=$(cat "$CFG/gurim/acabamento" 2>/dev/null); echo "${a:-vidro}"; }
+suf() { [[ $(acab) == opaco ]] && echo -opaco; }   # sufixo dos temas globais
+
+kvantum() {   # kvantum [escuro|claro]; sem a cor, a do esquema de cores em uso
+    # Beta: o Kvantum é só o Flatpak (org.kde.KStyle.Kvantum, com QT_STYLE_OVERRIDE=kvantum nos apps
+    # Flatpak; hook 60). Ele não enxerga /usr/share/Kvantum: os temas do Gurim são copiados para
+    # ~/.config/Kvantum, que ele lê. Sem o estilo kvantum-dark, a variante escura é escolhida aqui.
+    # Fosco e opaco têm as variantes próprias.
+    local tema=Gurim cor=${1:-}
+    case $(acab) in fosco) tema=GurimFosco ;; opaco) tema=GurimOpaco ;; esac
+    [[ -e $CFG/gurim/blur-leve ]] && tema=GurimOpaco
+    if [[ -z $cor ]]; then
+        case $(kreadconfig6 --file kdeglobals --group General --key ColorScheme) in
+            *Escuro*|*Dark*|*dark*) cor=escuro ;; *) cor=claro ;;
+        esac
+    fi
+    mkdir -p "$CFG/Kvantum"
+    local d
+    for d in "$tema" "${tema}Dark"; do
+        [[ -d /usr/share/Kvantum/$d ]] && cp -rT "/usr/share/Kvantum/$d" "$CFG/Kvantum/$d"
+    done
+    [[ $cor == escuro ]] && tema+=Dark
+    kwriteconfig6 --file "$CFG/Kvantum/kvantum.kvconfig" --group General --key theme "$tema"
+}
+
+avisar_apps() {
+    # KGlobalSettings.notifyChange (0 = paleta, 2 = estilo): o plasma-integration recarrega
+    # o estilo Kvantum e as cores dos apps Qt já abertos. Sem isso o Dolphin às vezes ficava
+    # no tema anterior até ser reaberto.
+    local t
+    for t in 0 2; do
+        dbus-send --session --type=signal /KGlobalSettings org.kde.KGlobalSettings.notifyChange \
+            "int32:$t" int32:0 2>/dev/null || true
+    done
+}
+
+padroes_auto() {
+    kwriteconfig6 --file kdeglobals --group KDE --key DefaultDarkLookAndFeel "org.gurim.escuro$(suf)"
+    kwriteconfig6 --file kdeglobals --group KDE --key DefaultLightLookAndFeel "org.gurim.claro$(suf)"
+}
+
+desfoque() {   # desfoque ligado|desligado
+    local e
+    for e in "${EFEITOS[@]}"; do
+        if [[ $1 == desligado ]]; then
+            kwriteconfig6 --file kwinrc --group Plugins --key "${e}Enabled" false
+            qdbus6 org.kde.KWin /Effects org.kde.kwin.Effects.unloadEffect "$e" >/dev/null 2>&1 || true
+        else
+            kwriteconfig6 --file kwinrc --group Plugins --key "${e}Enabled" --delete
+            # o reconfigure do KWin não carrega de volta um efeito descarregado: carrega aqui os que
+            # ficam ligados pela configuração padrão do Gurim (/etc/xdg/kwinrc: o Better Blur DX)
+            if [[ $(kreadconfig6 --file kwinrc --group Plugins --key "${e}Enabled") == true ]]; then
+                qdbus6 org.kde.KWin /Effects org.kde.kwin.Effects.loadEffect "$e" >/dev/null 2>&1 || true
+            fi
+        fi
+    done
+    [[ $1 == ligado ]] && { GURIM_SINC=1 gurim-desempenho >/dev/null 2>&1 || true; }
+    qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
+}
+
+acabamento() {   # acabamento vidro|fosco|opaco [--sem-tema-global]
+    local antes; antes=$(acab)
+    mkdir -p "$CFG/gurim"
+    if [[ $1 == vidro ]]; then rm -f "$CFG/gurim/acabamento"; else echo "$1" > "$CFG/gurim/acabamento"; fi
+    if [[ $1 == opaco ]]; then desfoque desligado; else desfoque ligado; fi
+    kvantum
+    # opaco tem temas globais próprios (Plasma style sem transparência); vidro e fosco usam os
+    # mesmos (o Plasma escolhe o vidro ou o fosco conforme haja desfoque)
+    if [[ ${2:-} != --sem-tema-global && ( $antes == opaco || $1 == opaco ) ]]; then
+        padroes_auto
+        if [[ $(kreadconfig6 --file kdeglobals --group KDE --key AutomaticLookAndFeel) != true ]]; then
+            atual=$(kreadconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage)
+            case $atual in
+                org.gurim.escuro*) plasma-apply-lookandfeel --apply "org.gurim.escuro$(suf)" >/dev/null ;;
+                org.gurim.claro*)  plasma-apply-lookandfeel --apply "org.gurim.claro$(suf)" >/dev/null ;;
+            esac
+        fi
+    fi
+    avisar_apps
+    echo "Acabamento: $1. Apps já abertos podem precisar ser reabertos."
+}
+
+case ${1:-} in
+    vidro|fosco|opaco) acabamento "$1"; exit 0 ;;
+    --sincronizar)
+        atual=$(kreadconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage)
+        case $atual in
+            org.gurim.layout-*) ;;   # tema só de layout: a aparência é devolvida pelo gurim-tema-vigia
+            org.gurim.*-opaco) [[ $(acab) == opaco ]] || acabamento opaco --sem-tema-global ;;
+            org.gurim.*)       [[ $(acab) == opaco ]] && acabamento vidro --sem-tema-global ;;
+        esac
+        kvantum   # o tema claro/escuro mudou: a variante do Kvantum (apps Flatpak) acompanha
+        exit 0 ;;
+    escuro|claro)
+        kwriteconfig6 --file kdeglobals --group KDE --key AutomaticLookAndFeel false
+        kvantum "$1"
+        plasma-apply-lookandfeel --apply "org.gurim.$1$(suf)" >/dev/null
+        ;;
+    automatico|automático)
+        kvantum
+        padroes_auto
+        kwriteconfig6 --file kdeglobals --group KDE --key AutomaticLookAndFeel true
+        set -- automatico
+        ;;
+    --kvantum) kvantum; exit 0 ;;
+    --avisar-apps) avisar_apps; exit 0 ;;
+    restaurar)
+        modo=$(cat "$CFG/gurim/tema" 2>/dev/null || echo automatico)
+        case $modo in
+            escuro|claro) cor=$modo ;;
+            *) h=$(date +%H); modo=automatico
+               if (( 10#$h >= 7 && 10#$h < 18 )); then cor=claro; else cor=escuro; fi ;;
+        esac
+        lnf=org.gurim.$cor$(suf)
+        kvantum "$cor"
+        plasma-apply-lookandfeel --apply "$lnf" >/dev/null
+        # o que o tema global não guarda: estilo dos apps, decoração e botões, tema GTK
+        # beta: o Kvantum é só o Flatpak (apps Flatpak); os apps nativos ficam no Breeze
+        kwriteconfig6 --file kdeglobals --group KDE --key widgetStyle Breeze
+        # borda: Layan com a Gurim Shell; Gurim-Claro/Escuro com os painéis do Plasma (gurim_layout)
+        if command -v ilha >/dev/null && [[ $(kreadconfig6 --file gurimrc --group Ilha --key Ligada) != false ]]; then
+            biblioteca=org.kde.kwin.aurorae.v2; aurorae=Layan
+        else
+            biblioteca=org.kde.kwin.aurorae; aurorae=Gurim-Escuro; [[ $cor == claro ]] && aurorae=Gurim-Claro
+        fi
+        kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key library "$biblioteca"
+        kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key theme "__aurorae__svg__$aurorae"
+        # o lado escolhido no app Layout ([Janelas] Botoes no gurimrc); sem escolha, à esquerda.
+        # (ButtonsOnLeft vazio é justamente a escolha "direita": não serve de sinal de "sem escolha")
+        if [[ $(kreadconfig6 --file gurimrc --group Janelas --key Botoes) == direita ]]; then
+            kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnLeft ""
+            kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnRight IAX
+        elif [[ -z $(kreadconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnLeft) ]]; then
+            kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnLeft XIA
+            kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnRight ""
+        fi
+        qdbus6 org.kde.GtkConfig /GtkConfig org.kde.GtkConfig.setGtkTheme Breeze >/dev/null 2>&1 || true
+        /usr/lib/gurim/gurim-botoes-gtk
+        # tela de bloqueio com o fundo do Gurim
+        kwriteconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin org.kde.image
+        kwriteconfig6 --file kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image \
+            --group General --key Image file:///usr/share/wallpapers/Gurim-Mata/
+        qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
+        if [[ $modo == automatico ]]; then
+            padroes_auto
+            kwriteconfig6 --file kdeglobals --group KDE --key AutomaticLookAndFeel true
+        fi
+        set -- "$modo"
+        ;;
+    *) echo "uso: gurim-tema escuro|claro|automatico|vidro|fosco|opaco|restaurar|--avisar-apps" >&2; exit 1 ;;
+esac
+mkdir -p "$CFG/gurim"; echo "$1" > "$CFG/gurim/tema"
+avisar_apps
+echo "Aparência: ${1}. Apps já abertos podem precisar ser reabertos."

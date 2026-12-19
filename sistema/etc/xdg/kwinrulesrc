@@ -1,0 +1,20 @@
+# Gurim OS — regras padrão do KWin (o gurim-layout põe na lista do usuário quando ele tem regras próprias)
+[General]
+count=1
+rules=gurim-resolve
+
+# DaVinci Resolve: janela sem borda que abria no 2º monitor e não dava para mover. Ignora a posição
+# guardada pelo app (o script gurim-monitor-do-mouse leva ao monitor do mouse), não abre em tela
+# cheia e não prende o tamanho. Mover: Meta+arrastar, Meta+Shift+←/→ (outro monitor) ou Alt+F3.
+[gurim-resolve]
+Description=DaVinci Resolve (Gurim): abrir no monitor do mouse, mover e redimensionar
+wmclass=resolve
+wmclassmatch=2
+wmclasscomplete=false
+types=1
+ignoregeometry=true
+ignoregeometryrule=3
+fullscreen=false
+fullscreenrule=3
+strictgeometry=false
+strictgeometryrule=2

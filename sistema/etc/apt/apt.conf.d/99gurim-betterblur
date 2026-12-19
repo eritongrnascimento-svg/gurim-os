@@ -1,0 +1,3 @@
+// Gurim OS: desliga o Better Blur DX se o KWin for atualizado para outra versão
+// (ver /usr/lib/gurim/betterblur-guarda)
+DPkg::Post-Invoke { "if [ -x /usr/lib/gurim/betterblur-guarda ]; then /usr/lib/gurim/betterblur-guarda || true; fi"; };

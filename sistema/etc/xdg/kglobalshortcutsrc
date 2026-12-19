@@ -1,0 +1,5 @@
+# Gurim OS — atalhos garantidos (são os do KWin; aqui ficam como padrão do sistema)
+[kwin]
+Window to Next Screen=Meta+Shift+Right,Meta+Shift+Right,Mover janela para a próxima tela
+Window to Previous Screen=Meta+Shift+Left,Meta+Shift+Left,Mover janela para a tela anterior
+Window Operations Menu=Alt+F3,Alt+F3,Menu da janela

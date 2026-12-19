@@ -1,0 +1,5 @@
+// Gurim OS: reaplica a correção das janelas em branco do Plasma (Kirigami x Qt 6.10)
+// depois de qualquer instalação/atualização. Idempotente e silenciosa.
+// Kirigami 6.24+: a correção que vale é a das bibliotecas recompiladas (instalar-kirigami-corrigido).
+DPkg::Post-Invoke { "if [ -x /usr/lib/gurim/corrigir-kirigami ]; then /usr/lib/gurim/corrigir-kirigami --silencioso || true; fi"; };
+DPkg::Post-Invoke { "if [ -x /usr/lib/gurim/instalar-kirigami-corrigido ]; then /usr/lib/gurim/instalar-kirigami-corrigido --verificar || true; fi"; };

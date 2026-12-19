@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Emojis (ajudante de colar)
+Comment=Cola o emoji escolhido no app em foco
+Exec=/usr/libexec/gurim-colar
+NoDisplay=true
+X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input

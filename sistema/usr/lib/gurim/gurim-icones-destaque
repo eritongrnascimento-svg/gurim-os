@@ -1,0 +1,131 @@
+#!/usr/bin/python3
+"""Gurim OS: pastas do tema de ícones na cor de destaque do Plasma.
+
+As pastas do MacTahoe têm tons fixos de azul-claro. Este script cria, para cada variante do tema
+instalada (MacTahoe, MacTahoe-dark, MacTahoe-light), uma camada com o MESMO nome em
+~/.local/share/icons: o GTK e o KDE juntam as duas pastas e preferem a do usuário. Só as pastas
+padrão recoloridas ficam ali; o resto continua vindo do sistema. A claridade de cada tom é
+mantida (o visual suave continua), só o matiz e a saturação seguem o destaque.
+As variantes com nome de cor (red-folder-*, yellow-folder-* ...) não mudam.
+
+  gurim-icones-destaque            aplica com a cor de destaque atual (nada a fazer se já está)
+  gurim-icones-destaque --remover  volta às pastas originais
+Desligar de vez: GURIM_ICONES_DESTAQUE=0 em ~/.config/environment.d.
+Chamado pelo gurim-tema-vigia no login e quando a cor de destaque muda.
+"""
+import colorsys
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+TEMAS = ("MacTahoe", "MacTahoe-dark", "MacTahoe-light")
+SISTEMA = "/usr/share/icons"
+USUARIO = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "icons")
+PASTA = "places/scalable"
+MARCA = ".gurim-destaque"
+AZUIS = ("#88ccf2", "#7cc1ea", "#67b1de", "#56a1d3", "#46a2d7", "#60c0f0", "#83d4fb")
+VARIANTES = re.compile(r"^(yellow|red|purple|pink|orange|grey|green|blue)-")
+REF_S = colorsys.rgb_to_hls(*(int("56a1d3"[i:i + 2], 16) / 255 for i in (0, 2, 4)))[2]
+
+
+def destaque():
+    """Cor de destaque efetiva (o Plasma grava em Colors:Selection, já com o destaque aplicado)."""
+    try:
+        v = subprocess.run(["kreadconfig6", "--file", "kdeglobals", "--group", "Colors:Selection",
+                            "--key", "BackgroundNormal"], capture_output=True, text=True).stdout.strip()
+        r, g, b = (int(x) for x in v.split(",")[:3])
+        return r, g, b
+    except (OSError, ValueError):
+        return None
+
+
+def recolorir(hexa, acento):
+    r, g, b = (int(hexa[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    _h, luz, sat = colorsys.rgb_to_hls(r, g, b)
+    ah, _al, as_ = colorsys.rgb_to_hls(*(c / 255 for c in acento))
+    nova_sat = min(1.0, sat * (as_ / REF_S)) if REF_S else as_
+    nr, ng, nb = colorsys.hls_to_rgb(ah, luz, nova_sat)
+    return "#{:02x}{:02x}{:02x}".format(round(nr * 255), round(ng * 255), round(nb * 255))
+
+
+def nossa(destino):
+    return os.path.isfile(os.path.join(destino, MARCA))
+
+
+def remover():
+    for tema in TEMAS:
+        destino = os.path.join(USUARIO, tema)
+        if os.path.isdir(destino) and nossa(destino):
+            shutil.rmtree(destino)
+
+
+def aplicar(acento):
+    marca_txt = "%d,%d,%d\n" % acento
+    mapa = {a: recolorir(a, acento) for a in AZUIS}
+    padrao = re.compile("|".join(AZUIS), re.I)
+    mudou = False
+    for tema in TEMAS:
+        origem = os.path.join(SISTEMA, tema)
+        if not os.path.isdir(os.path.join(origem, PASTA)):
+            continue
+        destino = os.path.join(USUARIO, tema)
+        if os.path.exists(destino) and not nossa(destino):
+            print(f"{destino} existe e não é do Gurim: deixado como está", file=sys.stderr)
+            continue
+        try:
+            with open(os.path.join(destino, MARCA)) as f:
+                if f.read() == marca_txt:
+                    continue   # já está nessa cor
+        except OSError:
+            pass
+        tmp = destino + ".novo"
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(os.path.join(tmp, PASTA))
+        shutil.copy(os.path.join(origem, "index.theme"), tmp)
+        feitos = set()
+        dir_origem = os.path.join(origem, PASTA)
+        for nome in sorted(os.listdir(dir_origem)):
+            caminho = os.path.join(dir_origem, nome)
+            if os.path.islink(caminho) or not nome.endswith(".svg") or VARIANTES.match(nome):
+                continue
+            with open(caminho, encoding="utf-8", errors="surrogateescape") as f:
+                svg = f.read()
+            if not padrao.search(svg):
+                continue
+            svg = padrao.sub(lambda m: mapa[m.group(0).lower()], svg)
+            with open(os.path.join(tmp, PASTA, nome), "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.write(svg)
+            feitos.add(nome)
+        # atalhos (folder-download.svg -> ...) que apontam para uma pasta recolorida
+        for nome in os.listdir(dir_origem):
+            caminho = os.path.join(dir_origem, nome)
+            if os.path.islink(caminho) and os.path.basename(os.path.realpath(caminho)) in feitos:
+                os.symlink(os.path.basename(os.path.realpath(caminho)), os.path.join(tmp, PASTA, nome))
+        with open(os.path.join(tmp, MARCA), "w") as f:
+            f.write(marca_txt)
+        shutil.rmtree(destino, ignore_errors=True)
+        os.rename(tmp, destino)
+        mudou = True
+    return mudou
+
+
+def avisar():
+    # o KDE recarrega os ícones; apps GTK pegam ao reabrir
+    subprocess.run(["dbus-send", "--session", "--type=signal", "/KIconLoader",
+                    "org.kde.KIconLoader.iconChanged", "int32:0"], stderr=subprocess.DEVNULL)
+
+
+def main():
+    if "--remover" in sys.argv or os.environ.get("GURIM_ICONES_DESTAQUE") == "0":
+        remover()
+        avisar()
+        return
+    acento = destaque()
+    if acento and aplicar(acento):
+        avisar()
+
+
+if __name__ == "__main__":
+    main()

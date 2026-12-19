@@ -1,0 +1,391 @@
+{
+  "categorias": [
+    {
+      "id": "navegadores",
+      "titulo": "Navegadores",
+      "subtitulo": "O Google Chrome já vem marcado e vira o navegador padrão. Escolha outros se quiser.",
+      "itens": [
+        {
+          "id": "chrome",
+          "nome": "Google Chrome",
+          "desc": "Rápido, sincroniza com sua conta Google",
+          "icones": [
+            "google-chrome",
+            "chrome"
+          ],
+          "especial": "chrome",
+          "marcado": true,
+          "navegador": "google-chrome.desktop"
+        },
+        {
+          "id": "firefox",
+          "nome": "Firefox",
+          "desc": "Privacidade em primeiro lugar",
+          "icones": [
+            "firefox"
+          ],
+          "instalado": "firefox",
+          "apt": [
+            "firefox"
+          ],
+          "navegador": "firefox.desktop"
+        },
+        {
+          "id": "brave",
+          "nome": "Brave",
+          "desc": "Bloqueia anúncios e rastreadores",
+          "icones": [
+            "brave-browser",
+            "com.brave.Browser",
+            "brave"
+          ],
+          "flatpak": [
+            "com.brave.Browser"
+          ],
+          "navegador": "com.brave.Browser.desktop"
+        },
+        {
+          "id": "edge",
+          "nome": "Microsoft Edge",
+          "desc": "O navegador da Microsoft",
+          "icones": [
+            "microsoft-edge",
+            "com.microsoft.Edge"
+          ],
+          "flatpak": [
+            "com.microsoft.Edge"
+          ],
+          "navegador": "com.microsoft.Edge.desktop"
+        },
+        {
+          "id": "vivaldi",
+          "nome": "Vivaldi",
+          "desc": "Personalizável do jeito que você quiser",
+          "icones": [
+            "vivaldi",
+            "com.vivaldi.Vivaldi"
+          ],
+          "flatpak": [
+            "com.vivaldi.Vivaldi"
+          ],
+          "navegador": "com.vivaldi.Vivaldi.desktop"
+        },
+        {
+          "id": "opera",
+          "nome": "Opera",
+          "desc": "VPN grátis e barra lateral de apps",
+          "icones": [
+            "opera",
+            "com.opera.Opera"
+          ],
+          "flatpak": [
+            "com.opera.Opera"
+          ],
+          "navegador": "com.opera.Opera.desktop"
+        }
+      ]
+    },
+    {
+      "id": "escritorio",
+      "titulo": "Escritório",
+      "subtitulo": "Textos, planilhas e apresentações, compatíveis com arquivos do Microsoft Office.",
+      "itens": [
+        {
+          "id": "libreoffice",
+          "nome": "LibreOffice",
+          "desc": "Suíte completa e livre, em português",
+          "icones": [
+            "libreoffice-startcenter",
+            "libreoffice-main",
+            "libreoffice"
+          ],
+          "apt": [
+            "libreoffice-writer",
+            "libreoffice-calc",
+            "libreoffice-impress",
+            "libreoffice-gtk3",
+            "libreoffice-l10n-pt-br",
+            "hunspell-pt-br"
+          ]
+        },
+        {
+          "id": "onlyoffice",
+          "nome": "OnlyOffice",
+          "desc": "Visual parecido com o Microsoft Office",
+          "icones": [
+            "onlyoffice-desktopeditors",
+            "org.onlyoffice.desktopeditors"
+          ],
+          "flatpak": [
+            "org.onlyoffice.desktopeditors"
+          ]
+        },
+        {
+          "id": "wps",
+          "nome": "WPS Office",
+          "desc": "Leve, com abas e PDF integrado",
+          "icones": [
+            "wps-office2019-kprometheus",
+            "wps-office",
+            "com.wps.Office"
+          ],
+          "flatpak": [
+            "com.wps.Office"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "imagem",
+      "titulo": "Imagem e design",
+      "subtitulo": "Do retoque de fotos à ilustração profissional.",
+      "itens": [
+        {
+          "id": "gimp",
+          "nome": "GIMP",
+          "desc": "Edição de fotos avançada",
+          "icones": [
+            "gimp",
+            "org.gimp.GIMP"
+          ],
+          "apt": [
+            "gimp"
+          ]
+        },
+        {
+          "id": "krita",
+          "nome": "Krita",
+          "desc": "Pintura digital e ilustração",
+          "icones": [
+            "krita",
+            "org.kde.krita"
+          ],
+          "flatpak": [
+            "org.kde.krita"
+          ]
+        },
+        {
+          "id": "inkscape",
+          "nome": "Inkscape",
+          "desc": "Desenho vetorial, logos e SVG",
+          "icones": [
+            "inkscape",
+            "org.inkscape.Inkscape"
+          ],
+          "flatpak": [
+            "org.inkscape.Inkscape"
+          ]
+        },
+        {
+          "id": "pinta",
+          "nome": "Pinta",
+          "desc": "Simples como o Paint, mas com camadas",
+          "icones": [
+            "pinta",
+            "com.github.PintaProject.Pinta"
+          ],
+          "flatpak": [
+            "com.github.PintaProject.Pinta"
+          ]
+        },
+        {
+          "id": "darktable",
+          "nome": "Darktable",
+          "desc": "Revelação de fotos RAW",
+          "icones": [
+            "darktable",
+            "org.darktable.Darktable"
+          ],
+          "flatpak": [
+            "org.darktable.Darktable"
+          ]
+        },
+        {
+          "id": "upscayl",
+          "nome": "Upscayl",
+          "desc": "Aumenta a resolução de fotos com IA",
+          "icones": [
+            "org.upscayl.Upscayl",
+            "upscayl"
+          ],
+          "flatpak": [
+            "org.upscayl.Upscayl"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "jogos",
+      "titulo": "Jogos",
+      "subtitulo": "O Gurim OS foi feito para jogar. Escolha só a Steam ou o pacote completo.",
+      "exclusivo": true,
+      "itens": [
+        {
+          "id": "steam",
+          "nome": "Só a Steam",
+          "desc": "A Steam com Proton para rodar jogos do Windows",
+          "icones": [
+            "steam",
+            "com.valvesoftware.Steam"
+          ],
+          "flatpak": [
+            "com.valvesoftware.Steam"
+          ]
+        },
+        {
+          "id": "pacote-gamer",
+          "nome": "Steam + pacote gamer",
+          "desc": "Steam, Lutris, Heroic (Epic e GOG), ProtonUp-Qt, MangoHud e GameMode",
+          "icones": [
+            "applications-games",
+            "steam"
+          ],
+          "flatpak": [
+            "com.valvesoftware.Steam",
+            "net.lutris.Lutris",
+            "com.heroicgameslauncher.hgl",
+            "net.davidotek.pupgui2"
+          ],
+          "apt": [
+            "mangohud",
+            "gamemode"
+          ]
+        },
+        {
+          "id": "teclado-luz",
+          "nome": "Luz do teclado sempre acesa",
+          "desc": "Para teclados gamer cuja luz apaga sozinha (luz no Scroll Lock). Muda depois no Gurim Teclado",
+          "icones": [
+            "input-keyboard"
+          ],
+          "especial": "teclado-luz"
+        }
+      ]
+    },
+    {
+      "id": "midia",
+      "titulo": "Criação e mídia",
+      "subtitulo": "Grave, transmita, edite e converse.",
+      "itens": [
+        {
+          "id": "obs",
+          "nome": "OBS Studio",
+          "desc": "Gravação de tela e lives",
+          "icones": [
+            "com.obsproject.Studio",
+            "obs"
+          ],
+          "flatpak": [
+            "com.obsproject.Studio"
+          ],
+          "marcado": true
+        },
+        {
+          "id": "kdenlive",
+          "nome": "Kdenlive",
+          "desc": "Edição de vídeo",
+          "icones": [
+            "kdenlive",
+            "org.kde.kdenlive"
+          ],
+          "flatpak": [
+            "org.kde.kdenlive"
+          ]
+        },
+        {
+          "id": "discord",
+          "nome": "Discord",
+          "desc": "Voz e chat com os amigos",
+          "icones": [
+            "discord",
+            "com.discordapp.Discord"
+          ],
+          "flatpak": [
+            "com.discordapp.Discord"
+          ]
+        },
+        {
+          "id": "spotify",
+          "nome": "Spotify",
+          "desc": "Música e podcasts",
+          "icones": [
+            "spotify",
+            "spotify-client",
+            "com.spotify.Client"
+          ],
+          "flatpak": [
+            "com.spotify.Client"
+          ]
+        },
+        {
+          "id": "audacity",
+          "nome": "Audacity",
+          "desc": "Gravação e edição de áudio",
+          "icones": [
+            "audacity",
+            "org.audacityteam.Audacity"
+          ],
+          "flatpak": [
+            "org.audacityteam.Audacity"
+          ]
+        },
+        {
+          "id": "drift",
+          "nome": "Drift",
+          "desc": "Edição e exportação de vídeo simples",
+          "icones": [
+            "org.cutwire.Drift",
+            "drift"
+          ],
+          "flatpak": [
+            "org.cutwire.Drift"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "videos",
+      "titulo": "Players de vídeo",
+      "subtitulo": "O Gurim OS já tem um player único de vídeo e música: o Gurim Player. Instale outro só se quiser.",
+      "aviso": "Não precisa instalar nada aqui: o Gurim Player já abre vídeos e músicas. Estes players são opcionais.",
+      "itens": [
+        {
+          "id": "haruna",
+          "nome": "Haruna",
+          "desc": "Player de vídeo do KDE, baseado no mpv",
+          "icones": [
+            "org.kde.haruna",
+            "haruna"
+          ],
+          "flatpak": [
+            "org.kde.haruna"
+          ]
+        },
+        {
+          "id": "mpv",
+          "nome": "mpv",
+          "desc": "Leve e minimalista, controlado pelo teclado",
+          "icones": [
+            "mpv",
+            "io.mpv.Mpv"
+          ],
+          "flatpak": [
+            "io.mpv.Mpv"
+          ]
+        },
+        {
+          "id": "celluloid",
+          "nome": "Celluloid",
+          "desc": "Visual simples, também baseado no mpv",
+          "icones": [
+            "io.github.celluloid_player.Celluloid",
+            "celluloid"
+          ],
+          "flatpak": [
+            "io.github.celluloid_player.Celluloid"
+          ]
+        }
+      ]
+    }
+  ]
+}

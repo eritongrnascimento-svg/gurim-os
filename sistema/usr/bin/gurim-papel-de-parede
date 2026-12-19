@@ -1,0 +1,7 @@
+#!/bin/bash
+# Define a imagem como papel de parede do Plasma.
+# Uso: gurim-papel-de-parede <imagem>
+img=$(readlink -f -- "${1:?informe a imagem}")
+[[ -f $img ]] || { notify-send -i dialog-error "Papel de parede" "Arquivo não encontrado."; exit 1; }
+plasma-apply-wallpaperimage "$img" >/dev/null \
+    && notify-send -a "Gurim OS" -i preferences-desktop-wallpaper "Papel de parede" "$(basename -- "$img")"

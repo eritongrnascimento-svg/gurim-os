@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim — ajuste de desempenho gráfico
+Exec=/usr/bin/gurim-desempenho
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-autostart-phase=0

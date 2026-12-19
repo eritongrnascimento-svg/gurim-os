@@ -1,0 +1,33 @@
+#!/bin/bash
+# Gurim OS — guarda do Better Blur DX. Roda depois de cada operação do dpkg.
+# O efeito só funciona no KWin exato para o qual foi compilado: se o KWin mudou
+# de versão, o efeito é tirado do caminho (o KWin não o carrega mais) e o
+# desfoque nativo do KWin volta a ser o padrão do sistema. Se a versão voltar a
+# bater (ou o pacote for recompilado), tudo é restaurado.
+D=/usr/lib/gurim/betterblur
+P=/usr/lib/x86_64-linux-gnu/qt6/plugins
+[[ -d $D ]] || exit 0
+desligados=0
+for kwin in kwin-wayland kwin-x11; do
+    case $kwin in
+        kwin-wayland) so=$P/kwin/effects/plugins/better_blur_dx.so ;;
+        kwin-x11)     so=$P/kwin-x11/effects/plugins/better_blur_dx.so ;;
+    esac
+    guardado=$D/desligado-$kwin.so
+    esperada=$(cat "$D/$kwin.versao" 2>/dev/null)
+    atual=$(dpkg-query -W -f='${db:Status-Abbrev}|${Version}' "$kwin" 2>/dev/null)
+    [[ $atual == ii* ]] || continue   # essa sessão (Wayland ou X11) não está instalada
+    atual=${atual#*|}
+    if [[ -n $esperada && $atual == "$esperada" ]]; then
+        [[ -f $guardado && ! -f $so ]] && mv "$guardado" "$so"
+    else
+        [[ -f $so ]] && mv "$so" "$guardado"
+        desligados=$((desligados + 1))
+    fi
+done
+# Padrão do sistema: Better Blur DX no lugar do desfoque nativo, ou o nativo de volta
+if (( desligados )); then nativo=true; else nativo=false; fi
+if command -v kwriteconfig6 >/dev/null; then
+    kwriteconfig6 --file /etc/xdg/kwinrc --group Plugins --key blurEnabled "$nativo"
+fi
+exit 0

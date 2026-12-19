@@ -1,0 +1,301 @@
+#!/bin/bash
+# Gurim OS — detecção de GPU, drivers e ajustes para jogos/OBS.
+#
+#   gurim-gpu detectar          mostra as placas e o que seria feito (JSON com --json)
+#   gurim-gpu aplicar           instala o driver e aplica os ajustes (root)
+#   gurim-gpu ajustes           só os ajustes (sem instalar driver) (root)
+#   gurim-gpu --primeiro-boot   usado pelo serviço do primeiro boot: aplica e avisa o usuário
+#
+# NVIDIA  Turing (RTX 20/GTX 16) em diante: driver aberto mais recente do Ubuntu (DKMS);
+#         Maxwell/Pascal: ramo 580 (último com suporte). DLSS/NVAPI e ray tracing no Proton,
+#         cache de shaders grande, PAT, memória de vídeo preservada na suspensão, persistência.
+# AMD     Mesa mais recente: PPA kisak-mesa se existir para esta base (senão o Mesa do Ubuntu),
+#         Vulkan 32/64 bits, VA-API para o OBS, ACO e glthread.
+# Intel   Mesa + VA-API (intel-media-va-driver-non-free) para o OBS.
+set -uo pipefail
+export DEBIAN_FRONTEND=noninteractive
+LOG=/var/log/gurim-gpu.log
+ENV=/etc/environment.d/90-gurim-gpu.conf
+MODPROBE=/etc/modprobe.d/gurim-nvidia.conf
+MARCA=/var/lib/gurim/gpu-configurada
+
+msg() { printf '%s\n' "$*"; printf '[%(%F %T)T] %s\n' -1 "$*" >> "$LOG" 2>/dev/null; }
+
+placas() {   # "fabricante device_id descrição" por linha
+    lspci -nn -d ::0300 2>/dev/null; lspci -nn -d ::0302 2>/dev/null; lspci -nn -d ::0380 2>/dev/null
+}
+
+vendor_de() {
+    local l=$1
+    case $l in
+        *"[10de:"*) echo nvidia ;;
+        *"[1002:"*) echo amd ;;
+        *"[8086:"*) echo intel ;;
+        *) echo outro ;;
+    esac
+}
+
+nvidia_geracao() {   # moderna (Turing+, módulo aberto) ou legado
+    local id=$((16#$1))
+    # Turing começa em 0x1E00 (TU102); 0x1F/0x21/0x22+ = Turing/Ampere/Ada/Blackwell
+    if (( id >= 0x1e00 )); then echo moderna; else echo legado; fi
+}
+
+ultimo_pacote() {   # ultimo_pacote <regex>: maior versão disponível que não é transicional
+    apt-cache search --names-only "$1" 2>/dev/null | awk '{print $1}' | sort -V -r | while read -r p; do
+        apt-cache show "$p" 2>/dev/null | grep -qi 'transitional' && continue
+        echo "$p"; break
+    done
+}
+
+detectar() {
+    local json=${1:-}
+    local saida=() l v id
+    while IFS= read -r l; do
+        [[ -z $l ]] && continue
+        v=$(vendor_de "$l")
+        id=$(grep -oP '\[[0-9a-f]{4}:\K[0-9a-f]{4}(?=\])' <<<"$l" | tail -1)
+        local plano=""
+        case $v in
+            nvidia)
+                if [[ $(nvidia_geracao "$id") == moderna ]]; then
+                    plano=$(ultimo_pacote '^nvidia-driver-[0-9]+-open$')
+                else
+                    plano=nvidia-driver-580
+                fi ;;
+            amd)   plano="mesa (mais recente)" ;;
+            intel) plano="mesa + intel-media-va-driver" ;;
+        esac
+        local nome=${l#*: }
+        if [[ -n $json ]]; then
+            saida+=("{\"fabricante\":\"$v\",\"id\":\"$id\",\"nome\":\"${nome//\"/}\",\"plano\":\"$plano\"}")
+        else
+            printf '%-7s %s\n        → %s\n' "$v" "$nome" "${plano:-nada a fazer}"
+        fi
+    done < <(placas)
+    if [[ -n $json ]]; then
+        local carregado
+        carregado=$(cat /proc/driver/nvidia/version 2>/dev/null | grep -oP '\s\K[0-9]{3}\.[0-9]+(\.[0-9]+)?(?=\s)' | head -1)
+        printf '{"placas":[%s],"nvidia_carregado":"%s","secure_boot":"%s"}\n' \
+            "$(IFS=,; echo "${saida[*]}")" "$carregado" \
+            "$(mokutil --sb-state 2>/dev/null | grep -q enabled && echo ligado || echo desligado)"
+    fi
+}
+
+apt_instalar() {
+    apt-get install -y -q --no-install-recommends "$@" >> "$LOG" 2>&1
+}
+
+# ------------------------------------------------------------------ NVIDIA
+nvidia_driver() {
+    local id=$1 pacote serie
+    if [[ $(nvidia_geracao "$id") == moderna ]]; then
+        pacote=$(ultimo_pacote '^nvidia-driver-[0-9]+-open$')
+    else
+        pacote=nvidia-driver-580
+    fi
+    [[ -n $pacote ]] || { msg "nenhum driver NVIDIA disponível no repositório"; return 1; }
+    serie=$(grep -oP '[0-9]+' <<<"$pacote" | head -1)
+    # Módulos pré-compilados e assinados do Ubuntu (Secure Boot ok, sem compilar);
+    # DKMS só se eles não existirem para este kernel.
+    local modulos=linux-modules-nvidia-$serie-generic
+    [[ $pacote == *-open ]] && modulos=linux-modules-nvidia-$serie-open-generic
+    if dpkg -s "$pacote" >/dev/null 2>&1; then
+        msg "NVIDIA: $pacote já instalado"
+        # Veio da ISO (instalador, sem internet): faltam as bibliotecas 32 bits da Steam
+        if ! dpkg -s "libnvidia-gl-$serie:i386" >/dev/null 2>&1; then
+            msg "NVIDIA: instalando as bibliotecas 32 bits para a Steam"
+            dpkg --add-architecture i386
+            apt-get update -q >> "$LOG" 2>&1
+            apt_instalar "libnvidia-gl-$serie:i386" || msg "aviso: bibliotecas 32 bits não instaladas (ver $LOG)"
+        fi
+    else
+        msg "NVIDIA: instalando $pacote e bibliotecas 32 bits para a Steam"
+        dpkg --add-architecture i386
+        apt-get update -q >> "$LOG" 2>&1
+        if apt-cache show "linux-modules-nvidia-${serie}$([[ $pacote == *-open ]] && echo -open)-$(uname -r)" >/dev/null 2>&1; then
+            apt_instalar "$pacote" "$modulos" "libnvidia-gl-$serie:i386" \
+                || { msg "falha ao instalar $pacote (ver $LOG)"; return 1; }
+        else
+            apt_instalar "$pacote" "linux-headers-$(uname -r)" linux-headers-generic \
+                "libnvidia-gl-$serie:i386" || { msg "falha ao instalar $pacote (ver $LOG)"; return 1; }
+        fi
+    fi
+    # módulo compilado para todos os kernels instalados?
+    if command -v dkms >/dev/null && dkms status 2>/dev/null | grep -qi 'nvidia.*error\|nvidia.*failed'; then
+        msg "AVISO: o DKMS falhou para algum kernel — veja 'dkms status'"
+    fi
+}
+
+nvidia_ajustes() {
+    cat > "$MODPROBE" <<'EOF'
+# Gurim OS (gurim-gpu): NVIDIA
+# Modeset + framebuffer do driver: Wayland, sem tela preta na passagem do boot
+options nvidia_drm modeset=1 fbdev=1
+# Memória de vídeo preservada na suspensão (sem tela preta/janelas corrompidas ao voltar)
+options nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var/tmp
+# PAT: mapeamento de memória mais rápido; sem zerar memória do sistema a cada alocação
+options nvidia NVreg_UsePageAttributeTable=1 NVreg_InitializeSystemMemoryAllocations=0
+EOF
+    mkdir -p "$(dirname "$ENV")"
+    cat > "$ENV" <<'EOF'
+# Gurim OS (gurim-gpu): NVIDIA
+# Cache de shaders grande e permanente: sem recompilar (e travar) a cada sessão
+__GL_SHADER_DISK_CACHE=1
+__GL_SHADER_DISK_CACHE_SIZE=12000000000
+__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
+# DLSS, Reflex e NVAPI nos jogos do Proton; ray tracing (DXR) no vkd3d-proton
+PROTON_ENABLE_NVAPI=1
+DXVK_ENABLE_NVAPI=1
+VKD3D_CONFIG=dxr11,dxr
+PROTON_HIDE_NVIDIA_GPU=0
+# Sem "travadinhas" de vsync duplo: o KWin já sincroniza
+__GL_MaxFramesAllowed=1
+# (sem KWIN_DRM_NO_DIRECT_SCANOUT: não resolvia o pisca do OBS, que vinha da captura do KWin e é
+# corrigido no KWin do Gurim, e tirava o direct scanout dos jogos em tela cheia)
+EOF
+    systemctl enable nvidia-suspend.service nvidia-resume.service nvidia-hibernate.service >/dev/null 2>&1 || true
+    systemctl enable --now nvidia-persistenced.service >/dev/null 2>&1 || true
+    msg "NVIDIA: ajustes aplicados ($MODPROBE, $ENV)"
+}
+
+# ------------------------------------------------------------------ AMD / Intel
+mesa_recente() {
+    local codinome
+    codinome=$(. /etc/os-release; echo "${UBUNTU_CODENAME:-}")
+    [[ -n $codinome ]] || return 0
+    if ! ls /etc/apt/sources.list.d/ 2>/dev/null | grep -q kisak; then
+        if curl -fsI "https://ppa.launchpadcontent.net/kisak/kisak-mesa/ubuntu/dists/$codinome/Release" >/dev/null 2>&1; then
+            msg "AMD/Intel: ativando o PPA kisak-mesa (Mesa estável mais recente) para $codinome"
+            add-apt-repository -y ppa:kisak/kisak-mesa >> "$LOG" 2>&1 || msg "aviso: não consegui adicionar o PPA"
+        else
+            msg "AMD/Intel: PPA kisak-mesa ainda não existe para $codinome; mantendo o Mesa do Ubuntu"
+        fi
+    fi
+    dpkg --add-architecture i386
+    apt-get update -q >> "$LOG" 2>&1
+    apt_instalar mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1-mesa-dri libgl1-mesa-dri:i386 \
+        mesa-va-drivers vainfo vulkan-tools >> "$LOG" 2>&1 || msg "aviso: parte do Mesa não instalou (ver $LOG)"
+    apt-get -y -q dist-upgrade >> "$LOG" 2>&1 || true
+}
+
+amd_ajustes() {
+    mkdir -p "$(dirname "$ENV")"
+    cat > "$ENV" <<'EOF'
+# Gurim OS (gurim-gpu): AMD
+# Vulkan pelo RADV (Mesa) com o compilador ACO; OpenGL com thread dedicada
+AMD_VULKAN_ICD=RADV
+mesa_glthread=true
+# Cache de shaders do Mesa maior (padrão 1 GB)
+MESA_SHADER_CACHE_MAX_SIZE=12G
+# OBS e players: decodificação/codificação por VA-API
+LIBVA_DRIVER_NAME=radeonsi
+EOF
+    msg "AMD: ajustes aplicados ($ENV)"
+}
+
+intel_ajustes() {
+    apt_instalar intel-media-va-driver-non-free >> "$LOG" 2>&1 || true
+    mkdir -p "$(dirname "$ENV")"
+    printf '# Gurim OS (gurim-gpu): Intel\nmesa_glthread=true\nMESA_SHADER_CACHE_MAX_SIZE=4G\nLIBVA_DRIVER_NAME=iHD\n' > "$ENV"
+    msg "Intel: ajustes aplicados ($ENV)"
+}
+
+# ------------------------------------------------------------------ energia da NVIDIA
+# Pelo NVML (nvidia-smi): funciona no Wayland, onde o PowerMizer do nvidia-settings não
+# muda o modo. Nada fica forçado: o clock continua subindo só quando a placa é exigida.
+# Modos: equilibrado (padrão da placa), desempenho (só o limite de energia no máximo: mais
+# folga quando o jogo exige; parada, a placa economiza igual), economia (limite de energia
+# em 75% do padrão). O modo salvo volta a cada boot (gurim-gpu-energia.service); o modo
+# jogo do gurim-nucleos usa "desempenho" só enquanto há jogo aberto.
+ENERGIA_CONF=/etc/gurim/gpu-energia
+numero() { [[ $1 =~ ^[0-9]+(\.[0-9]+)?$ ]]; }
+
+nvidia_energia() {
+    local modo=$1 salvar=${2:-sim} idx padrao minimo maximo alvo r=0
+    command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 \
+        || { msg "energia: driver NVIDIA não carregado"; return 1; }
+    nvidia-smi -pm 1 >/dev/null 2>&1 || true     # mantém os ajustes enquanto a placa está ociosa
+    while IFS=',' read -r idx padrao minimo maximo; do
+        idx=${idx// /}; padrao=${padrao// /}; minimo=${minimo// /}; maximo=${maximo// /}
+        case $modo in
+            desempenho)
+                numero "$maximo" && { nvidia-smi -i "$idx" -pl "$maximo" >/dev/null 2>&1 || r=1; }
+                # clock livre: sobe quando o jogo exige, cai quando a placa fica ociosa
+                nvidia-smi -i "$idx" -rgc >/dev/null 2>&1 || true ;;
+            economia)
+                if numero "$padrao"; then
+                    alvo=$(awk -v p="$padrao" -v m="$minimo" 'BEGIN { a = p * 0.75; if (m+0 > a) a = m; printf "%.0f", a }')
+                    nvidia-smi -i "$idx" -pl "$alvo" >/dev/null 2>&1 || r=1
+                fi
+                nvidia-smi -i "$idx" -rgc >/dev/null 2>&1 || true ;;
+            equilibrado)
+                numero "$padrao" && { nvidia-smi -i "$idx" -pl "$padrao" >/dev/null 2>&1 || r=1; }
+                nvidia-smi -i "$idx" -rgc >/dev/null 2>&1 || true ;;
+            *) echo "modo inválido: $modo (equilibrado|desempenho|economia)" >&2; return 2 ;;
+        esac
+    done < <(nvidia-smi --query-gpu=index,power.default_limit,power.min_limit,power.max_limit \
+                        --format=csv,noheader,nounits)
+    if [[ $salvar == sim ]]; then
+        mkdir -p "$(dirname "$ENERGIA_CONF")"; echo "$modo" > "$ENERGIA_CONF"
+    fi
+    (( r == 0 )) && msg "energia da GPU: $modo" \
+                 || msg "energia da GPU: $modo (parte dos ajustes não é suportada por esta placa)"
+}
+
+energia_estado() {
+    echo "Modo salvo: $(cat "$ENERGIA_CONF" 2>/dev/null || echo equilibrado)"
+    command -v nvidia-smi >/dev/null || { echo "nvidia-smi ausente"; return 0; }
+    nvidia-smi --query-gpu=name,driver_version,pstate,temperature.gpu,utilization.gpu,power.draw,power.limit,power.max_limit,clocks.gr,clocks.max.graphics,clocks.mem,fan.speed \
+               --format=csv 2>/dev/null | sed 's/, /\t/g' | column -t -s $'\t' 2>/dev/null \
+        || echo "driver NVIDIA não carregado"
+}
+
+# ------------------------------------------------------------------ comandos
+aplicar() {
+    local so_ajustes=${1:-}
+    [[ $EUID -eq 0 ]] || { echo "rode como root: pkexec gurim-gpu aplicar" >&2; exit 1; }
+    mkdir -p /var/lib/gurim
+    local l v id tem_nvidia="" tem_amd="" tem_intel=""
+    while IFS= read -r l; do
+        v=$(vendor_de "$l"); id=$(grep -oP '\[[0-9a-f]{4}:\K[0-9a-f]{4}(?=\])' <<<"$l" | tail -1)
+        case $v in
+            nvidia) tem_nvidia=$id ;; amd) tem_amd=1 ;; intel) tem_intel=1 ;;
+        esac
+    done < <(placas)
+    # Placa dedicada manda nos ajustes; híbridos (Intel/AMD + NVIDIA) ganham os da NVIDIA
+    if [[ -n $tem_nvidia ]]; then
+        [[ -n $so_ajustes ]] || nvidia_driver "$tem_nvidia"
+        nvidia_ajustes
+    elif [[ -n $tem_amd ]]; then
+        [[ -n $so_ajustes ]] || mesa_recente
+        amd_ajustes
+    elif [[ -n $tem_intel ]]; then
+        [[ -n $so_ajustes ]] || mesa_recente
+        intel_ajustes
+    else
+        msg "nenhuma GPU reconhecida"
+    fi
+    update-initramfs -u >> "$LOG" 2>&1 || msg "aviso: update-initramfs falhou (ver $LOG)"
+    date -Is > "$MARCA"
+    msg "Pronto. Reinicie para usar o driver e os ajustes."
+}
+
+case ${1:-detectar} in
+    detectar) detectar "${2:-}" ;;
+    --json) detectar json ;;
+    aplicar) aplicar ;;
+    ajustes) aplicar so ;;
+    --primeiro-boot)
+        [[ -e $MARCA ]] && exit 0
+        # sem internet: só os ajustes; o driver fica para quando houver rede
+        if curl -fsI --max-time 8 http://archive.ubuntu.com >/dev/null 2>&1; then aplicar; else aplicar so; rm -f "$MARCA"; fi ;;
+    energia)
+        case ${2:-estado} in
+            estado) energia_estado ;;
+            salvo) [[ -f $ENERGIA_CONF ]] && nvidia_energia "$(cat "$ENERGIA_CONF")" nao ;;
+            *) [[ $EUID -eq 0 ]] || { echo "rode como root: pkexec gurim-gpu energia ${2}" >&2; exit 1; }
+               nvidia_energia "$2" "$([[ ${3:-} == --temporario ]] && echo nao || echo sim)" ;;
+        esac ;;
+    *) echo "uso: gurim-gpu detectar|--json|aplicar|ajustes|energia [estado|equilibrado|desempenho|economia]" >&2; exit 2 ;;
+esac

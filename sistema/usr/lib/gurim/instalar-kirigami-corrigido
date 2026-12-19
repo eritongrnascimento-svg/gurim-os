@@ -1,0 +1,81 @@
+#!/bin/bash
+# Gurim OS — instala as bibliotecas do Kirigami recompiladas com a correção das janelas em
+# branco (tools/compilar-kirigami.sh) no lugar das do Ubuntu, por dpkg-divert: as originais
+# ficam em /usr/lib/gurim/kirigami-ubuntu/ (fora da pasta de bibliotecas: lá o ldconfig
+# apontaria o .so.6 para a cópia guardada, que "parece" mais nova pelo nome). Quando o Ubuntu trouxer um Kirigami de outra versão, os
+# arquivos dele têm outro nome (.so.X.Y.Z) e passam a valer sozinhos; os nossos ficam sem uso.
+# Uso (root): instalar-kirigami-corrigido <pasta com as libs e o arquivo versao>
+#             instalar-kirigami-corrigido --verificar   (gatilho do APT, depois de cada atualização)
+#             instalar-kirigami-corrigido --desfazer
+set -euo pipefail
+LIBDIR=/usr/lib/x86_64-linux-gnu
+LIBS=(libKirigamiTemplates libKirigamiControls)
+GUARDA=/usr/lib/gurim/kirigami-ubuntu
+
+desviar_de_volta() {   # desfaz o desvio de $1 e devolve a original do Ubuntu ao lugar
+    local alvo=$1
+    dpkg-divert --list "$alvo" | grep -q . || return 0
+    rm -f "$alvo"
+    dpkg-divert --quiet --local --rename --remove "$alvo"
+}
+
+if [[ ${1:-} == --verificar ]]; then
+    # Depois de cada atualização (/etc/apt/apt.conf.d/99gurim-kirigami):
+    #  - mesma versão do Kirigami (recompilação do Ubuntu): o dpkg grava a dele na guarda e a
+    #    nossa continua; aqui só se confere o link .so.6 e reinstala se algo a tirou do lugar;
+    #  - versão nova: a correção compilada não serve; avisa (o Gurim publica uma nova).
+    P=/usr/lib/gurim/kirigami
+    [[ -f $P/versao ]] || exit 0
+    ver=$(cat "$P/versao")
+    instalada=$(dpkg-query -W -f='${Version}' libkirigami6 2>/dev/null | sed 's/-[^-]*$//')
+    if [[ $instalada != "$ver" ]]; then
+        msg="Kirigami atualizado para $instalada; a correção do Gurim é da $ver. Se as configurações de widgets abrirem vazias, atualize o Gurim OS."
+        echo "Gurim OS: $msg"
+        logger -t gurim-kirigami "$msg" 2>/dev/null || true
+        exit 0
+    fi
+    ok=1
+    for lib in "${LIBS[@]}"; do
+        [[ $(readlink "$LIBDIR/$lib.so.6") == "$lib.so.$ver" ]] && cmp -s "$P/$lib.so.$ver" "$LIBDIR/$lib.so.$ver" || ok=0
+    done
+    ((ok)) && exit 0
+    echo "Gurim OS: reaplicando o Kirigami corrigido"
+    exec "$0" "$P"
+fi
+
+if [[ ${1:-} == --desfazer ]]; then
+    for lib in "${LIBS[@]}"; do
+        for d in $(dpkg-divert --list "$LIBDIR/$lib.so.*" | awk '{print $4}'); do
+            desviar_de_volta "$d"
+        done
+    done
+    ldconfig
+    echo "Kirigami do Ubuntu de volta."
+    exit 0
+fi
+
+P=${1:?uso: instalar-kirigami-corrigido <pasta>}
+ver=$(cat "$P/versao")
+instalada=$(dpkg-query -W -f='${Version}' libkirigami6 | sed 's/-[^-]*$//')
+if [[ $ver != "$instalada" ]]; then
+    echo "Kirigami instalado é $instalada e o corrigido é $ver: nada a fazer."
+    exit 0
+fi
+for lib in "${LIBS[@]}"; do
+    alvo=$LIBDIR/$lib.so.$ver
+    [[ -f $P/$lib.so.$ver ]] || { echo "ERRO: falta $P/$lib.so.$ver"; exit 1; }
+    guardada=$GUARDA/$lib.so.$ver
+    if ! dpkg-divert --list "$alvo" | grep -q "$guardada"; then
+        desviar_de_volta "$alvo"   # desvio antigo (.ubuntu ao lado) da primeira versão deste script
+        mkdir -p "$GUARDA"
+        dpkg-divert --quiet --local --rename --divert "$guardada" --add "$alvo"
+    fi
+    install -m644 "$P/$lib.so.$ver" "$alvo.gurim-novo"
+    mv -f "$alvo.gurim-novo" "$alvo"   # troca atômica: apps abertos não pegam arquivo pela metade
+done
+ldconfig
+for lib in "${LIBS[@]}"; do
+    [[ $(readlink "$LIBDIR/$lib.so.6") == "$lib.so.$ver" ]] \
+        || { echo "ERRO: $lib.so.6 aponta para $(readlink "$LIBDIR/$lib.so.6")"; exit 1; }
+done
+echo "Kirigami $ver corrigido instalado (originais em $GUARDA)."

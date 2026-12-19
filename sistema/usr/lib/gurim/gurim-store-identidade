@@ -1,0 +1,105 @@
+#!/bin/bash
+# Gurim OS — a loja (pacote gurim-store; até a 0.7.1 se chamava lume-store) aparece como "Gurim Store", com o ícone G, em qualquer tema de
+# ícones e depois de cada instalação/atualização do pacote (gatilho /etc/apt/apt.conf.d/99gurim-loja).
+#
+# Arquivos do pacote trocados por dpkg-divert: o dpkg grava as versões dele em
+# /usr/share/gurim/lume-store-original/ (inclusive num "dpkg -i" direto) e as do Gurim ficam no lugar.
+#   - lume-store.desktop: gerado de novo a cada execução a partir do original do pacote (Exec, Icon e
+#     o resto seguem o pacote; só Name/Comment viram os da Gurim Store);
+#   - ícones io.github.eritongrnascimento_svg.LumeStore (PNG de qualquer tamanho e SVG scalable): o G.
+# Sem a loja instalada (removida), desfaz os desvios e apaga as cópias do Gurim.
+#   gurim-store-identidade              aplica (idempotente, silencioso quando já está certo)
+#   gurim-store-identidade --desfazer   volta tudo ao que o pacote traz
+# DPKG_ROOT=<raiz> faz tudo numa raiz de teste (o dpkg-divert/dpkg-query também usam essa variável).
+set -euo pipefail
+export LC_ALL=C   # a saída do dpkg-divert é traduzida; o script lê a em inglês
+R=${DPKG_ROOT:-}
+# o pacote que tem os arquivos: gurim-store (0.7.2+) ou o lume-store antigo (o "lume-store" 0.7.2+ é só transição)
+PACOTE=gurim-store
+for p in gurim-store lume-store; do
+    if dpkg-query -L "$p" 2>/dev/null | grep -qx /usr/bin/lume-store; then PACOTE=$p; break; fi
+done
+ICONE=io.github.eritongrnascimento_svg.LumeStore
+DESK=/usr/share/applications/lume-store.desktop
+SVG=/usr/share/icons/hicolor/scalable/apps/$ICONE.svg
+ORIG=/usr/share/gurim/lume-store-original
+LOGOS=/usr/share/gurim/logos
+NOME="Gurim Store"
+COMENTARIO="Loja de aplicativos do Gurim OS: APT e Flatpak"
+mudou=0
+
+desviado() { dpkg-divert --listpackage "$1" 2>/dev/null | grep -q .; }
+
+desviar() {   # o arquivo do pacote vai para $ORIG<caminho>; o lugar fica para a versão do Gurim
+    local f=$1
+    desviado "$f" && return 0
+    mkdir -p "$R$ORIG$(dirname "$f")"
+    dpkg-divert --local --quiet --rename --divert "$ORIG$f" --add "$f"
+    mudou=1
+}
+
+gravar_se_diferente() {   # gravar_se_diferente <origem> <destino>
+    if ! cmp -s "$1" "$R$2"; then
+        mkdir -p "$(dirname "$R$2")"
+        install -m644 "$1" "$R$2.gurim-tmp" && mv -f "$R$2.gurim-tmp" "$R$2"
+        mudou=1
+    fi
+}
+
+atualizar_caches() {
+    ((mudou)) || return 0
+    command -v gtk-update-icon-cache >/dev/null && [[ -z $R ]] \
+        && gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true
+    touch "$R/usr/share/icons/hicolor" "$R/usr/share/applications" 2>/dev/null || true
+    command -v update-desktop-database >/dev/null && [[ -z $R ]] \
+        && update-desktop-database -q /usr/share/applications 2>/dev/null || true
+}
+
+desfazer() {
+    local d
+    while read -r d; do
+        [[ -n $d ]] || continue
+        rm -f "$R$d"
+        dpkg-divert --local --quiet --rename --remove "$d"
+        mudou=1
+    done < <(dpkg-divert --list 2>/dev/null | awk -v o="$ORIG" '$0 ~ " to " o "/" {print $4}' | sort -u)
+    # SVG que não é do pacote (só o Gurim pôs): sai junto
+    if [[ -f $R$SVG ]] && ! dpkg-query -S "$SVG" >/dev/null 2>&1 && cmp -s "$R$SVG" "$R$LOGOS/gurim-store.svg"; then
+        rm -f "$R$SVG"; mudou=1
+    fi
+    atualizar_caches
+}
+
+instalado() { [[ $(dpkg-query -W -f='${db:Status-Status}' "$PACOTE" 2>/dev/null) == installed ]]; }
+
+if [[ ${1:-} == --desfazer ]] || ! instalado; then
+    desfazer
+    exit 0
+fi
+[[ -f $R$LOGOS/gurim-store-256.png && -f $R$LOGOS/gurim-store.svg ]] || { echo "gurim-store-identidade: faltam os logos em $LOGOS" >&2; exit 0; }
+
+# --- ícones: cada ícone LumeStore que o pacote traz + o SVG scalable (mesmo que o pacote não traga)
+mapfile -t icones < <(dpkg-query -L "$PACOTE" 2>/dev/null | grep -E "^/usr/share/icons/.*/$ICONE\.(png|svg)$" || true)
+for f in "${icones[@]}" "$SVG"; do
+    if printf '%s\n' "${icones[@]}" | grep -qxF "$f"; then desviar "$f"; fi
+    case $f in
+        *.png) gravar_se_diferente "$R$LOGOS/gurim-store-256.png" "$f" ;;
+        *.svg) gravar_se_diferente "$R$LOGOS/gurim-store.svg" "$f" ;;
+    esac
+done
+
+# --- atalho: Name/Comment da Gurim Store sobre o .desktop atual do pacote
+if dpkg-query -L "$PACOTE" 2>/dev/null | grep -qxF "$DESK"; then
+    desviar "$DESK"
+    base=$R$ORIG$DESK
+    [[ -f $base ]] || base=$R$DESK   # desvio antigo sem o original: usa o que está no lugar
+    tmp=$(mktemp)
+    sed -e '/^Name\[/d' -e '/^Comment\[/d' -e '/^GenericName\[/d' \
+        -e "s/^Name=.*/Name=$NOME/" -e "s/^Comment=.*/Comment=$COMENTARIO/" "$base" > "$tmp"
+    grep -q '^Comment=' "$tmp" || sed -i "/^Name=/a Comment=$COMENTARIO" "$tmp"
+    grep -q '^Keywords=.*gurim' "$tmp" || sed -i 's/^Keywords=/Keywords=gurim;/' "$tmp"
+    gravar_se_diferente "$tmp" "$DESK"
+    rm -f "$tmp"
+fi
+atualizar_caches
+exit 0

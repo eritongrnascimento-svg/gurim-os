@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sobre o Gurim OS
+Name[en]=About Gurim OS
+Comment=Versão do sistema e informações do hardware
+Comment[en]=System version and hardware information
+Exec=gurim-sobre
+Icon=gurim-logo
+Terminal=false
+Categories=System;Settings;
+Keywords=sobre;sistema;versão;hardware;about;system;

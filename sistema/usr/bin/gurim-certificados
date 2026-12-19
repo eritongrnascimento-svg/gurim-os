@@ -1,0 +1,602 @@
+#!/usr/bin/python3
+"""Gurim Certificados: certificado digital ICP-Brasil (A1 e A3) no Firefox e no Chrome.
+
+    gurim-certificados                 abre
+    gurim-certificados ARQUIVO.pfx     abre já com o A1 escolhido (duplo clique no .pfx/.p12)
+
+Abas: Certificado A1 (arquivo .pfx/.p12), Token A3 (token USB ou cartão com leitora), Cadeia
+ICP-Brasil e Sobre. A lógica fica em /usr/lib/gurim/gurim_certificados.py.
+"""
+import os
+import sys
+import threading
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "../lib/gurim"))
+if os.environ.get("GURIM_CERT_LIB"):                     # testes: usar a cópia do projeto
+    sys.path.insert(0, os.environ["GURIM_CERT_LIB"])
+
+import gi  # noqa: E402
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk  # noqa: E402
+
+import gurim_certificados as C  # noqa: E402
+import gurim_motor as M  # noqa: E402
+
+VERSAO = "1.0.0"
+MONO = '"JetBrains Mono", monospace'
+CSS = f"""
+.gce {{ background-color: @m_opaco; color: @m_texto; }}
+.gce headerbar {{ background: @m_opaco; border: none; box-shadow: none; min-height: 40px; }}
+.gce notebook, .gce notebook > header, .gce notebook > stack, .gce viewport, .gce scrolledwindow {{
+    background: @m_opaco; border: none; }}
+.gce notebook > header > tabs > tab {{ background: @m_opaco; padding: 12px 10px; border: none; box-shadow: none;
+    transition: all 160ms ease; }}
+.gce notebook > header > tabs > tab:hover {{ background: @m_card; }}
+.gce notebook > header > tabs > tab:checked {{ background: @m_card; box-shadow: inset 0 -3px @m_destaque; }}
+.gce notebook tab:checked label {{ color: @m_destaque; font-weight: bold; }}
+.gce label {{ color: @m_texto; }}
+.gce label.rotulo {{ font-family: {MONO}; font-size: 8pt; letter-spacing: 2px; color: @m_fraco; }}
+.gce label.sub {{ color: @m_suave; }}
+.gce label.fraco {{ color: @m_fraco; font-size: 9pt; }}
+.gce label.titulo {{ font-size: 15pt; font-weight: 800; }}
+.gce label.medio {{ font-size: 11pt; font-weight: 700; }}
+.gce label.ok {{ color: @m_ok; font-weight: 700; }}
+.gce label.aviso {{ color: @m_aviso; font-weight: 700; }}
+.gce label.perigo {{ color: @m_perigo; font-weight: 700; }}
+.gce label.mono {{ font-family: {MONO}; font-size: 8.5pt; color: @m_suave; }}
+.gce .card {{ background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px; padding: 14px 16px; }}
+.gce .card.destaque {{ border-top: 2px solid @m_destaque; }}
+.gce .linha {{ border-top: 1px solid @m_linha; padding-top: 10px; }}
+.gce .ficha {{ background-color: @m_card2; border: 1px solid @m_linha2; border-radius: 4px; padding: 12px 14px; }}
+.gce entry {{ background: @m_campo; color: @m_texto; border: 1px solid @m_linha2; border-radius: 4px;
+    min-height: 30px; box-shadow: none; }}
+.gce entry:focus {{ border-color: @m_destaque; }}
+.gce checkbutton label {{ color: @m_texto; }}
+.gce button.contorno {{ background-image: none; background-color: transparent; border: 1px solid @m_linha2;
+    border-radius: 4px; box-shadow: none; padding: 4px 10px; text-shadow: none; transition: all 140ms ease; }}
+.gce button.contorno label {{ font-family: {MONO}; font-size: 8pt; letter-spacing: 1px; color: @m_texto; }}
+.gce button.contorno:hover {{ border-color: @m_destaque; background-color: @m_card; }}
+.gce button.contorno:active {{ background-color: @m_card2; }}
+.gce button.contorno.perigo:hover {{ border-color: @m_perigo; }}
+.gce button.contorno.perigo label {{ color: @m_perigo; }}
+.gce button.primario {{ background-image: none; background-color: @m_destaque; border: 1px solid @m_destaque;
+    border-radius: 4px; box-shadow: none; padding: 6px 16px; text-shadow: none; transition: all 140ms ease; }}
+.gce button.primario label {{ color: @m_sobre_destaque; font-family: {MONO}; font-size: 8pt; letter-spacing: 1px;
+    font-weight: 700; }}
+.gce button.primario:hover {{ background-color: shade(@m_destaque, 1.08); }}
+.gce button.primario:active {{ background-color: shade(@m_destaque, 0.90); }}
+.gce button.primario:disabled {{ opacity: 0.45; }}
+.gce progressbar trough {{ min-height: 6px; border-radius: 3px; background-color: @m_card2; }}
+.gce progressbar progress {{ min-height: 6px; border-radius: 3px; background-image: none; background-color: @m_marca; }}
+"""
+
+
+def rotulo(texto, *classes, wrap=False, xalign=0.0, selecionavel=False, markup=False):
+    r = Gtk.Label(xalign=xalign)
+    (r.set_markup if markup else r.set_text)(texto)
+    r.set_line_wrap(wrap)
+    r.set_selectable(selecionavel)
+    for c in classes:
+        r.get_style_context().add_class(c)
+    return r
+
+
+def botao(texto, *classes, ao_clicar=None):
+    b = Gtk.Button(label=texto, valign=Gtk.Align.CENTER)
+    for c in classes:
+        b.get_style_context().add_class(c)
+    if ao_clicar:
+        b.connect("clicked", lambda *_: ao_clicar())
+    return b
+
+
+def card(titulo, *filhos, destaque=False):
+    caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    caixa.get_style_context().add_class("card")
+    if destaque:
+        caixa.get_style_context().add_class("destaque")
+    caixa.pack_start(rotulo(titulo.upper(), "rotulo"), False, False, 0)
+    for f in filhos:
+        caixa.pack_start(f, False, False, 0)
+    return caixa
+
+
+def limpar(caixa):
+    for f in caixa.get_children():
+        caixa.remove(f)
+
+
+def em_segundo_plano(tarefa, ao_fim):
+    """Roda `tarefa()` numa thread e entrega o resultado (ou a exceção) a `ao_fim` na thread da janela."""
+    def rodar():
+        try:
+            r, e = tarefa(), None
+        except Exception as exc:   # noqa: BLE001 — qualquer erro vira mensagem na janela
+            r, e = None, exc
+        GLib.idle_add(lambda: ao_fim(r, e) and False)
+    threading.Thread(target=rodar, daemon=True).start()
+
+
+def ficha(info):
+    """Quadro com o titular, o documento, o emissor e a validade."""
+    caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    caixa.get_style_context().add_class("ficha")
+    nome = info["titular"].split(":")[0] or "(sem nome)"
+    topo = Gtk.Box(spacing=8)
+    topo.pack_start(rotulo(nome, "medio", wrap=True, selecionavel=True), False, False, 0)
+    if info["tipo"]:
+        topo.pack_start(rotulo(info["tipo"], "rotulo"), False, False, 0)
+    caixa.pack_start(topo, False, False, 0)
+    doc = []
+    if info["cpf"]:
+        doc.append("CPF " + C.formatar_cpf(info["cpf"]))
+    if info["cnpj"]:
+        doc.append("CNPJ " + C.formatar_cnpj(info["cnpj"]))
+    if info["responsavel"]:
+        doc.append("Responsável: " + info["responsavel"])
+    if doc:
+        caixa.pack_start(rotulo("  ·  ".join(doc), "sub", selecionavel=True), False, False, 0)
+    caixa.pack_start(rotulo("Emitido por " + (info["emissor"] or "?")
+                            + ("  ·  ICP-Brasil" if info["icp"] else "  ·  fora da ICP-Brasil"),
+                            "fraco", wrap=True), False, False, 0)
+    estado, texto = C.resumo_validade(info)
+    caixa.pack_start(rotulo(texto, {"ok": "ok", "aviso": "aviso", "vencido": "perigo"}[estado]), False, False, 2)
+    return caixa
+
+
+# ═════════════════════════════════════════════════════════════════════ aba A1
+class AbaA1(Gtk.ScrolledWindow):
+    def __init__(self, janela, inicial=None):
+        super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.janela = janela
+        self.arquivo = None
+        self.info = None
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=22)
+        self.add(caixa)
+        caixa.pack_start(rotulo("Certificado A1", "titulo"), False, False, 0)
+        caixa.pack_start(rotulo("O arquivo .pfx ou .p12 que a certificadora entregou. Ele fica guardado no "
+                                "banco de certificados de cada navegador, protegido pela senha do arquivo.",
+                                "sub", wrap=True), False, False, 0)
+
+        # escolher e abrir
+        self.nome_arquivo = rotulo("Nenhum arquivo escolhido", "fraco", wrap=True)
+        escolher = botao("ESCOLHER ARQUIVO…", "contorno", ao_clicar=self.escolher)
+        linha = Gtk.Box(spacing=10)
+        linha.pack_start(escolher, False, False, 0)
+        linha.pack_start(self.nome_arquivo, True, True, 0)
+        self.senha = Gtk.Entry(visibility=False, placeholder_text="Senha do certificado", hexpand=True)
+        self.senha.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        self.senha.connect("activate", lambda *_: self.abrir())
+        self.abrir_b = botao("ABRIR", "contorno", ao_clicar=self.abrir)
+        linha2 = Gtk.Box(spacing=10)
+        linha2.pack_start(self.senha, True, True, 0)
+        linha2.pack_start(self.abrir_b, False, False, 0)
+        self.detalhe = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.destinos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.instalar_b = botao("INSTALAR NOS NAVEGADORES", "primario", ao_clicar=self.instalar)
+        self.instalar_b.set_sensitive(False)
+        self.instalar_b.set_halign(Gtk.Align.START)
+        self.resultado = rotulo("", "sub", wrap=True)
+        caixa.pack_start(card("1 · arquivo e senha", linha, linha2, self.detalhe, destaque=True), False, False, 0)
+        caixa.pack_start(card("2 · onde instalar", self.destinos, self.instalar_b, self.resultado),
+                         False, False, 0)
+
+        # instalados
+        self.lista = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        recarregar = botao("ATUALIZAR", "contorno", ao_clicar=self.recarregar)
+        recarregar.set_halign(Gtk.Align.START)
+        caixa.pack_start(card("certificados instalados", self.lista, recarregar), False, False, 0)
+        self.montar_destinos()
+        self.recarregar()
+        if inicial:
+            self.definir_arquivo(inicial)
+
+    # ---------------------------------------------------------------- arquivo
+    def escolher(self):
+        d = Gtk.FileChooserNative(title="Escolher o certificado A1", transient_for=self.janela,
+                                  action=Gtk.FileChooserAction.OPEN, accept_label="Escolher")
+        f = Gtk.FileFilter()
+        f.set_name("Certificado A1 (.pfx, .p12)")
+        for p in ("*.pfx", "*.p12", "*.PFX", "*.P12"):
+            f.add_pattern(p)
+        d.add_filter(f)
+        if d.run() == Gtk.ResponseType.ACCEPT:
+            self.definir_arquivo(d.get_filename())
+        d.destroy()
+
+    def definir_arquivo(self, caminho):
+        self.arquivo = caminho
+        self.info = None
+        self.nome_arquivo.set_text(os.path.basename(caminho))
+        limpar(self.detalhe)
+        self.instalar_b.set_sensitive(False)
+        self.senha.grab_focus()
+
+    def abrir(self):
+        limpar(self.detalhe)
+        if not self.arquivo:
+            self.detalhe.pack_start(rotulo("Escolha o arquivo primeiro.", "aviso"), False, False, 0)
+            self.detalhe.show_all()
+            return
+        try:
+            self.info = C.ler_pfx(self.arquivo, self.senha.get_text())
+        except C.ErroSenha as e:
+            self.info = None
+            self.detalhe.pack_start(rotulo(str(e), "perigo"), False, False, 0)
+        except (OSError, ValueError) as e:
+            self.info = None
+            self.detalhe.pack_start(rotulo(str(e), "perigo", wrap=True), False, False, 0)
+        if self.info:
+            self.detalhe.pack_start(ficha(self.info), False, False, 0)
+            if not self.info["icp"]:
+                self.detalhe.pack_start(rotulo("Este certificado não é da ICP-Brasil: sites do governo e de "
+                                               "tribunais podem recusá-lo.", "aviso", wrap=True), False, False, 0)
+        self.instalar_b.set_sensitive(self.info is not None and not self.info["vencido"])
+        self.detalhe.show_all()
+
+    # ---------------------------------------------------------------- destinos
+    def montar_destinos(self):
+        limpar(self.destinos)
+        self.marcas = []
+        for b in C.bancos():
+            m = Gtk.CheckButton(label=b["nome"])
+            m.set_active(True)
+            m.set_tooltip_text(b["caminho"])
+            self.marcas.append((m, b))
+            self.destinos.pack_start(m, False, False, 0)
+        if not any(b["app"] == "firefox" for _m, b in self.marcas):
+            self.destinos.pack_start(rotulo("Nenhum perfil do Firefox encontrado (abra o Firefox uma vez "
+                                            "para ele criar o perfil).", "fraco", wrap=True), False, False, 0)
+        self.destinos.show_all()
+
+    def instalar(self):
+        escolhidos = [b for m, b in self.marcas if m.get_active()]
+        if not escolhidos or not self.arquivo:
+            return
+        self.instalar_b.set_sensitive(False)
+        self.resultado.set_text("Instalando…")
+        senha = self.senha.get_text()
+
+        def fim(res, erro):
+            self.instalar_b.set_sensitive(True)
+            if erro:
+                self.resultado.set_text(f"Falhou: {erro}")
+                return
+            linhas = [("✓ " if ok else "✗ ") + f"{b['nome']}: {msg}" for b, ok, msg in res]
+            abertos = C.navegadores_abertos()
+            if abertos and any(ok for _b, ok, _m in res):
+                linhas.append("Reabra " + ", ".join(abertos) + " para usar o certificado.")
+            self.resultado.set_text("\n".join(linhas))
+            self.recarregar()
+        em_segundo_plano(lambda: C.instalar_a1(self.arquivo, senha, escolhidos), fim)
+
+    # ---------------------------------------------------------------- instalados
+    def recarregar(self):
+        limpar(self.lista)
+        self.lista.pack_start(rotulo("Procurando…", "fraco"), False, False, 0)
+        self.lista.show_all()
+
+        def tarefa():
+            achados = []
+            for b in C.bancos():
+                for apelido in C.listar_pessoais(b):
+                    achados.append((b, apelido, C.detalhes_no_banco(b, apelido)))
+            return achados
+
+        def fim(achados, erro):
+            limpar(self.lista)
+            if erro or not achados:
+                self.lista.pack_start(rotulo("Nenhum certificado pessoal instalado nos navegadores." if not erro
+                                             else f"Não deu para ler: {erro}", "fraco", wrap=True), False, False, 0)
+            for b, apelido, info in achados or []:
+                linha = Gtk.Box(spacing=10)
+                linha.get_style_context().add_class("linha")
+                esquerda = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                if info:
+                    esquerda.pack_start(ficha(info), False, False, 0)
+                else:
+                    esquerda.pack_start(rotulo(apelido, "medio", wrap=True), False, False, 0)
+                esquerda.pack_start(rotulo(b["nome"], "mono"), False, False, 0)
+                linha.pack_start(esquerda, True, True, 0)
+                linha.pack_end(botao("REMOVER", "contorno", "perigo",
+                                     ao_clicar=lambda b=b, a=apelido: self.remover(b, a)), False, False, 0)
+                self.lista.pack_start(linha, False, False, 0)
+            self.lista.show_all()
+        em_segundo_plano(tarefa, fim)
+
+    def remover(self, banco, apelido):
+        d = Gtk.MessageDialog(transient_for=self.janela, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.OK_CANCEL,
+                              text="Remover este certificado do navegador?")
+        d.format_secondary_text(f"{apelido}\n{banco['nome']}\n\nA chave privada guardada no navegador também é "
+                                "apagada. O arquivo .pfx original continua onde está.")
+        r = d.run()
+        d.destroy()
+        if r == Gtk.ResponseType.OK:
+            C.remover_pessoal(banco, apelido)
+            self.recarregar()
+
+
+# ═════════════════════════════════════════════════════════════════════ aba A3
+class AbaA3(Gtk.ScrolledWindow):
+    def __init__(self, janela):
+        super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.janela = janela
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=22)
+        self.add(caixa)
+        caixa.pack_start(rotulo("Token ou cartão A3", "titulo"), False, False, 0)
+        caixa.pack_start(rotulo("No A3 a chave fica dentro do token USB ou do cartão, e o PIN é pedido pelo "
+                                "navegador na hora de usar. Aqui o Gurim liga o leitor (pcscd) e apresenta o "
+                                "token ao Firefox e ao Chrome.", "sub", wrap=True), False, False, 0)
+        self.estado = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.suporte_b = botao("INSTALAR SUPORTE", "primario", ao_clicar=self.instalar_suporte)
+        self.suporte_b.set_halign(Gtk.Align.START)
+        self.suporte_b.set_no_show_all(True)
+        caixa.pack_start(card("1 · leitor e ferramentas", self.estado, self.suporte_b, destaque=True),
+                         False, False, 0)
+        self.tokens = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        procurar = botao("PROCURAR TOKEN", "contorno", ao_clicar=self.recarregar)
+        procurar.set_halign(Gtk.Align.START)
+        caixa.pack_start(card("2 · token conectado", self.tokens, procurar), False, False, 0)
+        self.modulos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.msg = rotulo("", "sub", wrap=True)
+        caixa.pack_start(card("3 · usar nos navegadores", self.modulos, self.msg), False, False, 0)
+        caixa.pack_start(rotulo("Token de outro fabricante? Instale o programa dele (SafeNet, SafeSign, Watchdata…) "
+                                "e volte aqui: o módulo aparece na lista sozinho.", "fraco", wrap=True),
+                         False, False, 0)
+        self.recarregar()
+
+    def recarregar(self):
+        for c in (self.estado, self.tokens, self.modulos):
+            limpar(c)
+        self.tokens.pack_start(rotulo("Procurando…", "fraco"), False, False, 0)
+        self.tokens.show_all()
+
+        def tarefa():
+            mods = C.modulos_disponiveis()
+            return {"falta": C.pacotes_faltando(), "pcscd": C.pcscd_ativo(), "leitoras": C.leitoras(),
+                    "modulos": mods, "tokens": [(n, lib, C.tokens(lib)) for n, lib in mods],
+                    "bancos": [(b, C.modulos_do_banco(b)) for b in C.bancos()]}
+        em_segundo_plano(tarefa, self.mostrar)
+
+    def mostrar(self, e, erro):
+        for c in (self.estado, self.tokens, self.modulos):
+            limpar(c)
+        if erro:
+            self.estado.pack_start(rotulo(f"Não deu para consultar: {erro}", "perigo", wrap=True), False, False, 0)
+            self.estado.show_all()
+            return
+
+        def item(ok, texto):
+            self.estado.pack_start(rotulo(("✓  " if ok else "•  ") + texto, "ok" if ok else "aviso", wrap=True),
+                                   False, False, 0)
+        item(not e["falta"], "Ferramentas instaladas" if not e["falta"]
+             else "Faltam: " + ", ".join(e["falta"]))
+        item(e["pcscd"], "Serviço do leitor (pcscd) ligado" if e["pcscd"] else "Serviço do leitor (pcscd) desligado")
+        if e["leitoras"]:
+            item(True, "Leitor: " + "; ".join(e["leitoras"]))
+        elif e["leitoras"] is not None:
+            item(False, "Nenhum leitor ou token encontrado: conecte o token")
+        self.suporte_b.set_visible(bool(e["falta"]) or not e["pcscd"])
+
+        # o mesmo token pode responder por mais de um módulo (o do fabricante e o OpenSC): um por série
+        vistos = {}
+        for nome, _lib, toks in e["tokens"]:
+            for t in toks or []:
+                vistos.setdefault((t["rotulo"], t["serie"]), (t, []))[1].append(nome)
+        for t, nomes in vistos.values():
+            self.tokens.pack_start(rotulo(f"{t['rotulo'] or 'Token'}  ·  {t['fabricante']}", "medio", wrap=True),
+                                   False, False, 0)
+            self.tokens.pack_start(rotulo(f"série {t['serie'] or '?'}  ·  responde por: " + ", ".join(nomes),
+                                          "mono", wrap=True), False, False, 0)
+        if not vistos:
+            self.tokens.pack_start(rotulo("Nenhum token respondeu. Conecte o token ou o cartão e clique em "
+                                          "“Procurar token”.", "fraco", wrap=True), False, False, 0)
+
+        if not e["modulos"]:
+            self.modulos.pack_start(rotulo("Nenhum módulo PKCS#11 instalado. “Instalar suporte” traz o OpenSC; "
+                                           "tokens SafeNet, SafeSign e Watchdata usam o programa do fabricante.",
+                                           "fraco", wrap=True), False, False, 0)
+        for nome, lib in e["modulos"]:
+            ativos = [b for b, mods in e["bancos"] if C.NOME_NO_NSS + nome in mods]
+            linha = Gtk.Box(spacing=10)
+            linha.get_style_context().add_class("linha")
+            txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            txt.pack_start(rotulo(nome, "medio"), False, False, 0)
+            txt.pack_start(rotulo(lib, "mono", selecionavel=True), False, False, 0)
+            txt.pack_start(rotulo(f"Ativo em {len(ativos)} de {len(e['bancos'])} navegador(es)",
+                                  "ok" if ativos and len(ativos) == len(e["bancos"]) else "fraco"), False, False, 0)
+            linha.pack_start(txt, True, True, 0)
+            if len(ativos) < len(e["bancos"]):
+                linha.pack_end(botao("ATIVAR", "primario", ao_clicar=lambda n=nome, l=lib: self.ativar(n, l)),
+                               False, False, 0)
+            if ativos:
+                linha.pack_end(botao("DESATIVAR", "contorno", "perigo",
+                                     ao_clicar=lambda n=nome, a=ativos: self.desativar(n, a)), False, False, 0)
+            self.modulos.pack_start(linha, False, False, 0)
+        for c in (self.estado, self.tokens, self.modulos):
+            c.show_all()
+
+    def ativar(self, nome, lib):
+        res = [C.ativar_modulo(b, nome, lib) for b in C.bancos()]
+        falhas = [m for ok, m in res if not ok]
+        abertos = C.navegadores_abertos()
+        self.msg.set_text(("Falhou em algum navegador: " + falhas[0]) if falhas else
+                          ("Ativado. " + ("Reabra " + ", ".join(abertos) + " para o token aparecer." if abertos
+                                          else "Ao abrir o navegador, o PIN do token é pedido na hora de usar.")))
+        self.recarregar()
+
+    def desativar(self, nome, bancos):
+        for b in bancos:
+            C.desativar_modulo(b, C.NOME_NO_NSS + nome)
+        self.msg.set_text("Desativado.")
+        self.recarregar()
+
+    def instalar_suporte(self):
+        self.suporte_b.set_sensitive(False)
+        self.msg.set_text("Instalando o suporte (pede a sua senha)…")
+
+        def fim(r, erro):
+            self.suporte_b.set_sensitive(True)
+            ok, texto = r if r else (False, str(erro))
+            self.msg.set_text("Suporte instalado e leitor ligado." if ok else f"Não instalou: {texto.splitlines()[-1] if texto else ''}")
+            self.recarregar()
+        em_segundo_plano(lambda: C.ajudante("suporte"), fim)
+
+
+# ═════════════════════════════════════════════════════════════════════ aba cadeia
+class AbaCadeia(Gtk.ScrolledWindow):
+    def __init__(self, janela):
+        super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.janela = janela
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=22)
+        self.add(caixa)
+        caixa.pack_start(rotulo("Cadeia ICP-Brasil", "titulo"), False, False, 0)
+        caixa.pack_start(rotulo("As autoridades certificadoras da ICP-Brasil não vêm no Firefox nem no Chrome. "
+                                "Sem elas, sites do governo, de tribunais e de assinatura avisam que o "
+                                "certificado não é confiável. O Gurim baixa o pacote oficial do ITI e confere o "
+                                "SHA-512 publicado por ele antes de instalar.", "sub", wrap=True), False, False, 0)
+        self.estado = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.barra = Gtk.ProgressBar(no_show_all=True)
+        self.baixar_b = botao("BAIXAR E INSTALAR NOS NAVEGADORES", "primario", ao_clicar=self.baixar)
+        self.sistema_b = botao("CONFIAR NO SISTEMA TODO", "contorno", ao_clicar=self.sistema)
+        self.tirar_b = botao("TIRAR DO SISTEMA", "contorno", "perigo", ao_clicar=self.tirar)
+        self.tirar_b.set_no_show_all(True)
+        botoes = Gtk.Box(spacing=8)
+        for b in (self.baixar_b, self.sistema_b, self.tirar_b):
+            botoes.pack_start(b, False, False, 0)
+        self.msg = rotulo("", "sub", wrap=True)
+        caixa.pack_start(card("situação", self.estado, self.barra, botoes, self.msg, destaque=True), False, False, 0)
+        caixa.pack_start(card("de onde vem",
+                              rotulo(C.ITI_ZIP, "mono", wrap=True, selecionavel=True),
+                              rotulo("“Confiar no sistema todo” vale para outros programas (assinadores, "
+                                     "LibreOffice, curl) e pede a senha de administrador.", "fraco", wrap=True)),
+                         False, False, 0)
+        self.recarregar()
+
+    def recarregar(self):
+        limpar(self.estado)
+        baixada = C.cadeia_baixada()
+        no_sistema = C.cadeia_no_sistema()
+        linhas = [(bool(baixada), f"{len(baixada)} AC(s) baixadas e conferidas" if baixada
+                   else "Cadeia ainda não baixada")]
+        for b in C.bancos():
+            n = C.cadeia_no_banco(b)
+            linhas.append((n > 0, f"{b['nome']}: {n} AC(s)" if n else f"{b['nome']}: sem a cadeia"))
+        linhas.append((no_sistema > 0, f"Sistema: {no_sistema} AC(s) confiáveis" if no_sistema
+                       else "Sistema: sem a cadeia"))
+        for ok, texto in linhas:
+            self.estado.pack_start(rotulo(("✓  " if ok else "•  ") + texto, "ok" if ok else "fraco", wrap=True),
+                                   False, False, 0)
+        self.sistema_b.set_sensitive(bool(baixada))
+        self.tirar_b.set_visible(no_sistema > 0)
+        self.estado.show_all()
+
+    def _ocupado(self, sim, texto=""):
+        for b in (self.baixar_b, self.sistema_b, self.tirar_b):
+            b.set_sensitive(not sim)
+        self.barra.set_visible(sim)
+        if sim:
+            self.barra.pulse()
+            GLib.timeout_add(120, lambda: self.barra.get_visible() and (self.barra.pulse() or True))
+        if texto:
+            self.msg.set_text(texto)
+
+    def baixar(self):
+        self._ocupado(True, "Baixando…")
+
+        def tarefa():
+            caminhos = C.baixar_cadeia(C.pasta_cadeia(),
+                                       lambda t: GLib.idle_add(lambda: self.msg.set_text(t) and False))
+            res = [(b, *C.instalar_cadeia_nss(b, caminhos)) for b in C.bancos()]
+            return caminhos, res
+
+        def fim(r, erro):
+            self._ocupado(False)
+            if erro:
+                self.msg.set_text(f"Nada foi instalado: {erro}")
+            else:
+                caminhos, res = r
+                erros = [f"{b['nome']}: {e}" for b, _n, e in res if e]
+                self.msg.set_text(f"{len(caminhos)} AC(s) conferidas. "
+                                  + ("Instaladas nos navegadores." if not erros else "Problemas: " + "; ".join(erros)))
+            self.recarregar()
+        em_segundo_plano(tarefa, fim)
+
+    def sistema(self):
+        self._ocupado(True, "Instalando no sistema (pede a sua senha)…")
+
+        def fim(r, erro):
+            self._ocupado(False)
+            ok, texto = r if r else (False, str(erro))
+            self.msg.set_text(texto.splitlines()[-1] if texto else ("Pronto." if ok else "Falhou."))
+            self.recarregar()
+        em_segundo_plano(lambda: C.ajudante("cadeia", C.pasta_cadeia()), fim)
+
+    def tirar(self):
+        self._ocupado(True, "Tirando do sistema (pede a sua senha)…")
+
+        def fim(r, erro):
+            self._ocupado(False)
+            ok, texto = r if r else (False, str(erro))
+            self.msg.set_text(texto.splitlines()[-1] if texto else "")
+            self.recarregar()
+        em_segundo_plano(lambda: C.ajudante("remover-cadeia"), fim)
+
+
+# ═════════════════════════════════════════════════════════════════════ sobre
+def aba_sobre():
+    caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=22)
+    img = Gtk.Image.new_from_icon_name("gurim-certificados", Gtk.IconSize.DIALOG)
+    img.set_pixel_size(96)
+    img.set_halign(Gtk.Align.START)
+    caixa.pack_start(img, False, False, 0)
+    caixa.pack_start(rotulo("Gurim Certificados", "titulo"), False, False, 0)
+    caixa.pack_start(rotulo(f"Versão {VERSAO}", "mono"), False, False, 0)
+    caixa.pack_start(rotulo("Certificado digital ICP-Brasil no Gurim OS: A1 (.pfx/.p12) e A3 (token e cartão), "
+                            "no Firefox e nos navegadores Chromium, com a cadeia oficial do ITI.", "sub", wrap=True),
+                     False, False, 0)
+    caixa.pack_start(card("segurança",
+                          rotulo("• A senha do A1 não fica salva e nunca vai na linha de comando.\n"
+                                 "• No A3 a chave não sai do token; o PIN é digitado no navegador.\n"
+                                 "• A cadeia só é instalada se o SHA-512 conferir com o publicado pelo ITI.\n"
+                                 "• Só o que muda o sistema pede a senha de administrador.", "sub", wrap=True)),
+                     False, False, 0)
+    return caixa
+
+
+# ═════════════════════════════════════════════════════════════════════ janela
+class Janela(Gtk.Window):
+    def __init__(self, inicial=None):
+        super().__init__(title="Gurim Certificados")
+        self.set_wmclass("gurim-certificados", "gurim-certificados")
+        self.set_icon_name("gurim-certificados")
+        self.set_default_size(960, 680)
+        self.get_style_context().add_class("gce")
+        M.aplicar(self, CSS)
+        barra = Gtk.HeaderBar(show_close_button=True, title="Gurim Certificados")
+        self.set_titlebar(barra)
+        abas = Gtk.Notebook()
+        self.abas = abas
+        for widget, titulo in ((AbaA1(self, inicial), "Certificado A1"), (AbaA3(self), "Token A3"),
+                               (AbaCadeia(self), "Cadeia ICP-Brasil"), (aba_sobre(), "Sobre")):
+            abas.append_page(widget, Gtk.Label(label=titulo))
+        self.add(abas)
+        self.connect("destroy", Gtk.main_quit)
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print(__doc__)
+        return 0
+    inicial = os.path.abspath(args[0]) if args and os.path.isfile(args[0]) else None
+    Janela(inicial).show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
