@@ -7,10 +7,14 @@
 set -u
 ROOT=${1:?uso: finalizar /caminho/do/alvo}
 [[ $ROOT == /* && $ROOT != / && -d $ROOT/etc ]] || { echo "ERRO: alvo inválido: $ROOT"; exit 1; }
-# Na troca de versão quem chama é o Gurim Update do sistema em uso. Antes da 1.6.0 ele deixava para trás
-# configurações e programas da pessoa: recusar aqui faz com que ele desfaça a troca e mantenha o sistema atual.
-if [[ ! -s ${GURIM_PRESERVAR:-/usr/lib/gurim-update/gurim_preservar.py} ]]; then
-    echo "O Gurim Update deste computador é antigo e não traria todas as suas configurações."
+# Na troca de versão quem chama é o Gurim Update, de uma cópia em .../ferramentas. A partir da 1.6.0 ele deixa este
+# arquivo no sistema novo depois de trazer todas as configurações; antes disso, parte ficava para trás. Sem ele,
+# recusar: o Update desfaz a troca e mantém o sistema atual. Não vale olhar a versão instalada: o Update pode ter se
+# atualizado sozinho no meio da cópia, e quem está trabalhando ainda é o antigo.
+# Pelo pendrive, fora do Btrfs, o disco já foi trocado neste ponto e não há como desfazer: segue.
+if [[ $0 == */ferramentas/finalizar && ! -s $ROOT/etc/dpkg/dpkg.cfg.d/zz-gurim-troca ]] &&
+   { ! grep -qw boot=casper "${GURIM_CMDLINE:-/proc/cmdline}" || [[ $(findmnt -n -o FSTYPE -T "$ROOT") == btrfs ]]; }; then
+    echo "O Gurim Update que começou esta troca é antigo e não traria todas as suas configurações."
     echo "Atualize primeiro o Gurim Update para a versão 1.6.1 ou mais nova, abra-o de novo e repita."
     exit 1
 fi
