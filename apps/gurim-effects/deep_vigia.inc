@@ -9,6 +9,32 @@
 #include <pthread.h>
 #include <stdatomic.h>
 
+/* Vêm do executável (df_sono.c); em outro programa ficam sem efeito. */
+static void sono_bloco(void)
+{
+    static void (*f)(void);
+    static atomic_int visto;
+    if (!atomic_load(&visto)) {
+        f = (void (*)(void))dlsym(RTLD_DEFAULT, "gurim_df_bloco");
+        atomic_store(&visto, 1);
+    }
+    if (f)
+        f();
+}
+
+static unsigned sono_nova(void)
+{
+    unsigned (*f)(void) = (unsigned (*)(void))dlsym(RTLD_DEFAULT, "gurim_df_nova");
+    return f ? f() : 0;
+}
+
+static void sono_aposentar(unsigned numero)
+{
+    void (*f)(unsigned) = (void (*)(unsigned))dlsym(RTLD_DEFAULT, "gurim_df_aposentar");
+    if (f && numero)
+        f(numero);
+}
+
 #ifndef VIGIA_MARGEM
 #define VIGIA_MARGEM 10   /* 100 ms acima do atraso inicial (o teste usa menos) */
 #endif
@@ -28,6 +54,7 @@ enum {
 typedef struct {
     const Plugin *filtro;
     void *estado, *novo, *velho;
+    unsigned geracao, geracao_nova;   /* número de cada instância para o df_sono.c */
     float *portas[VIGIA_PORTAS];
     atomic_int ocupado, pronto;
     float env_in[VIGIA_ANEL], env_out[VIGIA_ANEL], soma_in, soma_out;
@@ -39,8 +66,9 @@ typedef struct {
 
 static void vigia_conectar(Vigia *v, U porta, float *dados)
 {
-    if (porta < VIGIA_PORTAS)
-        v->portas[porta] = dados;
+    if (porta >= VIGIA_PORTAS)
+        return;
+    v->portas[porta] = dados;
     v->filtro->conectar(v->estado, porta, dados);
 }
 
@@ -58,6 +86,7 @@ static void *vigia_criar(void *ptr)
     Vigia *v = ptr;
     vigia_soltar(v->filtro, v->velho);
     v->velho = NULL;
+    v->geracao_nova = sono_nova();
     void *e = v->filtro->novo(v->filtro, 48000);
     if (!e) {
         atomic_store(&v->ocupado, 0);
@@ -180,6 +209,8 @@ static void vigia_depois(Vigia *v, const float *entrada, const float *saida, U n
     v->velho = v->estado;   /* liberado pela próxima criação ou no fim */
     v->estado = v->novo;
     v->novo = NULL;
+    sono_aposentar(v->geracao);   /* a thread da antiga nunca termina: que ao menos durma */
+    v->geracao = v->geracao_nova;
     vigia_zerar(v);
     atomic_store(&v->pronto, 0);
     atomic_store(&v->ocupado, 0);
@@ -194,20 +225,10 @@ static void vigia_liberar(Vigia *v)
     vigia_soltar(v->filtro, v->estado);
 }
 
-/* gurim_deep_vigiado: o deep_filter_mono com as mesmas portas, mais o vigia. */
-typedef struct {
-    void *biblioteca;
-    Vigia v;
-} DeepVigiado;
-
-static const int vigiado_tipos[] = {9, 10, 5, 5, 5, 5, 5, 5};
-static const char *vigiado_nomes[] = {
+static const char *deep_nomes[] = {
     "Audio In", "Audio Out", "Attenuation Limit (dB)", "Min processing threshold (dB)",
     "Max ERB processing threshold (dB)", "Max DF processing threshold (dB)",
     "Min Processing Buffer (frames)", "Post Filter Beta"};
-static const Limite vigiado_limites[] = {
-    {0, 0, 0}, {0, 0, 0}, {0x143, 0, 100}, {0x43, -15, 35}, {0x143, -15, 35},
-    {0x143, -15, 35}, {0x43, 0, 10}, {0x43, 0, .05f}};
 
 static const Plugin *deep_original(void *biblioteca)
 {
@@ -221,67 +242,7 @@ static const Plugin *deep_original(void *biblioteca)
     if (!f || f->total != VIGIA_PORTAS)
         return NULL;
     for (U i = 0; i < VIGIA_PORTAS; ++i)
-        if (strcmp(f->nomes[i], vigiado_nomes[i]))
+        if (strcmp(f->nomes[i], deep_nomes[i]))
             return NULL;
     return f;
 }
-
-static void vigiado_liberar(void *ptr)
-{
-    DeepVigiado *d = ptr;
-    if (d->v.filtro)
-        vigia_liberar(&d->v);
-    if (d->biblioteca)
-        dlclose(d->biblioteca);
-    free(d);
-}
-
-static void *vigiado_novo(const Plugin *descricao, U hz)
-{
-    (void)descricao;
-    if (hz != 48000)
-        return NULL;
-    DeepVigiado *d = calloc(1, sizeof *d);
-    if (!d)
-        return NULL;
-    d->biblioteca = abrir_ladspa_local("libdeep_filter_ladspa.so");
-    if (d->biblioteca && (d->v.filtro = deep_original(d->biblioteca)))
-        d->v.estado = d->v.filtro->novo(d->v.filtro, hz);
-    if (d->v.estado)
-        return d;
-    d->v.filtro = NULL;
-    vigiado_liberar(d);
-    return NULL;
-}
-
-static void vigiado_conectar(void *ptr, U porta, float *dados)
-{
-    vigia_conectar(&((DeepVigiado *)ptr)->v, porta, dados);
-}
-
-static void vigiado_ativar(void *ptr)
-{
-    Vigia *v = &((DeepVigiado *)ptr)->v;
-    if (v->filtro->ativar)
-        v->filtro->ativar(v->estado);
-}
-
-static void vigiado_parar(void *ptr)
-{
-    Vigia *v = &((DeepVigiado *)ptr)->v;
-    if (v->filtro->parar)
-        v->filtro->parar(v->estado);
-}
-
-static void vigiado_processar(void *ptr, U n)
-{
-    Vigia *v = &((DeepVigiado *)ptr)->v;
-    v->filtro->processar(v->estado, n);
-    vigia_depois(v, v->portas[0], v->portas[1], n);
-}
-
-static const Plugin deep_vigiado = {
-    59330, "gurim_deep_vigiado", 0, "Gurim DeepFilterNet Vigiado", "Gurim", "Gurim Effects",
-    VIGIA_PORTAS, vigiado_tipos, vigiado_nomes, vigiado_limites, NULL, vigiado_novo,
-    vigiado_conectar, vigiado_ativar, vigiado_processar, NULL, NULL, vigiado_parar, vigiado_liberar
-};

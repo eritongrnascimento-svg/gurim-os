@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -21,6 +22,7 @@ from gi.repository import Gio, GLib
 
 sys.path.insert(1, "/usr/lib/gurim")
 import gurim_agenda_dados as D  # noqa: E402
+import gurim_agenda_google as G  # noqa: E402
 
 NOME_BARRAMENTO = "io.github.gurim.Agenda.Servico"
 CAMINHO = "/io/github/gurim/Agenda/Servico"
@@ -413,8 +415,13 @@ class Servico:
             hh, mm = D.ler_hora(cfg.get("hora_especiais", "09:00"))
         except ValueError:
             hh, mm = 9, 0
-        for ev in d["eventos"]:
-            aviso = int(ev.get("aviso", -1))
+        do_google = []
+        if "google" not in cfg.get("categorias_ocultas", []):
+            do_google = D.do_google(ult - timedelta(days=1), agora + timedelta(days=9))
+        for ev in d["eventos"] + do_google:
+            aviso = ev.get("aviso", -1)
+            # None: a agenda do Google não diz quando avisar; vale o aviso padrão daqui
+            aviso = int(cfg.get("aviso_evento", 15) if aviso is None else aviso)
             if aviso < 0:
                 continue
             a = ult + timedelta(minutes=aviso) - timedelta(days=1)
@@ -479,6 +486,19 @@ class Servico:
                     D.registrar(d, ident[0], ident[1], agora)
         self._alterar(f)
 
+    def buscar_google(self):
+        """A cada minuto confere se é hora de buscar o Google Agenda, fora da linha dos alarmes."""
+        t = getattr(self, "_google", None)
+        if not (t and t.is_alive()) and G.ligada():
+            def f():
+                try:
+                    G.sincronizar()
+                except Exception as e:
+                    print("gurim-agenda: Google Agenda:", e, file=sys.stderr)
+            self._google = threading.Thread(target=f, daemon=True)
+            self._google.start()
+        return True
+
     def rodar(self):
         if not self.ligar_barramento():
             print("gurim-agenda: o serviço já está rodando", file=sys.stderr)
@@ -494,6 +514,7 @@ class Servico:
             GLib.timeout_add(max(50, 1000 - int(time.time() % 1 * 1000)), tique)
             return False
         tique()
+        GLib.timeout_add_seconds(60, self.buscar_google)
         try:
             laco.run()
         except KeyboardInterrupt:

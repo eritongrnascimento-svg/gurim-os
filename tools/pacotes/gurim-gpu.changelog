@@ -1,0 +1,7 @@
+gurim-gpu (1.0.0+gurim4) stable; urgency=medium
+
+  * Luz neon dos cartões sem travar e parada quando a janela perde o foco.
+  * Tema com a cor de destaque do sistema.
+  * Janela em paisagem com a moldura dos aplicativos do Gurim.
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 22 Dec 2026 02:00:00 -0300

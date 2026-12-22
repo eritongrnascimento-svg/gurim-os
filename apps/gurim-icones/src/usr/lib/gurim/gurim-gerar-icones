@@ -1,0 +1,495 @@
+#!/usr/bin/python3
+"""Gurim OS: gera o tema de ícones "Gurim Ícones" (e "Gurim Ícones Claro") a partir dos apps instalados.
+
+ATENÇÃO: /usr/share/icons/Gurim é o CURSOR do Gurim (hook 55). Este tema usa outra pasta
+(Gurim-Icones) e só apaga/refaz pastas que tenham a marca MARCA (são dele).
+
+Todo ícone de app vira o desenho da Gurim Store em vidro ("liquid glass": azul translúcido, brilho e
+borda luminosa) com o símbolo do app em amarelo, vetorial. O símbolo vem do ícone simbólico do app (Breeze/MacTahoe) ou de um símbolo
+escolhido à mão (MAPA); marcas sem simbólico (Firefox, Steam, Discord...) entram com o logo
+original dentro do quadrado. Os apps do Gurim usam os ícones próprios. Pastas, arquivos e ações
+vêm do MacTahoe (Inherits). O tema é opcional: Configurações > Aparência > Ícones.
+
+  gurim-gerar-icones [destino]     padrão: /usr/share/icons (precisa de root)
+  gurim-gerar-icones --usuario     camada do usuário em ~/.local/share/icons, só com os apps dele
+                                   (Flatpak --user, ~/.local/share/applications); o KDE e o GTK juntam
+                                   as duas pastas de mesmo nome.
+Duas variantes: "Gurim Ícones" (vidro azul, símbolo amarelo) e "Gurim Ícones Claro" (vidro branco
+perolado, símbolo azul-marinho, como o tema claro do motor: destaque escuro sobre vidro claro).
+App novo: gurim-icones.path (sistema) e gurim-icones-usuario.path (sessão) refazem o tema sozinhos.
+"""
+import base64
+import configparser
+import io
+import glob
+import os
+import re
+import xml.etree.ElementTree as ET
+import shutil
+import sys
+
+import cairo
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gtk  # noqa: E402
+
+USUARIO = "--usuario" in sys.argv[1:]
+_ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+_DADOS = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+DESTINO = _ARGS[0] if _ARGS else (os.path.join(_DADOS, "icons") if USUARIO else "/usr/share/icons")
+TEMAS = (("Gurim-Icones", "Gurim Ícones", "MacTahoe-dark,breeze-dark,hicolor"),
+         ("Gurim-Icones-Claro", "Gurim Ícones Claro", "MacTahoe-light,breeze,hicolor"))
+PRINCIPAL = TEMAS[0][0]
+MARCA = ".gurim-icones"
+PASTAS_SISTEMA = ["/usr/share/applications", "/usr/local/share/applications",
+                  "/var/lib/flatpak/exports/share/applications"]
+PASTAS_USUARIO = [os.path.join(_DADOS, "applications"), os.path.join(_DADOS, "flatpak/exports/share/applications")]
+PASTAS_APPS = PASTAS_USUARIO if USUARIO else PASTAS_SISTEMA
+# o pacote gurim-icones traz as artes; na imagem do sistema elas também existem em logos/
+LOGOS = next((p for p in ("/usr/share/gurim/icones/logos", "/usr/share/gurim/logos") if os.path.isdir(p)), "/usr/share/gurim/logos")
+AMARELO = Gdk.RGBA(1.0, 0.78, 0.17, 1.0)        # #ffc72c
+AMARELO_HEX = "#ffc72c"
+MARINHO_HEX = "#17327a"                          # símbolo da variante clara (contraste ~10:1 no vidro branco)
+LADO = 384                                       # resolução dos logos embutidos (PNG)
+
+# Ícones próprios do Gurim (já no desenho): o quadrado azul deles é trocado pelo vidro (vidrar)
+PROPRIOS = {
+    "org.kde.dolphin": f"{LOGOS}/gurim-arquivos.svg",
+    "system-file-manager": f"{LOGOS}/gurim-arquivos.svg",
+    "io.github.eritongrnascimento_svg.LumeStore": f"{LOGOS}/gurim-store.svg",
+    "gurim-player": "/usr/share/icons/hicolor/scalable/apps/gurim-player.svg",
+}
+# Apps sem ícone simbólico: símbolo que melhor representa (nomes do Breeze/Adwaita)
+MAPA = {
+    "ark": "package-x-generic", "gwenview": "image-x-generic", "okular": "application-pdf",
+    "org.kde.okular": "application-pdf", "spectacle": "camera-photo", "org.kde.spectacle": "camera-photo",
+    "haruna": "media-playback-start", "org.kde.haruna": "media-playback-start",
+    "org.kde.kdenlive": "video-x-generic", "kdenlive": "video-x-generic",
+    "kwalletmanager": "wallet-open", "kmenuedit": "document-edit", "kvantum": "preferences-desktop-theme",
+    "preferences-desktop-theme": "preferences-desktop-theme", "preferences-desktop-user": "system-users",
+    "ibus-setup": "input-keyboard", "mintdrivers": "drive-harddisk", "mintlocale-im": "input-keyboard",
+    "mintsources": "folder-download", "mintstick": "drive-removable-media", "mintsysadm": "preferences-system",
+    "mintupdate": "system-software-update", "gufw": "security-high", "gvim": "accessories-text-editor",
+    "mini.xterm": "utilities-terminal", "hwinfo": "computer", "display-im7.q16": "image-x-generic",
+    "plank": "view-app-grid", "clockenstein-clocks": "preferences-system-time",
+    "clockenstein-calendar": "x-office-calendar", "org.kde.konsole": "utilities-terminal",
+    "konsole": "utilities-terminal", "systemsettings": "preferences-system", "org.kde.kate": "accessories-text-editor",
+    "org.kde.kcalc": "accessories-calculator", "org.kde.ark": "package-x-generic",
+    "org.kde.gwenview": "image-x-generic", "org.kde.partitionmanager": "drive-harddisk",
+    "partitionmanager": "drive-harddisk", "org.kde.kinfocenter": "help-about", "kinfocenter": "help-about",
+    "org.kde.plasma-systemmonitor": "utilities-system-monitor", "plasma-systemmonitor": "utilities-system-monitor",
+    "org.kde.discover": "system-software-install", "org.kde.filelight": "drive-harddisk",
+    "libreoffice-writer": "x-office-document", "libreoffice-calc": "x-office-spreadsheet",
+    "libreoffice-impress": "x-office-presentation", "libreoffice-draw": "x-office-drawing",
+    "libreoffice-startcenter": "x-office-document", "thunderbird": "mail-unread",
+    "org.mozilla.Thunderbird": "mail-unread",
+    "nvidia-settings": "video-display", "gpu-pro-transparent-v2": "video-display",
+}
+# Steam fica fora: o ícone do sistema é o genérico (caixas) do steam-installer; usa o steam-symbolic.
+# Logos de marca: entram coloridos dentro do quadrado (sem simbólico que preste)
+MARCAS_PREFERIR_LOGO = ("firefox", "google-chrome", "chromium", "com.discordapp.Discord",
+                        "com.obsproject.Studio", "gimp", "claude-desktop", "lintrucks-vtc",
+                        "me.timschneeberger.jdsp4linux", "org.kde.kdenlive", "inkscape", "blender",
+                        "code", "spotify", "com.spotify.Client", "telegram", "org.telegram.desktop")
+
+# Fundo "liquid glass": vidro azul translucido, brilho no topo e borda luminosa. So gradientes e
+# opacidade (o QtSvg, que desenha os icones no KDE, nao tem filtros nem desfoque).
+FUNDO = """<defs>
+  <linearGradient id="gurim-vidro" x1="0" y1="0" x2="0.35" y2="1">
+    <stop offset="0" stop-color="#3a64c8" stop-opacity="0.62"/>
+    <stop offset="1" stop-color="#0c1a42" stop-opacity="0.78"/></linearGradient>
+  <radialGradient id="gurim-luz" cx="0.5" cy="1.05" r="0.75">
+    <stop offset="0" stop-color="#7fb2ff" stop-opacity="0.38"/>
+    <stop offset="1" stop-color="#7fb2ff" stop-opacity="0"/></radialGradient>
+  <linearGradient id="gurim-brilho" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity="0.42"/>
+    <stop offset="0.55" stop-color="#ffffff" stop-opacity="0.06"/>
+    <stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+  <linearGradient id="gurim-borda" x1="0" y1="0" x2="0.3" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity="0.85"/>
+    <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.12"/>
+    <stop offset="0.8" stop-color="#ffffff" stop-opacity="0.06"/>
+    <stop offset="1" stop-color="#ffffff" stop-opacity="0.45"/></linearGradient>
+</defs>
+<rect x="16" y="16" width="480" height="480" rx="112" fill="url(#gurim-vidro)"/>
+<rect x="16" y="16" width="480" height="480" rx="112" fill="url(#gurim-luz)"/>
+<path d="M128 22 H384 A106 106 0 0 1 490 128 V196 C380 236 132 236 22 196 V128 A106 106 0 0 1 128 22 Z" fill="url(#gurim-brilho)"/>
+<rect x="19" y="19" width="474" height="474" rx="109" fill="none" stroke="url(#gurim-borda)" stroke-width="6"/>
+"""
+
+
+# Vidro claro: branco perolado com um véu azul muito leve embaixo e a mesma borda luminosa, agora
+# com o contorno marinho fino para o ícone não sumir em fundo branco.
+FUNDO_CLARO = """<defs>
+  <linearGradient id="gurim-vidro-c" x1="0" y1="0" x2="0.35" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity="0.92"/>
+    <stop offset="1" stop-color="#dfe7f7" stop-opacity="0.94"/></linearGradient>
+  <radialGradient id="gurim-luz-c" cx="0.5" cy="1.05" r="0.75">
+    <stop offset="0" stop-color="#9cbcf5" stop-opacity="0.35"/>
+    <stop offset="1" stop-color="#9cbcf5" stop-opacity="0"/></radialGradient>
+  <linearGradient id="gurim-brilho-c" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
+    <stop offset="0.6" stop-color="#ffffff" stop-opacity="0.15"/>
+    <stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+  <linearGradient id="gurim-borda-c" x1="0" y1="0" x2="0.3" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity="1"/>
+    <stop offset="0.5" stop-color="#17327a" stop-opacity="0.10"/>
+    <stop offset="1" stop-color="#17327a" stop-opacity="0.28"/></linearGradient>
+</defs>
+<rect x="16" y="16" width="480" height="480" rx="112" fill="url(#gurim-vidro-c)"/>
+<rect x="16" y="16" width="480" height="480" rx="112" fill="url(#gurim-luz-c)"/>
+<path d="M128 22 H384 A106 106 0 0 1 490 128 V196 C380 236 132 236 22 196 V128 A106 106 0 0 1 128 22 Z" fill="url(#gurim-brilho-c)"/>
+<rect x="19" y="19" width="474" height="474" rx="109" fill="none" stroke="url(#gurim-borda-c)" stroke-width="6"/>
+"""
+VARIANTES = {"escuro": (FUNDO, AMARELO_HEX), "claro": (FUNDO_CLARO, MARINHO_HEX)}
+
+
+def tema(nome):
+    t = Gtk.IconTheme()
+    t.set_custom_theme(nome)
+    return t
+
+
+T_SIMB = [tema("breeze"), tema("MacTahoe-dark"), tema("Adwaita")]
+T_LOGO = [tema("hicolor"), tema("breeze"), tema("MacTahoe-dark")]
+
+
+def png_b64(img):
+    if not isinstance(img, bytes):
+        _ok, img = img.save_to_bufferv("png", [], [])
+    return base64.b64encode(img).decode()
+
+
+def pintar(pb, cor=AMARELO_HEX):
+    """Desenho numa cor só, usando só a transparência (vale para qualquer SVG simbólico)."""
+    sup = cairo.ImageSurface(cairo.FORMAT_ARGB32, pb.get_width(), pb.get_height())
+    cr = cairo.Context(sup)
+    mascara = cairo.ImageSurface(cairo.FORMAT_ARGB32, pb.get_width(), pb.get_height())
+    cm = cairo.Context(mascara)
+    Gdk.cairo_set_source_pixbuf(cm, pb, 0, 0)
+    cm.paint()
+    r, g, b = (int(cor[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    cr.set_source_rgba(r, g, b, 1)
+    cr.mask_surface(mascara, 0, 0)
+    buf = io.BytesIO()
+    sup.write_to_png(buf)
+    return buf.getvalue()
+
+
+COR_RE = re.compile(r"(#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|currentColor|\b(?:black|white|gray|grey)\b)")
+PROPS_COR = ("fill", "stroke", "stop-color", "color")
+NS_OK = ("{http://www.w3.org/2000/svg}", "{http://www.w3.org/1999/xlink}")
+IGNORAR = ("style", "title", "desc", "metadata", "namedview")
+
+
+def _pintar_valor(v):
+    return v if v.strip().startswith(("none", "url(")) else COR_RE.sub(AMARELO_HEX, v)
+
+
+def _pintar_no(el):
+    for chave in list(el.attrib):
+        nome = chave.split("}")[-1]
+        if chave.startswith("{") and not chave.startswith(NS_OK):
+            del el.attrib[chave]        # atributos do Inkscape/Sodipodi
+        elif nome in PROPS_COR:
+            el.set(chave, _pintar_valor(el.get(chave)))
+        elif nome == "style":
+            el.set(chave, ";".join(
+                (f"{k}:{_pintar_valor(v)}" if k.strip() in PROPS_COR else f"{k}:{v}")
+                for k, _, v in (x.partition(":") for x in el.get(chave).split(";") if ":" in x)))
+        elif nome == "class":
+            del el.attrib[chave]
+    for filho in list(el):
+        if (not isinstance(filho.tag, str) or filho.tag.split("}")[-1] in IGNORAR
+                or not filho.tag.startswith("{http://www.w3.org/2000/svg}")):
+            el.remove(filho)
+        else:
+            _pintar_no(filho)
+
+
+def _num(v):
+    return float(re.match(r"[\d.]+", v).group()) if v and re.match(r"[\d.]+", v) else None
+
+
+def vetor(caminho, tamanho):
+    """Conteúdo de um SVG simbólico, em amarelo, encaixado no quadrado (vetor puro: nítido)."""
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+    raiz = ET.parse(caminho).getroot()
+    vb = raiz.get("viewBox")
+    if vb:
+        x, y, w, h = (float(n) for n in re.split(r"[\s,]+", vb.strip()))
+    else:
+        x = y = 0.0
+        w, h = _num(raiz.get("width")) or 16.0, _num(raiz.get("height")) or 16.0
+    _pintar_no(raiz)
+    escala = tamanho / max(w, h)
+    dx = (512 - w * escala) / 2 - x * escala
+    dy = (512 - h * escala) / 2 - y * escala
+    attrs = " ".join(f'{k}="{v}"' for k, v in raiz.attrib.items()
+                     if k.split("}")[-1] in ("fill", "fill-rule", "stroke", "stroke-width", "style",
+                                             "stroke-linecap", "stroke-linejoin"))
+    corpo = "".join(ET.tostring(f, encoding="unicode") for f in raiz)
+    corpo = re.sub(r'\sxmlns(:\w+)?="[^"]*"', "", corpo)
+    if not re.search(r"<(path|rect|circle|ellipse|polygon|polyline|line|use)\b", corpo):
+        return None
+    return (f'<g transform="translate({dx:.3f} {dy:.3f}) scale({escala:.4f})" '
+            f'fill="{AMARELO_HEX}" color="{AMARELO_HEX}">\n<g {attrs}>{corpo}</g>\n</g>\n')
+
+
+def simbolo(nome):
+    """Símbolo do app: ("svg", texto em amarelo) ou ("pixbuf", pb) para pintar; None se não houver."""
+    for t in T_SIMB:
+        info = t.lookup_icon(nome + "-symbolic", LADO, Gtk.IconLookupFlags.FORCE_SIZE)
+        arq = (info.get_filename() or "") if info else ""
+        # o GTK cai para o ícone colorido quando não há -symbolic: só vale o arquivo simbólico
+        if "symbolic" not in os.path.basename(arq):
+            continue
+        if arq.endswith(".svg"):
+            try:
+                v = vetor(arq, 264)
+                if v:
+                    return ("svg", v)
+            except Exception:
+                pass
+        try:
+            return ("pixbuf", info.load_icon())
+        except Exception:
+            continue
+    return None
+
+
+def sem_cor(pb):
+    """Logo cinza/preto (monocromático): também vira desenho amarelo."""
+    p = pb.scale_simple(24, 24, GdkPixbuf.InterpType.BILINEAR)
+    if not p.get_has_alpha():
+        return False
+    dados, n, passo = p.get_pixels(), p.get_n_channels(), p.get_rowstride()
+    soma = conta = 0
+    for y in range(24):
+        for x in range(24):
+            i = y * passo + x * n
+            r, g, b, a = dados[i], dados[i + 1], dados[i + 2], dados[i + 3]
+            if a > 128:
+                soma += max(r, g, b) - min(r, g, b)
+                conta += 1
+    # silhueta cheia (círculo/quadrado, ex.: OBS) pintada vira mancha: aí fica o logo
+    return 20 < conta < 24 * 24 * 0.55 and soma / conta < 18
+
+
+def logo(nome):
+    for t in T_LOGO:
+        info = t.lookup_icon(nome, LADO, Gtk.IconLookupFlags.FORCE_SIZE)
+        if info:
+            try:
+                return info.load_icon()
+            except Exception:
+                continue
+    return None
+
+
+def vidrar(caminho):
+    """Ícone próprio do Gurim com o quadrado azul trocado pelo fundo de vidro: tira os retângulos do
+    tamanho do ícone inteiro (fundo, brilho, borda) e põe o resto por cima do FUNDO, em 512."""
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+    raiz = ET.parse(caminho).getroot()
+    vb = raiz.get("viewBox")
+    lado = float(re.split(r"[\s,]+", vb.strip())[2]) if vb else (_num(raiz.get("width")) or 512.0)
+    for filho in list(raiz):
+        if filho.tag.split("}")[-1] == "rect" and (_num(filho.get("width")) or 0) >= lado * 0.85:
+            raiz.remove(filho)
+    corpo = "".join(ET.tostring(f, encoding="unicode") for f in raiz)
+    corpo = re.sub(r'\sxmlns(:\w+)?="[^"]*"', "", corpo)
+    return (f'<g transform="scale({512 / lado:.4f})">\n{corpo}</g>\n')
+
+
+HEX_RE = re.compile(r"#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
+
+
+def para_claro(svg):
+    """Desenho de um ícone do Gurim (feito para o fundo marinho) sobre o vidro claro: inverte só os neutros
+    e azuis (branco → marinho, marinho → pérola); amarelo, verde e as cores vivas ficam."""
+    import colorsys
+
+    def troca(m):
+        h = m.group(1)
+        if len(h) == 3:
+            h = "".join(c * 2 for c in h)
+        r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+        mat, luz, sat = colorsys.rgb_to_hls(r, g, b)
+        azulado = 0.55 <= mat <= 0.72
+        if luz > 0.72 and (sat < 0.55 or luz > 0.9):
+            return "#2b4ea6"              # branco e claros → marinho médio (o detalhe escuro segue legível em cima)
+        if 0.15 <= luz < 0.38 and (azulado or sat < 0.25):
+            return "#e9effb"              # azuis dos corpos (#1F3F8F, #19346E) → pérola
+        return m.group(0)                 # o marinho mais escuro (#0A1430) é tinta de detalhe: fica
+    return HEX_RE.sub(troca, svg)
+
+
+def svg_com(pb, tamanho, fundo=FUNDO, cor_destaque=None):
+    """Fundo de vidro + símbolo centralizado; marca símbolos monocromáticos para recolorir."""
+    marca = f' data-gurim-accent="{cor_destaque}"' if cor_destaque else ""
+    if isinstance(pb, str):
+        miolo = pb
+    else:
+        pos = (512 - tamanho) // 2
+        miolo = (f'<image x="{pos}" y="{pos}" width="{tamanho}" height="{tamanho}" '
+                 f'xlink:href="data:image/png;base64,{png_b64(pb)}"/>\n')
+    return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+            f'viewBox="0 0 512 512" width="512" height="512"{marca}>\n{fundo}{miolo}</svg>\n')
+
+
+def icones_dos_apps():
+    nomes = set()
+    for pasta in PASTAS_APPS:
+        for f in glob.glob(pasta + "/*.desktop"):
+            c = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                c.read(f, encoding="utf-8")
+                e = c["Desktop Entry"]
+            except Exception:
+                continue
+            if e.get("Type") != "Application" or e.get("NoDisplay", "").lower() == "true":
+                continue   # só os apps que aparecem no menu (módulos das Configurações ficam como estão)
+            i = e.get("Icon", "").strip()
+            if i and "/" not in i:
+                nomes.add(i[:-4] if i.endswith((".png", ".svg")) else i)
+    return nomes if USUARIO else nomes | set(PROPRIOS)
+
+
+def apagar_se_nossa(pasta):
+    """Só apaga pasta criada por este gerador (nunca o cursor /usr/share/icons/Gurim)."""
+    if os.path.isdir(pasta) and not os.path.islink(pasta):
+        if not os.path.isfile(os.path.join(pasta, MARCA)):
+            raise SystemExit(f"ERRO: {pasta} existe e não é do gerador de ícones; nada foi apagado")
+        shutil.rmtree(pasta)
+
+
+TAMANHOS = (16, 22, 24, 32, 40, 48, 64, 96, 128, 256)
+
+
+def rasterizar(tmp):
+    """PNG pronto em cada tamanho comum: o KDE reduz o SVG (e a imagem embutida nele) sem suavizar e
+    o ícone serrilha no dock; aqui cada tamanho sai de uma redução de alta qualidade do 512."""
+    pasta_svg = os.path.join(tmp, "apps", "scalable")
+    for n in TAMANHOS:
+        os.makedirs(os.path.join(tmp, "apps", f"{n}x{n}"), exist_ok=True)
+    for arq in sorted(os.listdir(pasta_svg)):
+        try:
+            grande = GdkPixbuf.Pixbuf.new_from_file_at_size(os.path.join(pasta_svg, arq), 512, 512)
+        except Exception:
+            continue
+        for n in TAMANHOS:
+            grande.scale_simple(n, n, GdkPixbuf.InterpType.HYPER).savev(
+                os.path.join(tmp, "apps", f"{n}x{n}", arq[:-4] + ".png"), "png", [], [])
+
+
+def proprio_do_gurim(nome):
+    for pasta in ("/usr/share/icons/hicolor/scalable/apps", os.path.join(_DADOS, "icons/hicolor/scalable/apps")):
+        arq = os.path.join(pasta, nome + ".svg")
+        if os.path.isfile(arq):
+            return arq
+    return None
+
+
+def receita(nome):
+    """Como desenhar o ícone (igual nas duas variantes): ("proprio", arq) | ("simbolo", (tipo, dado))
+    | ("pintar", pixbuf) | ("logo", pixbuf) | None (herda do tema de baixo)."""
+    if nome in PROPRIOS and os.path.isfile(PROPRIOS[nome]):
+        return ("proprio", PROPRIOS[nome])
+    if nome.startswith(("gurim", "io.github.gurim")):
+        # ícones nativos do Gurim também respondem ao tema: vidro escuro ou claro, como os outros
+        arq = proprio_do_gurim(nome)
+        return ("gurim", arq) if arq else None
+    if nome not in MARCAS_PREFERIR_LOGO:
+        s = simbolo(MAPA.get(nome, nome)) or (simbolo(nome) if nome in MAPA else None)
+        if s:
+            return ("simbolo", s)
+    pb = logo(nome)
+    if pb and sem_cor(pb):
+        return ("pintar", pb)
+    if pb:
+        return ("logo", pb)
+    return None
+
+
+def desenhar(r, variante):
+    fundo, cor = VARIANTES[variante]
+    tipo, dado = r
+    if tipo in ("proprio", "gurim"):
+        try:
+            miolo = vidrar(dado)
+        except Exception:
+            return open(dado).read()
+        return svg_com(para_claro(miolo) if variante == "claro" else miolo, 0, fundo)
+    if tipo == "simbolo":
+        forma, conteudo = dado
+        if forma == "svg":
+            return svg_com(conteudo.replace(AMARELO_HEX, cor), 272, fundo, cor)
+        return svg_com(pintar(conteudo, cor), 272, fundo, cor)
+    if tipo == "pintar":
+        return svg_com(pintar(dado, cor), 272, fundo, cor)
+    return svg_com(dado, 312, fundo)
+
+
+INDEX = """[Icon Theme]
+Name={nome}
+Comment={comentario}
+Inherits={herda}
+FollowsColorScheme=true
+Example=org.kde.dolphin
+DisplayDepth=32
+Directories={pastas}
+{secoes}"""
+
+
+def index_theme(nome, herda, claro):
+    pastas = [f"apps/{n}x{n}" for n in TAMANHOS] + ["apps/scalable"]
+    secoes = "".join(f"\n[apps/{n}x{n}]\nSize={n}\nType=Fixed\nContext=Applications\n" for n in TAMANHOS)
+    secoes += "\n[apps/scalable]\nSize=512\nMinSize=257\nMaxSize=1024\nType=Scalable\nContext=Applications\n"
+    comentario = ("Ícones de apps no desenho do Gurim OS (vidro claro, símbolo na cor de destaque)" if claro
+                  else "Ícones de apps no desenho do Gurim OS (vidro escuro, símbolo na cor de destaque)")
+    return INDEX.format(nome=nome, comentario=comentario, herda=herda, pastas=",".join(pastas), secoes=secoes)
+
+
+def gerar():
+    contagem = {"proprio": 0, "gurim": 0, "simbolo": 0, "pintar": 0, "logo": 0, "fora": 0}
+    receitas = {}
+    for nome in sorted(icones_dos_apps()):
+        r = receita(nome)
+        if r is None:
+            contagem["fora"] += 1
+            continue
+        receitas[nome] = r
+        contagem[r[0]] += 1
+    if USUARIO and not receitas:
+        for pasta, _t, _h in TEMAS:      # sem app próprio do usuário: nenhuma camada (só a do sistema)
+            apagar_se_nossa(os.path.join(DESTINO, pasta))
+        print("Gurim Ícones (usuário): nenhum app só do usuário")
+        return
+    os.makedirs(DESTINO, exist_ok=True)
+    for pasta, titulo, herda in TEMAS:
+        claro = pasta.endswith("-Claro")
+        base = os.path.join(DESTINO, pasta)
+        tmp = base + ".novo"
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(os.path.join(tmp, "apps", "scalable"))
+        for nome, r in receitas.items():
+            with open(os.path.join(tmp, "apps", "scalable", nome + ".svg"), "w") as f:
+                f.write(desenhar(r, "claro" if claro else "escuro"))
+        rasterizar(tmp)
+        open(os.path.join(tmp, MARCA), "w").close()
+        with open(os.path.join(tmp, "index.theme"), "w") as f:
+            f.write(index_theme(titulo, herda, claro))
+        apagar_se_nossa(base)
+        os.rename(tmp, base)
+    print("Gurim Ícones{u}: {proprio} próprios, {gurim} nativos do Gurim, {s} com símbolo, {logo} com logo, {fora} herdados".format(
+        u=" (usuário)" if USUARIO else "", s=contagem["simbolo"] + contagem["pintar"], **contagem))
+
+
+if __name__ == "__main__":
+    gerar()

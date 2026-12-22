@@ -277,11 +277,12 @@ rm -f /usr/share/applications/mint-meta-codecs.desktop
 { sed 's/#.*//; s/[[:space:]]//g; /^$/d' /tmp/gurim/config/pacotes-remover.txt
   printf '%s\n' aliandeb gnome-calculator ark unfold lume-store timeshift; } | sort -u > /usr/share/gurim/pacotes-retirados
 
-# Centro de informações só em Sistema (com "Documentation" ele também aparecia em Ajuda)
+# O Informações do sistema do Gurim (gurim-sobre) ocupa o lugar do Centro de informações, que sai em
+# config/pacotes-remover.txt. Se algum pacote o trouxer de volta, ele não aparece no menu.
 D=/usr/share/applications/org.kde.kinfocenter.desktop
 if [[ -f $D ]]; then
     desviar "$D"
-    sed -i -E '/^Categories=/s/Documentation;?//' "$D"
+    sed -i '/^NoDisplay=/d; 0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$D"
 fi
 
 # Boas-vindas do Mint fora; o Gurim Welcome entra na fase 7

@@ -1,0 +1,2 @@
+# O KIO só aceita menus de serviço com permissão de execução.
+gurim-pendrive: executable-not-elf-or-script *gurim-pendrive.desktop*

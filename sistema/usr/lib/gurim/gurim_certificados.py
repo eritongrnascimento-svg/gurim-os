@@ -40,19 +40,33 @@ OID_PJ_RESP = "2.16.76.1.3.4"   # pessoa jurídica: dados do responsável (mesmo
 OID_PJ_NOME = "2.16.76.1.3.2"   # nome do responsável
 OID_CNPJ = "2.16.76.1.3.3"      # CNPJ
 
-# Módulos PKCS#11 dos tokens e cartões vendidos no Brasil. O primeiro que existir de cada um vale.
+# Módulos PKCS#11 de tokens e cartões. Os caminhos Linux seguem a lista reconhecida pelo
+# PJeOffice Pro e locais comuns das distribuições; o primeiro caminho existente vale.
 MODULOS = (
     ("OpenSC (cartões e tokens compatíveis)", (
         "/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so", "/usr/lib/x86_64-linux-gnu/pkcs11/opensc-pkcs11.so",
-        "/usr/lib/opensc-pkcs11.so")),
+        "/usr/lib/opensc/opensc-pkcs11.so", "/usr/lib/opensc-pkcs11.so")),
     ("SafeNet eToken (Thales)", ("/usr/lib/libeToken.so", "/usr/lib/libeTPkcs11.so",
-                                 "/usr/lib/x86_64-linux-gnu/libeToken.so")),
+                                 "/usr/lib/x86_64-linux-gnu/libeToken.so", "/usr/lib64/libeToken.so",
+                                 "/usr/lib64/libeTPkcs11.so", "/usr/lib/libeToken.so.4")),
     ("SafeSign / GD StarSign", ("/usr/lib/libaetpkss.so", "/usr/lib/x86_64-linux-gnu/libaetpkss.so",
-                                "/usr/lib/libaetpkss.so.3")),
-    ("Watchdata", ("/usr/lib/watchdata/lib/libwdpkcs.so", "/usr/lib/libwdpkcs_Watchdata.so",
+                                "/usr/lib/libaetpkss.so.3", "/usr/lib/libaetpkss.so.3.0",
+                                "/usr/lib64/libaetpkss.so", "/usr/lib64/libaetpkss.so.3.0.x")),
+    ("Watchdata", ("/usr/lib/watchdata/ICP/lib/libwdpkcs_icp.so", "/usr/lib/watchdata/lib/libwdpkcs.so",
+                   "/usr/lib/libwdpkcs_Watchdata.so", "/usr/local/ngsrv/libepsng_p11.so.1.2.2",
+                   "/usr/local/lib64/libwdpkcs.so", "/opt/watchdata/lib64/libwdpkcs.so",
                    "/opt/watchdata/lib/libwdpkcs.so")),
     ("Gemalto / IDPrime", ("/usr/lib/libIDPrimePKCS11.so", "/usr/lib/x86_64-linux-gnu/libIDPrimePKCS11.so")),
-    ("Oberthur / IDEMIA", ("/usr/lib/libOcsCryptoki.so", "/usr/lib/x86_64-linux-gnu/libOcsCryptoki.so")),
+    ("Oberthur / IDEMIA", ("/usr/lib/libOcsCryptoki.so", "/usr/lib/x86_64-linux-gnu/libOcsCryptoki.so",
+                           "/usr/local/AWP/lib/libOcsCryptoki.so")),
+    ("Bit4id", ("/usr/lib/libbit4opki.so", "/usr/lib/libbit4ipki.so", "/usr/lib/libbit4xpki.so")),
+    ("AC Serasa / SafeSign", ("/usr/lib/libASEP11.so", "/usr/lib/stPKCS11.so", "/usr/lib/libsiecap11.so")),
+    ("GPKCS11", ("/usr/lib/libgpkcs11.so", "/usr/lib/libgpkcs11.so.2")),
+    ("ePass / Castle", ("/usr/lib/libepsng_p11.so", "/usr/lib/libepsng_p11.so.1",
+                        "/opt/ePass2003-Castle-20141128/i386/redist/libcastle.so.1.0.0")),
+    ("NeoID", ("/usr/lib/libneoidp11.so",)),
+    ("SCM Microsystems", ("/usr/lib/libscmccid.so",)),
+    ("BirdID", ("/opt/Assistente Desktop birdID/resources/extraResources/linux/x64/vault-pkcs11.so",)),
 )
 NOME_NO_NSS = "Gurim A3 - "   # prefixo dos módulos registrados por aqui (para listar e remover só os nossos)
 

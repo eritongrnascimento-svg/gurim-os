@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+# debhelper manages system and user unit enablement.
+#DEBHELPER#
+exit 0

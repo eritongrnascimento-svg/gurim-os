@@ -1,0 +1,11 @@
+Gurim Ícones
+============
+
+As imagens Gurim-Icones.png e Gurim-Icones-Claro.png mostram exemplos do tema.
+O ícone gurim-icones.svg identifica este pacote nas ferramentas que exibem
+ícones de pacotes. Os SVGs em /usr/share/gurim/icones/logos são insumos próprios
+usados pelo gerador para os aplicativos Arquivos, Store e Player.
+
+As prévias são documentação. Os temas instalados continuam sendo gerados a partir
+dos aplicativos presentes no sistema; o gerador observa a cor de destaque do
+Plasma e mantém contraste e herança clara/escura.

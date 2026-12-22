@@ -4,7 +4,7 @@ from gi.repository import Gtk, GdkPixbuf, Gio
 from grafo import BANDAS,CURVAS,PLUGINS,construir,configuracao,localizar
 from pathlib import Path
 from identidade import ICONE, ICONE_TEMA
-from integracao_desktop import inicio_com_a_sessao
+from integracao_desktop import inicio_com_a_sessao, sessao_abrindo
 import os, sys
 sys.path.append("/usr/lib/gurim")
 try:
@@ -29,8 +29,9 @@ def estilo(nome,menta=False):
         destaque="#08765d" if nome=="Claro" else "#68f1c3"
     suave,vidro=("#465774","rgba(255,255,255,.55)") if nome=="Claro" else ("#d2def2","rgba(0,0,0,.13)")
     return f"""
+    @define-color gurim_fundo {fundo};
     .efeitos headerbar {{background:{fundo};color:{cor};border:0;box-shadow:none;min-height:42px;}}
-    .efeitos headerbar stackswitcher button,.efeitos headerbar .menu {{background:none;border:0;border-radius:0;border-bottom:2px solid transparent;box-shadow:none;color:{cor};padding:6px 14px;}}
+    .efeitos headerbar stackswitcher button,.efeitos headerbar .menu-app {{background:none;border:0;border-radius:0;border-bottom:2px solid transparent;box-shadow:none;color:{cor};padding:6px 14px;}}
     .efeitos headerbar stackswitcher button:checked {{border-color:{destaque};color:{cor};}}
     .efeitos headerbar label,.efeitos headerbar image {{text-shadow:none;}}
     .efeitos headerbar button.titlebutton {{background:none;border:none;box-shadow:none;color:{cor};}}
@@ -98,14 +99,15 @@ class Painel(Gtk.Box,Recursos):
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL,spacing=16)
         self.get_style_context().add_class("gurim")
+        self.get_style_context().add_class("gurim-fundo")   # some quando a janela é translúcida ou de vidro
 
         self.css=Gtk.CssProvider()
-        Gtk.StyleContext.add_provider_for_screen(self.get_screen(),self.css,650)
+        Gtk.StyleContext.add_provider_for_screen(self.get_screen(),self.css,600)
         barra=por(self,caixa(),"topo")
         texto(barra,"Gurim Effects","titulo",True)
         topo=barra
         self.menu=Gtk.MenuButton(image=Gtk.Image.new_from_icon_name("open-menu-symbolic",Gtk.IconSize.BUTTON))
-        self.menu.get_style_context().add_class("menu")
+        self.menu.get_style_context().add_class("menu-app")
         self.menu.set_tooltip_text("Temas, aparência e informações do aplicativo")
         pop=Gtk.Popover.new(self.menu)
         op=caixa(True,6)
@@ -292,7 +294,7 @@ def janela():
     except GLib.Error:
         if ICONE.is_file():
             w.set_icon_from_file(str(ICONE))
-            marca=Gtk.Image.new_from_file(str(ICONE))
+            marca=Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(str(ICONE),24,24))
         else:
             marca=Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic",Gtk.IconSize.LARGE_TOOLBAR)
             marca.get_style_context().add_class("marca")
@@ -314,7 +316,7 @@ def abrir():
     except GLib.Error:
         instancia=None
     if instancia and instancia.get_is_remote():
-        if not na_bandeja:
+        if not na_bandeja and ("--janela" in argumentos or not sessao_abrindo()):
             instancia.activate()
         return
     w,painel=janela()

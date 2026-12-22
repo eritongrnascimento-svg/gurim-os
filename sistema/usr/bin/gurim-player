@@ -44,7 +44,7 @@ import gurim_aparencia as AP  # noqa: E402  (depois das versões do GTK)
 
 APP_ID = "io.github.gurim.Player"
 NOME = "Gurim Player"
-VERSAO = "1.1.1"
+VERSAO = "1.1.2"
 
 # Temas: (fundo, fundo2, texto, destaque, destaque2). "gaturamo" é o pássaro do Gurim:
 # azul-marinho profundo com o peito amarelo.
@@ -100,6 +100,7 @@ def css_tema(chave, destaque=None):
     sobre_destaque = "white" if claro else f1
     return f"""
 @define-color gp_destaque {d1};
+@define-color gurim_fundo {f1};
 @define-color gp_destaque2 {d2};
 .gp {{ background-image: linear-gradient(160deg, alpha({f1}, 0.94), alpha({f2}, 0.90)); color: {txt}; }}
 .gp.opaco {{ background-image: linear-gradient(160deg, {f1}, {f2}); }}

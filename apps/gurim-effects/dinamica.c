@@ -274,11 +274,11 @@ static const Plugin filtro_rn = {
 
 #include "loudness.inc"
 #include "deep_vigia.inc"
-#include "deep_adaptativo.inc"
+#include "deep_voz.inc"
 #include "gate_voz.inc"
 
 const Plugin *ladspa_descriptor(U i)
 {
-    static const Plugin *const plugins[] = {&plugin, &stereo, &volume, &filtro_rn, &loudness, &deep_adaptativo, &gate_voz, &deesser_voz, &notch_rede, &deep_vigiado};
+    static const Plugin *const plugins[] = {&plugin, &stereo, &volume, &filtro_rn, &loudness, &deep_voz, &gate_voz, &deesser_voz, &notch_rede};
     return i < sizeof plugins / sizeof plugins[0] ? plugins[i] : NULL;
 }

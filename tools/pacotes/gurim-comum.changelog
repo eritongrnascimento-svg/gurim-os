@@ -1,0 +1,10 @@
+gurim-comum (1.0.0) stable; urgency=medium
+
+  * Primeira versão do pacote: aparência comum dos aplicativos do Gurim,
+    Layout e Informações do sistema passam a ser atualizados pelo APT.
+  * Janelas de cor uniforme com cantos redondos e opção Vidro da Ilha.
+  * Informações do sistema com relatório para pedir ajuda.
+  * Mais vigias de arquivos por usuário (fs.inotify), usadas pela Ilha.
+  * Traz junto o pacote de ícones do Gurim.
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 22 Dec 2026 02:00:00 -0300

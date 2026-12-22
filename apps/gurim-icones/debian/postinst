@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    if ! /usr/lib/gurim/gurim-icones-atualizar; then
+        # o tema anterior continua valendo; um erro aqui não pode travar as outras atualizações
+        echo "gurim-icones: não foi possível gerar os temas agora; os ícones atuais foram mantidos" >&2
+    fi
+fi
+#DEBHELPER#
+exit 0

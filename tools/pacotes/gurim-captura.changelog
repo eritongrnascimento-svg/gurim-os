@@ -1,0 +1,7 @@
+gurim-captura (1.0.10) stable; urgency=medium
+
+  * Painel de configurações: formatos de foto e vídeo, resolução, quadros
+    por segundo, som e pastas.
+  * Webcam na gravação ou sozinha.
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 22 Dec 2026 02:00:00 -0300

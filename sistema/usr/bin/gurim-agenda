@@ -33,6 +33,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 import gurim_agenda_dados as D  # noqa: E402
+import gurim_agenda_google as G  # noqa: E402
 
 _cfg = D.ler()["config"]
 if _cfg.get("tema") in ("claro", "escuro") and not os.environ.get("GURIM_TEMA"):
@@ -45,7 +46,7 @@ import gurim_agenda_paginas as PG  # noqa: E402
 from gurim_agenda_ui import classe, rotulo  # noqa: E402
 
 NOME = "Gurim Agenda"
-VERSAO = "1.0.1"
+VERSAO = "1.1.0"
 APP_ID = "io.github.gurim.Agenda"
 SECOES = [("calendario", "Calendário", "x-office-calendar-symbolic"),
           ("alarmes", "Alarmes", "alarm-symbolic"),
@@ -200,7 +201,7 @@ button.ga-linha-card:hover, eventbox.ga-linha-card:hover { border-color: @m_linh
 def css_categorias(cfg):
     cores = {c["id"]: c["cor"] for c in cfg.get("categorias", [])}
     cores.update({"feriado": D.COR_FERIADO, "especial": D.COR_ESPECIAL, "lembrete": "#0EA5E9",
-                  "comemorativa": "#94A3B8", "outros": cores.get("outros", "#64748B")})
+                  "google": G.COR, "comemorativa": "#94A3B8", "outros": cores.get("outros", "#64748B")})
     r = []
     for ident, cor in cores.items():
         r.append(f".ga button.ga-pill.cat-{ident} {{ border-left-color: {cor}; background-color: alpha({cor}, 0.20); }}\n"
@@ -372,6 +373,24 @@ class Janela(Gtk.ApplicationWindow):
         os.makedirs(D.PASTA, exist_ok=True)
         self._monitor = Gio.File.new_for_path(D.ARQUIVO).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
         self._monitor.connect("changed", lambda *_: GLib.timeout_add(150, self._recarregar_do_disco))
+        # o serviço buscou o Google Agenda: mostra os eventos novos
+        self._monitor_google = Gio.File.new_for_path(G.ARQUIVO).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self._monitor_google.connect("changed", lambda *_: self._google_logo())
+
+    def _google_logo(self):
+        if not getattr(self, "_google_fonte", None):
+            self._google_fonte = GLib.timeout_add(300, self.google_mudou)
+
+    def google_mudou(self):
+        self._google_fonte = None
+        try:
+            m = os.stat(G.ARQUIVO).st_mtime_ns
+        except OSError:
+            m = None
+        if m != getattr(self, "_google_visto", 0):
+            self._google_visto = m
+            self._mudou_tudo()
+        return False
 
     def _recarregar_do_disco(self):
         novo = D.ler()
@@ -607,7 +626,7 @@ class Janela(Gtk.ApplicationWindow):
         for texto, acao in (("Novo evento   Ctrl+N", lambda: (self.ir("calendario"), self.paginas["calendario"].novo())),
                             ("Novo alarme", lambda: PG.editar_alarme(self, None)),
                             ("Novo lembrete", lambda: PG.editar_lembrete(self, None)), (None, None),
-                            ("Importar .ics…", self.importar_ics), ("Exportar .ics…", self.exportar_ics),
+                            ("Google Agenda…", lambda: self.ir("config")), ("Importar .ics…", self.importar_ics), ("Exportar .ics…", self.exportar_ics),
                             ("Exportar backup…", self.exportar_backup), (None, None),
                             ("Atalhos de teclado   F1", self.atalhos),
                             ("Aparência da janela…", self.aparencia), ("Sobre a Gurim Agenda", self.sobre)):

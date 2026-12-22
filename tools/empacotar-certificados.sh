@@ -22,6 +22,35 @@ for caminho in usr/bin/gurim-certificados usr/libexec/gurim-certificados-ajudant
     [[ $caminho != usr/bin/* && $caminho != usr/libexec/* ]] || modo=755
     install -Dm"$modo" "sistema/$caminho" "$p/$caminho"
 done
+doc="$p/usr/share/doc/$nome"
+mkdir -p "$doc"
+cat >"$doc/copyright" <<'EOF'
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Gurim Certificados
+Source: https://gurimos.cloud
+
+Files: *
+Copyright: 2026 Gurim OS
+License: GPL-3+
+ This program is free software: you can redistribute it and/or modify it under
+ the terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version.
+ .
+ On Debian systems, the complete text of the GNU General Public License version
+ 3 can be found in /usr/share/common-licenses/GPL-3.
+EOF
+cat >"$tmp/changelog" <<EOF
+$nome ($versao) stable; urgency=medium
+
+  * Adds Linux PKCS#11 paths documented by PJeOffice Pro.
+  * Keeps A1 NSS setup and A3 manufacturer module support.
+
+ -- Gurim OS <contato@gurimos.cloud>  $(date -R)
+EOF
+gzip -n -9 -c "$tmp/changelog" >"$doc/changelog.gz"
+chmod 0755 "$p/usr" "$p/usr/share" "$p/usr/share/doc" "$doc"
+chmod 0644 "$doc/copyright" "$doc/changelog.gz"
 cat >"$p/DEBIAN/control" <<EOF
 Package: $nome
 Version: $versao

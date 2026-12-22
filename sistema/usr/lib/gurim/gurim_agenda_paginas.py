@@ -3,6 +3,8 @@ Configurações e Busca."""
 import json
 import math
 import os
+import sys
+import threading
 import time
 from datetime import date, datetime, timedelta
 
@@ -14,6 +16,7 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 import gurim_agenda_dados as D  # noqa: E402
+import gurim_agenda_google as G  # noqa: E402
 from gurim_agenda_ui import (CampoData, CampoHora, botao, cartao, chips, classe, combo, confirmar,  # noqa: E402
                              dialogo, dias_da_semana, limpar, linha, marcar_chip, rotulo)
 
@@ -1187,6 +1190,7 @@ class Configuracoes(Pagina):
         if not ok:
             linha(g, 3, "", botao("LIGAR O SERVIÇO", "ga-principal", acao=lambda: (self.janela.servico.ligar(),
                                                                                   GLib.timeout_add(1500, lambda: self.atualizar() and False))))
+        self._bloco_google(cfg)
         # categorias
         c, g = self._bloco("Categorias")
         for i, cat in enumerate(cfg.get("categorias", [])):
@@ -1234,6 +1238,120 @@ class Configuracoes(Pagina):
                 lambda d: d.__setitem__("historico", []))), False, False, 0)
         self.grade.show_all()
         self._montando = False
+
+    # ---------------------------------------------------------------- Google Agenda
+    def _bloco_google(self, cfg):
+        c, g = self._bloco("Google Agenda")
+        d = G.ler()
+        itens = [(x["id"], x["nome"], x.get("erro")) for x in d["fontes"]]
+        if d["conta"]:
+            itens.insert(0, ("conta", d["conta"].get("nome") or "Conta do Google", d["conta"].get("erro")))
+        if itens:
+            for i, (ident, nome, erro) in enumerate(itens):
+                cx = Gtk.Box(spacing=8)
+                cx.pack_start(classe(Gtk.Box(valign=Gtk.Align.CENTER), "ga-ponto", "cat-" + G.CATEGORIA), False, False, 0)
+                cx.pack_start(rotulo(nome, ellipsize=True), True, True, 0)
+                cx.pack_end(botao("DESCONECTAR", acao=lambda i=ident, n=nome: self._desligar_google(i, n)), False, False, 0)
+                cx.set_hexpand(True)
+                g.attach(cx, 0, 2 * i, 2, 1)
+                if erro:
+                    g.attach(rotulo(erro[0].upper() + erro[1:] + ".", "ga-erro", wrap=True), 0, 2 * i + 1, 2, 1)
+            if d["quando"]:
+                q = datetime.fromtimestamp(d["quando"])
+                c.pack_start(rotulo(f"Última busca: {D.dia_relativo(q.date())} às "
+                                    f"{D.hora_texto(q, cfg.get('formato_24h', True))}. Busca de novo a cada 15 minutos.",
+                                    "ga-fraco", wrap=True), False, False, 0)
+            b = botao("BUSCAR AGORA")
+            b.connect("clicked", lambda w: self._google_em_segundo_plano(w, lambda: G.sincronizar(True), "Google Agenda atualizado."))
+            c.pack_start(b, False, False, 0)
+        else:
+            c.pack_start(rotulo("Veja aqui os compromissos do Google Agenda e receba os avisos deles. É só para leitura: "
+                                "nada da sua agenda daqui vai para o Google.", "ga-sub", wrap=True), False, False, 0)
+        if G.cliente() and not d["conta"]:
+            b = botao("ENTRAR COM O GOOGLE", "ga-principal")
+            b.connect("clicked", self._entrar_google)
+            c.pack_start(b, False, False, 0)
+        ex = Gtk.Expander(label="Conectar outra agenda" if itens else "Conectar pelo endereço da agenda", expanded=not itens and not G.cliente())
+        cx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=6)
+        cx.pack_start(rotulo("1. Abra o Google Agenda no navegador e entre na sua conta.\n"
+                             "2. Em Minhas agendas, à esquerda, abra o menu ⋮ da agenda e escolha Configurações e compartilhamento.\n"
+                             "3. No fim da página, copie o Endereço secreto no formato iCal.\n"
+                             "4. Cole abaixo e clique em Conectar.", "ga-sub", wrap=True), False, False, 0)
+        cx.pack_start(botao("ABRIR O GOOGLE AGENDA", acao=lambda: Gtk.show_uri_on_window(
+            self.janela, G.SITE + "/r/settings", Gdk.CURRENT_TIME)), False, False, 0)
+        campo = classe(Gtk.Entry(placeholder_text="https://calendar.google.com/calendar/ical/…/basic.ics", visibility=False), "ga-campo")
+        campo.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        lin = Gtk.Box(spacing=6)
+        lin.pack_start(campo, True, True, 0)
+        b = botao("CONECTAR", "ga-principal")
+        erro = rotulo("", "ga-erro", wrap=True)
+
+        def conectar(*_):
+            try:
+                url = G.conferir_endereco(campo.get_text())
+            except G.Erro as e:
+                erro.set_text(str(e))
+                return
+            erro.set_text("")
+            self._google_em_segundo_plano(b, lambda: G.ligar_endereco(url), "Agenda conectada.", erro)
+        b.connect("clicked", conectar)
+        campo.connect("activate", conectar)
+        lin.pack_start(b, False, False, 0)
+        cx.pack_start(lin, False, False, 0)
+        cx.pack_start(erro, False, False, 0)
+        cx.pack_start(rotulo("O endereço secreto vale como senha: quem tiver ele vê a agenda. Fica guardado só neste "
+                             "computador e não entra no backup.", "ga-fraco", wrap=True), False, False, 0)
+        ex.add(cx)
+        c.pack_start(ex, False, False, 0)
+
+    def _google_em_segundo_plano(self, b, funcao, certo, erro=None):
+        b.set_sensitive(False)
+        antes = b.get_label()
+        b.set_label("AGUARDE…")
+
+        def fim(texto, ruim):
+            b.set_sensitive(True)
+            b.set_label(antes)
+            if ruim and erro is not None and erro.get_parent():
+                erro.set_text(texto[0].upper() + texto[1:])
+            else:
+                self.janela.aviso(texto[0].upper() + texto[1:] if texto else certo)
+            if not ruim or erro is None:
+                self.janela.google_mudou()
+            return False
+
+        def f():
+            try:
+                r = funcao()
+                falha = r if funcao_devolve_erro else ""
+                GLib.idle_add(fim, falha or certo, bool(falha))
+            except G.Erro as e:
+                GLib.idle_add(fim, str(e), True)
+            except Exception as e:
+                print("gurim-agenda: Google Agenda:", e, file=sys.stderr)
+                GLib.idle_add(fim, "não consegui falar com o Google", True)
+        funcao_devolve_erro = erro is None
+        threading.Thread(target=f, daemon=True).start()
+
+    def _entrar_google(self, b):
+        try:
+            login = G.Login()
+        except (G.Erro, OSError) as e:
+            self.janela.aviso(str(e))
+            return
+        Gtk.show_uri_on_window(self.janela, login.endereco, Gdk.CURRENT_TIME)
+
+        def f():
+            login.esperar()
+            return G.sincronizar(True)
+        self._google_em_segundo_plano(b, f, "Conta conectada.")
+
+    def _desligar_google(self, ident, nome):
+        if confirmar(self.janela, f"Desconectar {nome}?", "Os eventos dela somem daqui. No Google nada muda.", "Desconectar"):
+            def f():
+                G.desligar(ident)
+                GLib.idle_add(self.janela.google_mudou)
+            threading.Thread(target=f, daemon=True).start()
 
     def _cor_cat(self, b, ident):
         c = b.get_rgba()

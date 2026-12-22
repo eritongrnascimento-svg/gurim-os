@@ -43,7 +43,7 @@ if [[ $modo == retomar ]]; then
     echo "rootfs inteiro."
     LOG="$P/dist/build-$(cat "$P/VERSION")-retomada.log"
     echo "Log: $LOG"
-    env SEM_DUPLICADOS=1 ISO_BASE="$P/dist/gurim-os-0.5.4-amd64.iso" \
+    env SEM_DUPLICADOS=1 ISO_BASE="$P/dist/gurim-os-0.5.5-amd64.iso" \
         bash "$P/build.sh" empacotar iso < /dev/null 2>&1 | tee "$LOG"
     chown -R "${SUDO_UID:-1000}:${SUDO_GID:-1000}" "$P/dist" 2>/dev/null || true
 else

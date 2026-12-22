@@ -2,13 +2,14 @@
 # Gera o .deb da Ilha (Gurim Shell) para o gurim-apt, igual ao do hook 70, a partir de
 # ../../Gurim Shell/ilha-gurim. Assim a Ilha se atualiza pelo Gurim Update (que lê o apt).
 # Uso: bash tools/empacotar-ilha.sh [diretório-de-saída]
-# → ilha_<versão>~<REV>_amd64.deb (REV=gurim3 por padrão; 0.3.0~gurim3: atalhos do desktop fora da Shell)
+# → ilha_<versão>~<REV>_amd64.deb (REV=gurim8 por padrão para o próximo lançamento da Shell)
 # Compila no host: precisa das mesmas dependências de compilação do hook 70.
 set -euo pipefail
 P=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 I=$(realpath "$P/../../Gurim Shell/ilha-gurim")
 S=${1:-$P/testes/ilha-deb}
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/empacotar-ilha.XXXXXX")
+mkdir -p "$P/testes"
+TMP=$(mktemp -d "$P/testes/empacotar-ilha.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 B=$TMP/build
 D=$TMP/raiz
@@ -24,11 +25,58 @@ mv "$D/usr/share/systemd/user/ilha.service" "$D/usr/lib/systemd/user/ilha.servic
 rmdir -p "$D/usr/share/systemd/user" 2>/dev/null || true
 mkdir -p "$D/usr/share/doc/ilha"
 cp "$I/LICENSE" "$I/README.md" "$D/usr/share/doc/ilha/"
-cp "$I/src/desenho/fontes/LICENSE.txt" "$D/usr/share/doc/ilha/LICENSE-Inter.txt" 2>/dev/null || true
+cp "$I/src/desenho/fontes/LICENSE.txt" "$D/usr/share/doc/ilha/LICENSE-Inter.txt"
+cp "$I/src/icones/fluent/LICENSE" "$D/usr/share/doc/ilha/LICENSE-Fluent.txt"
 
-REV=${REV:-gurim3}
+REV=${REV:-gurim8}
 versao=$(sed -nE 's/^project\(ilha VERSION ([0-9.]+).*/\1/p' "$I/CMakeLists.txt")
 mkdir -p "$D/DEBIAN" "$B/debian"
+cat > "$D/usr/share/doc/ilha/changelog" <<EOF
+ilha (${versao}~${REV}) stable; urgency=medium
+
+  * Menos CPU em segundo plano: a vigia da câmera confere só quem já a usa.
+  * O medidor de som descansa no silêncio e acorda com o som.
+  * Informações do sistema abre o aplicativo do Gurim.
+
+ -- Gurim OS <contato@gurimos.cloud>  $(date -R)
+EOF
+gzip -n -9 "$D/usr/share/doc/ilha/changelog"
+cat > "$D/usr/share/doc/ilha/copyright" <<'EOF'
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Ilha
+Source: https://github.com/eritongrnascimento-svg/gurim-shell
+
+Files: *
+Copyright: 2026 Heber Freitas
+           2026 Ériton Nascimento and Gurim OS contributors
+Comment: Gurim Shell is a fork of "Ilha para KDE Plasma" by Heber Freitas, which
+ adapts to Plasma the Windhawk mod "Mac Island & Dock" by caliberda (that mod
+ credits m417z for the code derived from "Taskbar tray auto-hide").
+ https://windhawk.net/mods/mac-island-dock
+License: GPL-3
+ This program is free software under the GNU General Public License, version 3,
+ the license of the original work. The complete license is in
+ /usr/share/doc/ilha/LICENSE and /usr/share/common-licenses/GPL-3.
+
+Files: src/icones/fluent/*
+Copyright: 2020 Microsoft Corporation
+License: MIT
+ The complete license is in /usr/share/doc/ilha/LICENSE-Fluent.txt and
+ /usr/share/common-licenses/MIT.
+
+Files: src/desenho/fontes/*
+Copyright: 2016 The Inter Project Authors
+License: OFL-1.1
+ The complete license is in /usr/share/doc/ilha/LICENSE-Inter.txt.
+EOF
+cat > "$D/DEBIAN/conffiles" <<'EOF'
+/etc/xdg/autostart/gurim-instalar-live.desktop
+EOF
+mkdir -p "$D/usr/share/lintian/overrides"
+cat > "$D/usr/share/lintian/overrides/ilha" <<'EOF'
+# O desvio local do desktopcontainment é deliberado e é revertido no postrm.
+ilha: package-uses-local-diversion
+EOF
 
 # Desktop do Plasma que deixa os atalhos fora da Ilha e da Dock (margens gurimMargem*). Vai numa pasta da
 # Ilha e o postinst o põe no lugar por dpkg-divert (o original fica em .mint-original, como no hook 30),
@@ -95,10 +143,16 @@ Recommends: kimageformat6-plugins, qml6-module-org-kde-desktop, kio-extras
 Section: kde
 Priority: optional
 Homepage: https://gurimos.cloud
-Description: Ilha: a Shell do Gurim OS (ilha no topo da tela e dock)
- Pílula no topo da tela com relógio, notificações, mídia, bandeja e central de
- controle, com o vidro do KWin e uma dock na borda de baixo. Plasma 6.6, Wayland.
+Description: Shell e dock do Gurim OS para KDE Plasma
+ Pílula no topo da tela com relógio, notificações, mídia e bandeja.
+ Inclui central de controle e uma dock na borda inferior no Plasma 6.6.
 EOF
+# Remove símbolos de depuração e normaliza permissões do payload.
+while IFS= read -r -d '' f; do
+    if file -b "$f" | grep -q '^ELF '; then strip --strip-unneeded "$f"; fi
+done < <(find "$D" -type f -print0)
+find "$D" -type d -exec chmod 755 {} +
+find "$D" -type f -exec chmod go-w {} +
 deb="$S/ilha_${versao}~${REV}_amd64.deb"
 rm -f "$deb"
 dpkg-deb --root-owner-group -Zxz --build "$D" "$deb" > /dev/null

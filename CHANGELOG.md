@@ -1,5 +1,16 @@
 # Histórico de versões
 
+## Patch da Release BR 0.5.5 — dezembro de 2026
+
+Chega pelo Gurim Update, sem ISO nova e sem remover programas nem configurações.
+
+- Gurim Update 1.6.0: diagnóstico e reparo de atualizações que falham, resumo antes de instalar e snapshots do sistema em Btrfs e EXT4.
+- `gurim-comum` 1.0.0 (novo): aparência dos aplicativos, Layout e Informações do sistema passam a ser atualizados pelo APT.
+- Gurim Ícones 1.0.3: setas e botões legíveis nos temas claro e escuro.
+- Agenda 1.1.0 com Google Agenda, só para leitura.
+- Captura 1.0.10, Effects 0.2.4, Gurim GPU 1.0.0+gurim4 e Ilha 0.3.0~gurim8.
+- Bloco 0.2.5, Calculadora 1.2.2, Certificados 1.0.2, Emojis 1.0.4, Fotos 1.1.4, Leitor 1.0.1, Pendrive 1.0.1 e Player 1.1.2.
+
 ## Release BR 0.5.5 — 19 de dezembro de 2026
 
 - Build corrigida baseada na 0.5.4 e com Gurim Update 1.5.5. O manifesto da ISO confirma `gurim-update 1.5.5`, `gurim-effects 0.2.1-1` e `gurim-recovery 0.3.3`.

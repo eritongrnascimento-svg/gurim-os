@@ -1,0 +1,34 @@
+#!/bin/bash
+# Gurim OS: refaz o tema "Gurim Ícones" (escuro e claro) quando entra ou sai um app, para os apps de
+# terceiros (APT, Flatpak, .deb baixado) ganharem o ícone no desenho do Gurim sem precisar de nada.
+#   gurim-icones-atualizar            sistema (root, /usr/share/icons): gurim-icones.path
+#   gurim-icones-atualizar --usuario  camada do usuário (~/.local/share/icons): gurim-icones-usuario.path
+# Só refaz se a lista de ícones dos apps mudou (assinatura), então rodar à toa custa quase nada.
+set -u
+usuario=0; [[ ${1:-} == --usuario ]] && usuario=1
+if (( usuario )); then
+    dados=${XDG_DATA_HOME:-$HOME/.local/share}
+    pastas=("$dados/applications" "$dados/flatpak/exports/share/applications")
+    destino="$dados/icons"
+    estado="${XDG_STATE_HOME:-$HOME/.local/state}/gurim/icones.assinatura"
+else
+    pastas=(/usr/share/applications /usr/local/share/applications /var/lib/flatpak/exports/share/applications)
+    destino=/usr/share/icons
+    estado=/var/lib/gurim/icones.assinatura
+    # o tema não está instalado (ou é o chroot da build: o hook 85 faz): nada a fazer
+    [[ -f $destino/Gurim-Icones/index.theme ]] || exit 0
+fi
+# a assinatura: nome do .desktop + linha Icon= + NoDisplay de cada app (e a versão do gerador)
+assinatura=$( { sha256sum /usr/lib/gurim/gurim-gerar-icones 2>/dev/null
+    for p in "${pastas[@]}"; do
+        [[ -d $p ]] || continue
+        grep -sH -m2 -E '^(Icon|NoDisplay)=' "$p"/*.desktop
+    done; } | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+[[ -f $estado && $(<"$estado") == "$assinatura" ]] && exit 0
+args=(); (( usuario )) && args=(--usuario)
+env -u DISPLAY -u WAYLAND_DISPLAY python3 /usr/lib/gurim/gurim-gerar-icones "${args[@]}" || exit 1
+for t in Gurim-Icones Gurim-Icones-Claro; do
+    [[ -f $destino/$t/index.theme ]] && gtk-update-icon-cache -q -f "$destino/$t" 2>/dev/null
+done
+mkdir -p "$(dirname "$estado")"
+printf '%s\n' "$assinatura" > "$estado"

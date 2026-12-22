@@ -3,7 +3,7 @@ import json, subprocess, os, math, array, time
 from pathlib import Path
 from gi.repository import Gtk, GLib, GdkPixbuf
 from identidade import ICONE, ICONE_TEMA, VERSAO, DESENVOLVEDOR
-from integracao_desktop import BandejaPlasma, autostart_ativo, configurar_autostart, escrever_atomico
+from integracao_desktop import BandejaPlasma, atualizar_autostart, autostart_ativo, configurar_autostart, escrever_atomico
 from grafo import PADRAO,VOZ,TERCOS,BANDAS,MOTORES,validar,projeto,grafo_saida,localizar
 from saida_direta import SaidaDireta
 from auto_mute import ler_auto_mute,configurar_auto_mute
@@ -122,8 +122,8 @@ class Recursos:
         self.gate_reducao=escala(r,12,80,PADRAO["gate_reducao"])
         self.gate_reducao.connect("format-value",lambda _w,v:"Silêncio" if v>=80 else f"{v:.0f}")
         reducao=linha(self.extra)
-        check(reducao,"chiado_forte","DeepFilterNet · redução forte")
-        self.chaves["chiado_forte"].set_tooltip_text("DeepFilterNet com os valores do Easy Effects: até 100 dB de atenuação, também depois do RNNoise.")
+        check(reducao,"chiado_forte","DeepFilterNet · limpar chiado durante a fala")
+        self.chaves["chiado_forte"].set_tooltip_text("Pós-filtro do DeepFilterNet: tira o resto de chiado entre as sílabas. A voz pode ficar um pouco mais seca.")
         r=linha(self.extra)
         check(r,"limite","Limitador")
         check(r,"eco","Cancelar eco · experimental")
@@ -211,6 +211,7 @@ class Recursos:
         self.desktop=base.parent/"autostart"/"gurim-effects.desktop"
         self.autostart.set_active(autostart_ativo(self.desktop))
         self.autostart.connect("toggled",self.inicio)
+        atualizar_autostart(self.desktop)
         rotulo(ajustes,"Aplique as mudanças para recriar os dispositivos virtuais. Uma breve pausa pode ocorrer.")
         botao(ajustes,"Encerrar Gurim Effects",lambda *_:self.get_toplevel().destroy())
         self.montar_sobre(pagina("Sobre"))
@@ -875,11 +876,14 @@ class Recursos:
             self.icone=None
 
     def mostrar_sem_bandeja(self):
-        """Sem bandeja nenhuma, a janela escondida ficaria sem acesso: aparece depois da espera."""
+        """Sem bandeja nenhuma, a janela escondida ficaria sem acesso: aparece minimizada na barra."""
         self.espera_bandeja=0
         janela=self.get_toplevel()
         if self.icone and not self.icone.registrada and not janela.get_visible():
-            janela.present()
+            janela.set_focus_on_map(False)
+            janela.iconify()
+            janela.show()
+            janela.iconify()   # no Wayland só vale depois de mapeada
         return False
 
     def iniciar_na_bandeja(self):

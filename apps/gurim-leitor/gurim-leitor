@@ -32,7 +32,7 @@ import gurim_leitor_nucleo as N  # noqa: E402
 
 APP_ID = "io.github.gurim.Leitor"
 NOME = "Gurim Leitor"
-VERSAO = "1.0.0"
+VERSAO = "1.0.1"
 CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gurim", "leitor.json")
 CAPAS = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "gurim-leitor", "capas")
 CAPA_L, CAPA_A = 120, 176
@@ -212,6 +212,8 @@ class Janela(Gtk.ApplicationWindow):
         self.cfg = ler_cfg()
         self.cfg.setdefault("livros", {})
         w, h = self.cfg.get("tamanho_janela", [1100, 760])
+        if int(w) < int(h):     # abre sempre em paisagem, mesmo que tenha sido fechado em pé
+            w, h = 1100, 760
         self.set_default_size(max(560, int(w)), max(420, int(h)))
         self.set_icon_name("gurim-leitor")
         classe(self, "gl")

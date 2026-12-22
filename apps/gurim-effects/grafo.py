@@ -70,33 +70,30 @@ def construir(microfone=True, motor="Sem IA", rede=0, graves=True, presenca=2, g
             # O nó "nivel" devolve os 6 dB depois dos filtros de IA.
             folga = 0.5
             adicionar("folga","linear",{"Mult":folga,"Add":0})
-        for indice, filtro in enumerate(MOTORES[motor]):
+        filtros = MOTORES[motor]
+        lib = Path(__file__).resolve().with_name("libgurim.so")
+        for filtro in filtros:
+            localizar(filtro)   # avisa antes de montar se faltar algum plugin
+        proprio = lib.is_file() and "DeepFilterNet" in filtros and Path(localizar("DeepFilterNet")).parent == lib.parent / "ladspa"
+        if proprio:
+            # Uma IA só limpa. No modo combinado o RNNoise diz se há voz e fecha o microfone nas pausas.
+            # As duas em série, com a segunda limitada a 10 dB, deixavam ruído na fala e o eco da sala
+            # ("tambor"); medidas em testes/effects-024. Limiares −10/30/20 dB: os do Easy Effects.
+            forte = bool(op and op["chiado_forte"])
+            adicionar("voz0","gurim_deep_voz",
+                      {"Attenuation Limit (dB)":100, "Min processing threshold (dB)":-10,
+                       "Max ERB processing threshold (dB)":30, "Max DF processing threshold (dB)":20,
+                       "Min Processing Buffer (frames)":2, "Post Filter Beta":0.02 if forte else 0,
+                       "Voice Gate":int(len(filtros) == 2)}, str(lib))
+            filtros = ()
+        for indice, filtro in enumerate(filtros):
             plugin = localizar(filtro)
             _,label,entrada,saida,controle = PLUGINS[filtro]
             if filtro == "RNNoise":
-                lib = Path(__file__).resolve().with_name("libgurim.so")
                 if Path(plugin).parent == lib.parent / "ladspa" and lib.is_file():
                     plugin, label, entrada, saida, controle = str(lib), "gurim_rnnoise", "In", "Out", {}
-            forte = bool(op and op["chiado_forte"])
-            if filtro == "DeepFilterNet" and forte:
-                # Os mesmos valores do Easy Effects (sem chiado no PC do usuário, 13/12): limite de 100 dB,
-                # limiares −10/30/20 dB, sem buffer extra e pós-filtro 0,02 (limpa o resto do chiado
-                # durante a fala); vale sozinho ou depois do RNNoise.
-                controle={"Attenuation Limit (dB)":100, "Min processing threshold (dB)":-10,
-                          "Max ERB processing threshold (dB)":30, "Max DF processing threshold (dB)":20,
-                          "Min Processing Buffer (frames)":2, "Post Filter Beta":0.02}
-            elif filtro == "DeepFilterNet" and motor == "DeepFilterNet":
-                lib = Path(__file__).resolve().with_name("libgurim.so")
-                if Path(plugin).parent == lib.parent / "ladspa" and lib.is_file():
-                    plugin, label, entrada, saida, controle = str(lib),"gurim_deep_adaptativo","In","Out",{}
-            if filtro == "DeepFilterNet" and len(MOTORES[motor]) == 2 and not forte:
-                controle = dict(controle, **{"Attenuation Limit (dB)": 10})
-            if label == "deep_filter_mono":
-                # Mesmo plugin, com o vigia da libgurim: a fila do DeepFilterNet cresce a cada
-                # underrun e o atraso só voltava a cair ao reaplicar (670 ms depois de 2 h, 13/12).
-                lib = Path(__file__).resolve().with_name("libgurim.so")
-                if Path(plugin).parent == lib.parent / "ladspa" and lib.is_file():
-                    plugin, label = str(lib), "gurim_deep_vigiado"
+            else:
+                controle = dict(controle, **{"Attenuation Limit (dB)":100})
             adicionar(f"voz{indice}",label,controle,plugin,entrada,saida)
         if presenca:
             banda("clareza","peaking",3000,1,presenca)

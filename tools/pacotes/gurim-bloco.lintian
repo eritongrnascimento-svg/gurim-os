@@ -1,0 +1,6 @@
+# Bibliotecas Python de terceiros do ambiente próprio do Bloco, mantidas como vieram.
+gurim-bloco: embedded-library *site-packages/yaml/*
+gurim-bloco: unstripped-binary-or-object *site-packages/*
+# Lançadores de duas linguagens gerados pelo pip: são Python válido e o Bloco não os usa.
+gurim-bloco: shell-script-fails-syntax-check *.venv/bin/*
+gurim-bloco: executable-not-elf-or-script *

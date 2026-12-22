@@ -1,19 +1,27 @@
 #!/usr/bin/python3
-"""Gurim OS: pastas do tema de ícones na cor de destaque do Plasma.
+"""Gurim OS: pastas e símbolos dos temas de ícones na cor de destaque do Plasma.
 
-As pastas do MacTahoe têm tons fixos de azul-claro. Este script cria, para cada variante do tema
+As pastas do MacTahoe têm tons fixos de azul-claro. Os símbolos monocromáticos dos temas Gurim
+são recoloridos sem alterar fundos, gradientes ou logos; a herança de símbolos acompanha o claro/escuro
+para manter controles como os do Dolphin visíveis. Este script cria, para cada variante do tema
 instalada (MacTahoe, MacTahoe-dark, MacTahoe-light), uma camada com o MESMO nome em
 ~/.local/share/icons: o GTK e o KDE juntam as duas pastas e preferem a do usuário. Só as pastas
 padrão recoloridas ficam ali; o resto continua vindo do sistema. A claridade de cada tom é
-mantida (o visual suave continua), só o matiz e a saturação seguem o destaque.
-As variantes com nome de cor (red-folder-*, yellow-folder-* ...) não mudam.
+mantida nas pastas (o visual suave continua), só o matiz e a saturação seguem o destaque. Nos temas
+Gurim, só os símbolos marcados pelo gerador mudam; logos e fundos ficam intactos. As variantes com
+nome de cor (red-folder-*, yellow-folder-* ...) não mudam.
 
   gurim-icones-destaque            aplica com a cor de destaque atual (nada a fazer se já está)
-  gurim-icones-destaque --remover  volta às pastas originais
+  gurim-icones-destaque --remover  remove as camadas de destaque do usuário
+Botões dos programas (setas, busca, visões): acompanham a cor da janela, não o pacote de ícones. O KDE
+só recolore se o pacote ATIVO disser FollowsColorScheme=true; onde falta, a camada do usuário diz. Pacote
+com botões de cor fixa que sumiriam na janela recebe os do Breeze no lugar, só nesses botões. Desligar no
+app de Layout, aba Ícones (~/.config/gurim/icones.json, "controles": "pacote").
 Desligar de vez: GURIM_ICONES_DESTAQUE=0 em ~/.config/environment.d.
 Chamado pelo gurim-tema-vigia no login e quando a cor de destaque muda.
 """
 import colorsys
+import json
 import os
 import re
 import shutil
@@ -25,6 +33,12 @@ SISTEMA = "/usr/share/icons"
 USUARIO = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "icons")
 PASTA = "places/scalable"
 MARCA = ".gurim-destaque"
+MARCA_APPS = ".gurim-icones-destaque"
+TEMAS_APPS = {"Gurim-Icones": "#ffc72c", "Gurim-Icones-Claro": "#17327a"}
+TAMANHOS_APPS = (16, 22, 24, 32, 40, 48, 64, 96, 128, 256)
+MARCA_CONTROLES = ".gurim-controles"
+PREFERENCIA = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gurim/icones.json")
+AMOSTRA = ("go-previous", "go-next", "view-list-icons", "edit-find", "edit-copy", "application-menu")
 AZUIS = ("#88ccf2", "#7cc1ea", "#67b1de", "#56a1d3", "#46a2d7", "#60c0f0", "#83d4fb")
 VARIANTES = re.compile(r"^(yellow|red|purple|pink|orange|grey|green|blue)-")
 REF_S = colorsys.rgb_to_hls(*(int("56a1d3"[i:i + 2], 16) / 255 for i in (0, 2, 4)))[2]
@@ -41,6 +55,24 @@ def destaque():
         return None
 
 
+def seguir_janela():
+    """True: os botões dos programas acompanham a cor da janela (padrão)."""
+    try:
+        with open(PREFERENCIA, encoding="utf-8") as f:
+            return json.load(f).get("controles") != "pacote"
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def _indice(texto, seguir, herda=None):
+    """index.theme com FollowsColorScheme no valor pedido (e a herança trocada, se vier)."""
+    texto = re.sub(r"(?m)^FollowsColorScheme=.*\n?", "", texto)
+    if herda:
+        texto = re.sub(r"(?m)^Inherits=.*$", "Inherits=" + herda, texto)
+    return re.sub(r"(?m)^(\[Icon Theme\][^\n]*)$",
+                  r"\1\nFollowsColorScheme=" + ("true" if seguir else "false"), texto, count=1)
+
+
 def recolorir(hexa, acento):
     r, g, b = (int(hexa[i:i + 2], 16) / 255 for i in (1, 3, 5))
     _h, luz, sat = colorsys.rgb_to_hls(r, g, b)
@@ -48,6 +80,228 @@ def recolorir(hexa, acento):
     nova_sat = min(1.0, sat * (as_ / REF_S)) if REF_S else as_
     nr, ng, nb = colorsys.hls_to_rgb(ah, luz, nova_sat)
     return "#{:02x}{:02x}{:02x}".format(round(nr * 255), round(ng * 255), round(nb * 255))
+
+
+
+def claro():
+    """Esquema real das janelas; a herança de símbolos do Dolphin deve acompanhar este valor."""
+    try:
+        v = subprocess.run(["kreadconfig6", "--file", "kdeglobals", "--group", "Colors:Window",
+                            "--key", "BackgroundNormal"], capture_output=True, text=True).stdout.strip()
+        r, g, b = (int(x) for x in v.split(",")[:3])
+        return (299 * r + 587 * g + 114 * b) / 1000 > 128
+    except (OSError, ValueError):
+        return False
+
+
+def _luminancia(rgb):
+    canais = []
+    for c in rgb:
+        c /= 255
+        canais.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * canais[0] + 0.7152 * canais[1] + 0.0722 * canais[2]
+
+
+def _contraste(a, b):
+    x, y = sorted((_luminancia(a), _luminancia(b)), reverse=True)
+    return (x + 0.05) / (y + 0.05)
+
+
+def cor_do_simbolo(acento, esquema_claro):
+    """Mantém o matiz de destaque e ajusta só a luz para o símbolo continuar legível no vidro."""
+    h, luz, sat = colorsys.rgb_to_hls(*(c / 255 for c in acento))
+    fundo = (255, 255, 255) if esquema_claro else (58, 100, 200)
+    alvo = 4.5 if esquema_claro else 3.0
+    if _contraste(acento, fundo) >= alvo:
+        return "#%02x%02x%02x" % acento
+    passos = range(100, -1, -1) if esquema_claro else range(0, 101)
+    for passo in passos:
+        l = passo / 100
+        rgb = tuple(round(c * 255) for c in colorsys.hls_to_rgb(h, l, max(0.25, sat)))
+        if _contraste(rgb, fundo) >= alvo:
+            return "#%02x%02x%02x" % rgb
+    return "#17327a" if esquema_claro else "#ffffff"
+
+
+def _recolorir_png(b64, cor):
+    try:
+        import base64
+        from io import BytesIO
+        from PIL import Image
+        imagem = Image.open(BytesIO(base64.b64decode(b64))).convert("RGBA")
+        tinta = tuple(int(cor[i:i + 2], 16) for i in (1, 3, 5))
+        alpha = imagem.getchannel("A")
+        saida = Image.new("RGBA", imagem.size, tinta + (255,))
+        saida.putalpha(alpha)
+        buf = BytesIO()
+        saida.save(buf, format="PNG")
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return b64
+
+
+def aplicar_icones(acento, esquema_claro, seguir=True):
+    rgb_txt = "%d,%d,%d" % acento
+    tinta = cor_do_simbolo(acento, esquema_claro)
+    herda = ("MacTahoe-light,breeze,hicolor" if esquema_claro
+             else "MacTahoe-dark,breeze-dark,hicolor")
+    mudou = False
+    for tema, antiga in TEMAS_APPS.items():
+        origem = os.path.join(SISTEMA, tema)
+        dir_svg = os.path.join(origem, "apps/scalable")
+        if not os.path.isdir(dir_svg):
+            continue
+        destino = os.path.join(USUARIO, tema)
+        marca = os.path.join(destino, MARCA_APPS)
+        texto_marca = f"{rgb_txt}|{int(esquema_claro)}|{tinta}|botoes={int(seguir)}\n"
+        try:
+            if open(marca, encoding="utf-8").read() == texto_marca:
+                continue
+        except OSError:
+            pass
+        if os.path.exists(destino) and not os.path.isfile(marca):
+            print(f"{destino} existe e não é uma camada do Gurim: deixado como está", file=sys.stderr)
+            continue
+        tmp = destino + ".novo"
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(os.path.join(tmp, "apps/scalable"))
+        index = open(os.path.join(origem, "index.theme"), encoding="utf-8").read()
+        # sem seguir a janela, vale a herança com que o pacote foi desenhado
+        index = _indice(index, seguir, herda if seguir else None)
+        with open(os.path.join(tmp, "index.theme"), "w", encoding="utf-8") as f:
+            f.write(index)
+        feitos = []
+        marca_svg = re.compile(r'data-gurim-accent="(#[0-9a-fA-F]{6})"')
+        png_embutido = re.compile(r'(data:image/png;base64,)([A-Za-z0-9+/=]+)')
+        for nome in sorted(os.listdir(dir_svg)):
+            caminho = os.path.join(dir_svg, nome)
+            if not nome.endswith(".svg") or os.path.islink(caminho):
+                continue
+            with open(caminho, encoding="utf-8", errors="surrogateescape") as f:
+                svg = f.read()
+            achado = marca_svg.search(svg)
+            if not achado:
+                continue  # logos e desenhos de marca mantêm as cores originais
+            velha = achado.group(1)
+            svg = png_embutido.sub(lambda m: m.group(1) + _recolorir_png(m.group(2), tinta), svg)
+            svg = re.sub(re.escape(velha), tinta, svg, flags=re.I)
+            svg = marca_svg.sub(f'data-gurim-accent="{tinta}"', svg, count=1)
+            with open(os.path.join(tmp, "apps/scalable", nome), "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.write(svg)
+            feitos.append(nome)
+        try:
+            import gi
+            gi.require_version("GdkPixbuf", "2.0")
+            from gi.repository import GdkPixbuf
+            for nome in feitos:
+                svg = os.path.join(tmp, "apps/scalable", nome)
+                for tamanho in TAMANHOS_APPS:
+                    png_dir = os.path.join(tmp, "apps", f"{tamanho}x{tamanho}")
+                    os.makedirs(png_dir, exist_ok=True)
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(svg, tamanho, tamanho, True)
+                    pb.savev(os.path.join(png_dir, nome[:-4] + ".png"), "png", [], [])
+        except Exception as exc:
+            print(f"Gurim: não gerei PNGs dinâmicos de {tema}: {exc}", file=sys.stderr)
+        with open(os.path.join(tmp, MARCA_APPS), "w", encoding="utf-8") as f:
+            f.write(texto_marca)
+        if os.path.isdir(destino):
+            shutil.rmtree(destino)
+        os.rename(tmp, destino)
+        mudou = True
+    return mudou
+
+
+def _cor_dos_botoes(pasta):
+    """Cor dos botões de um pacote: None se ele já segue o esquema, é colorido ou não tem botões."""
+    cores = []
+    raiz = os.path.join(pasta, "actions")
+    for atual, _subs, nomes in os.walk(raiz, followlinks=True):
+        if atual[len(raiz):].count(os.sep) > 2:
+            _subs[:] = []
+        for nome in AMOSTRA:
+            if nome + ".svg" not in nomes:
+                continue
+            try:
+                with open(os.path.join(atual, nome + ".svg"), encoding="utf-8", errors="replace") as f:
+                    svg = f.read(65536)
+            except OSError:
+                continue
+            if "ColorScheme-" in svg:
+                return "esquema"
+            for h in re.findall(r"""(?:fill|stroke)\s*[:=]\s*["']?(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b""", svg):
+                h = h if len(h) == 7 else "#" + "".join(c * 2 for c in h[1:])
+                cores.append(tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)))
+        if len(cores) > 40:
+            break
+    if not cores:
+        return None
+    media = tuple(sum(c[i] for c in cores) // len(cores) for i in range(3))
+    return media if max(media) - min(media) < 40 else None
+
+
+def _sistema_de_icones():
+    try:
+        return subprocess.run(["kreadconfig6", "--file", "kdeglobals", "--group", "Icons", "--key", "Theme"],
+                              capture_output=True, text=True).stdout.strip()
+    except OSError:
+        return ""
+
+
+def aplicar_controles(tema, esquema_claro, seguir=True):
+    """O pacote de terceiros em uso: os botões dos programas legíveis na janela atual."""
+    origem, destino = os.path.join(SISTEMA, tema), os.path.join(USUARIO, tema)
+    marca = os.path.join(destino, MARCA_CONTROLES)
+    if not re.fullmatch(r"[\w.+ -]+", tema) or tema in (*TEMAS, *TEMAS_APPS, "breeze", "breeze-dark", "hicolor") \
+            or not os.path.isfile(os.path.join(origem, "index.theme")):
+        return False   # os do Gurim têm camada própria; o Breeze já segue; pacote na home do usuário não se mexe
+    minha = os.path.isfile(marca)
+    if os.path.exists(destino) and not minha:
+        return False
+    if not seguir:
+        if minha:
+            shutil.rmtree(destino)
+        return minha
+    with open(os.path.join(origem, "index.theme"), encoding="utf-8", errors="surrogateescape") as f:
+        index = f.read()
+    cor = _cor_dos_botoes(origem)
+    fundo = (252, 252, 252) if esquema_claro else (36, 36, 36)
+    trocar = isinstance(cor, tuple) and _contraste(cor, fundo) < 3.0
+    ja_segue = re.search(r"(?mi)^FollowsColorScheme=true", index)
+    if not trocar and (ja_segue or cor != "esquema"):
+        if minha:
+            shutil.rmtree(destino)
+        return minha
+    texto_marca = f"{int(esquema_claro)}|{'breeze' if trocar else 'segue'}|{os.stat(origem).st_mtime_ns}\n"
+    try:
+        with open(marca, encoding="utf-8") as f:
+            if f.read() == texto_marca:
+                return False
+    except OSError:
+        pass
+    tmp = destino + ".novo"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    with open(os.path.join(tmp, "index.theme"), "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(_indice(index, True))
+    if trocar:
+        breeze = {}
+        for tamanho in ("16", "24", "32", "22"):   # o de 22, desenhado para barras, ganha
+            pasta = os.path.join(SISTEMA, "breeze" if esquema_claro else "breeze-dark", "actions", tamanho)
+            if os.path.isdir(pasta):
+                breeze.update({n: os.path.join(pasta, n) for n in os.listdir(pasta) if n.endswith(".svg")})
+        raiz = os.path.join(origem, "actions")
+        for atual, _subs, nomes in os.walk(raiz):
+            novos = [n for n in nomes if n in breeze]
+            if novos:
+                pasta = os.path.join(tmp, "actions", os.path.relpath(atual, raiz))
+                os.makedirs(pasta, exist_ok=True)
+                for n in novos:
+                    os.symlink(os.path.realpath(breeze[n]), os.path.join(pasta, n))
+    with open(os.path.join(tmp, MARCA_CONTROLES), "w", encoding="utf-8") as f:
+        f.write(texto_marca)
+    shutil.rmtree(destino, ignore_errors=True)
+    os.rename(tmp, destino)
+    return True
 
 
 def nossa(destino):
@@ -58,6 +312,14 @@ def remover():
     for tema in TEMAS:
         destino = os.path.join(USUARIO, tema)
         if os.path.isdir(destino) and nossa(destino):
+            shutil.rmtree(destino)
+    for tema in TEMAS_APPS:
+        destino = os.path.join(USUARIO, tema)
+        if os.path.isfile(os.path.join(destino, MARCA_APPS)):
+            shutil.rmtree(destino)
+    for tema in os.listdir(USUARIO) if os.path.isdir(USUARIO) else ():
+        destino = os.path.join(USUARIO, tema)
+        if os.path.isfile(os.path.join(destino, MARCA_CONTROLES)) and not os.path.islink(destino):
             shutil.rmtree(destino)
 
 
@@ -123,7 +385,12 @@ def main():
         avisar()
         return
     acento = destaque()
-    if acento and aplicar(acento):
+    seguir, esquema_claro = seguir_janela(), claro()
+    mudou = aplicar_controles(_sistema_de_icones(), esquema_claro, seguir)
+    if acento:
+        mudou = aplicar(acento) or mudou
+        mudou = aplicar_icones(acento, esquema_claro, seguir) or mudou
+    if mudou:
         avisar()
 
 

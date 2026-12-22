@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="f" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1F3F8F"/><stop offset="1" stop-color="#0A1430"/>
+    </linearGradient>
+    <radialGradient id="p" cx="0.5" cy="0.4" r="0.6">
+      <stop offset="0" stop-color="#FFD54A"/><stop offset="1" stop-color="#F6B800"/>
+    </radialGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#f)"/>
+  <rect x="12.5" y="12.5" width="231" height="231" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.14"/>
+  <!-- ondas do visualizador -->
+  <g fill="#3B6FE0" opacity="0.55">
+    <rect x="40" y="150" width="12" height="50" rx="6"/><rect x="60" y="128" width="12" height="72" rx="6"/>
+    <rect x="184" y="136" width="12" height="64" rx="6"/><rect x="204" y="158" width="12" height="42" rx="6"/>
+  </g>
+  <!-- peito amarelo do gaturamo -->
+  <circle cx="128" cy="140" r="58" fill="url(#p)"/>
+  <!-- nota -->
+  <path d="M112 92 L160 80 L160 150 A16 13 0 1 1 148 138 L148 104 L124 110 L124 160 A16 13 0 1 1 112 148 Z" fill="#0A1430"/>
+</svg>

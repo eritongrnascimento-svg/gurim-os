@@ -17,7 +17,6 @@ sddm
 sddm-theme-breeze
 kde-config-sddm
 systemsettings
-kinfocenter
 kscreen
 powerdevil
 plasma-nm

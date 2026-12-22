@@ -1,5 +1,8 @@
 """Bandeja do Plasma e entrada de inicialização automática."""
 import os
+import re
+import subprocess
+import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -306,6 +309,26 @@ def inicio_com_a_sessao(argumentos, cgroup=Path("/proc/self/cgroup")):
     except OSError:
         return False
     return "effects" in unidade and unidade.endswith("@autostart.service")
+
+def sessao_abrindo(segundos=40):
+    """True logo depois do login. O Plasma reabre os programas da sessão anterior, e essa segunda cópia
+    fazia a janela da primeira, que já estava na bandeja, saltar na tela."""
+    try:
+        valor=subprocess.run(["systemctl","--user","show","graphical-session.target","-P",
+                              "ActiveEnterTimestampMonotonic"],capture_output=True,text=True,timeout=2).stdout
+        return 0 <= time.monotonic()-int(valor)/1e6 < segundos if int(valor) else False
+    except (OSError,ValueError,subprocess.TimeoutExpired):
+        return False
+
+def atualizar_autostart(caminho):
+    """Atalhos feitos por versões antigas não pediam para abrir na bandeja."""
+    try:
+        texto=Path(caminho).read_text(encoding="utf-8")
+        novo=re.sub(r"(?m)^(Exec=.*gurim-effects\S*)[ \t]*$",r"\1 --bandeja",texto,count=1)
+        if novo!=texto and autostart_ativo(caminho):
+            escrever_atomico(Path(caminho),novo)
+    except (OSError,ValueError):
+        pass
 
 def autostart_ativo(caminho):
     try:

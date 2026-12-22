@@ -1,0 +1,7 @@
+gurim-bloco (0.2.5) stable; urgency=medium
+
+  * Fundo da janela acompanha a escolha do Layout, com cantos redondos.
+  * Não busca mais letras na internet: a janela abre sem contato com
+    servidores de fora.
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 22 Dec 2026 02:00:00 -0300

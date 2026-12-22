@@ -38,7 +38,7 @@ import gurim_calculadora_paginas as PG  # noqa: E402
 from gurim_calculadora_ui import chips, classe, marcar_chip, rotulo  # noqa: E402
 from gurim_calculadora_grafico import Grafico, CORES_CLARO, CORES_ESCURO  # noqa: E402
 
-VERSAO = "1.2.1"
+VERSAO = "1.2.2"
 NOME = "Calculadora"
 APP_ID = "io.github.gurim.Calculadora"
 PASTA = CV.pasta_dados()
@@ -63,7 +63,7 @@ TAMANHOS = {"basica": (340, 520), "cientifica": (700, 540), "programador": (700,
             "conv": (480, 600), "financeira": (780, 640), "emprestimos": (780, 660), "grafico": (860, 560),
             "datas": (440, 600), "estatistica": (620, 600), "equacoes": (520, 600), "matrizes": (640, 640),
             "probabilidade": (500, 580), "fracoes": (440, 640), "geometria": (420, 560), "calculo": (860, 560)}
-LARGURA_HISTORICO = 230   # painel lateral do histórico: sempre mais estreito que a Padrão (340)
+LARGURA_HISTORICO = 300   # painel lateral do histórico: sempre mais estreito que a Padrão (340)
 OPERADORES = set("+−-×*÷/^%!&|⊕~")
 
 CSS = """
@@ -388,7 +388,7 @@ class Calculadora(Gtk.ApplicationWindow):
         self.painel_hist = self._painel_historico()
         self.painel_hist.set_no_show_all(True)
         corpo.pack_start(self.painel_hist, False, False, 0)
-        mostrar = False                 # o histórico abre escondido; Ctrl+H ou o botão do relógio mostram
+        mostrar = True                  # paisagem: teclado e histórico lado a lado; Ctrl+H ou o relógio escondem
         self.btn_hist.set_active(mostrar)
         self.btn_hist.connect("toggled", self._hist_alternado)
 

@@ -35,7 +35,7 @@ import gurim_fotos_nucleo as N  # noqa: E402
 
 APP_ID = "io.github.gurim.Fotos"
 NOME = "Gurim Fotos"
-VERSAO = "1.1.3"
+VERSAO = "1.1.4"
 CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gurim", "fotos.json")
 MINI = 64
 GRADE = 150
@@ -606,6 +606,8 @@ class Janela(Gtk.ApplicationWindow):
         super().__init__(application=app, title=NOME)
         self.cfg = ler_cfg()
         w, h = self.cfg.get("tamanho", [1100, 740])
+        if int(w) < int(h):     # abre sempre em paisagem, mesmo que tenha sido fechado em pé
+            w, h = 1100, 740
         self.set_default_size(max(480, int(w)), max(360, int(h)))
         self.set_icon_name("gurim-fotos")
         classe(self, "gf")

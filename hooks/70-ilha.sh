@@ -4,7 +4,7 @@
 # As ferramentas de compilação saem no fim, com a mesma conferência do hook 25.
 # Idempotente: rodar de novo recompila e reinstala o pacote.
 export DEBIAN_FRONTEND=noninteractive
-ILHA_REVISAO=${ILHA_REVISAO:-gurim6}   # acima da última publicada no gurim-apt (gurim5)
+ILHA_REVISAO=${ILHA_REVISAO:-gurim8}   # acima da última publicada no gurim-apt (gurim7)
 I=/tmp/gurim/apps/ilha
 B=/tmp/gurim/ilha-build
 D=/tmp/gurim/ilha-deb

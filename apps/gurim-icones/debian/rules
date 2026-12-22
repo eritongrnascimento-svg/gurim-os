@@ -1,0 +1,18 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+override_dh_auto_install:
+	install -D -m 0755 src/usr/lib/gurim/gurim-gerar-icones debian/gurim-icones/usr/lib/gurim/gurim-gerar-icones
+	install -D -m 0755 src/usr/lib/gurim/gurim-icones-destaque debian/gurim-icones/usr/lib/gurim/gurim-icones-destaque
+	install -D -m 0755 src/usr/lib/gurim/gurim-icones-atualizar debian/gurim-icones/usr/lib/gurim/gurim-icones-atualizar
+	install -D -m 0644 src/usr/lib/systemd/system/gurim-icones.path debian/gurim-icones/usr/lib/systemd/system/gurim-icones.path
+	install -D -m 0644 src/usr/lib/systemd/system/gurim-icones.service debian/gurim-icones/usr/lib/systemd/system/gurim-icones.service
+	install -D -m 0644 src/usr/lib/systemd/user/gurim-icones-usuario.path debian/gurim-icones/usr/lib/systemd/user/gurim-icones-usuario.path
+	install -D -m 0644 src/usr/lib/systemd/user/gurim-icones-usuario.service debian/gurim-icones/usr/lib/systemd/user/gurim-icones-usuario.service
+	install -D -m 0644 src/usr/share/gurim/icones/logos/gurim-arquivos.svg debian/gurim-icones/usr/share/gurim/icones/logos/gurim-arquivos.svg
+	install -D -m 0644 src/usr/share/gurim/icones/logos/gurim-store.svg debian/gurim-icones/usr/share/gurim/icones/logos/gurim-store.svg
+	install -D -m 0644 src/usr/share/gurim/icones/logos/gurim-player.svg debian/gurim-icones/usr/share/gurim/icones/logos/gurim-player.svg
+	install -D -m 0644 src/usr/share/doc/gurim-icones/LEIAME.txt debian/gurim-icones/usr/share/doc/gurim-icones/LEIAME.txt
+	install -D -m 0644 src/usr/share/doc/gurim-icones/previews/Gurim-Icones.png debian/gurim-icones/usr/share/doc/gurim-icones/previews/Gurim-Icones.png
+	install -D -m 0644 src/usr/share/doc/gurim-icones/previews/Gurim-Icones-Claro.png debian/gurim-icones/usr/share/doc/gurim-icones/previews/Gurim-Icones-Claro.png

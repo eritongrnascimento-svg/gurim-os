@@ -15,7 +15,7 @@ Execute `./gurim-effects` nesta pasta. O atalho gurim-audio abre o mesmo program
 
 Linux x86-64, GTK 3, Python 3 com gi, PipeWire, WirePlumber, pipewire-pulse, pactl, parec e pw-loopback. A versão vem com o cliente nativo gurim-pipewire e a biblioteca libgurim.so. Para recompilar, use `make -B` com GCC ou Clang, pkg-config e os cabeçalhos do PipeWire. A opção padrão pede blocos de 256 amostras e tenta usar prioridade de tempo real. O PipeWire negocia o tamanho efetivo. O menu usa gurim_aparencia quando disponível.
 
-RNNoise e DeepFilterNet são plugins LADSPA opcionais independentes (librnnoise.so da Xiph e libdeep_filter_ladspa.so do DeepFilterNet). DeepFilterNet v0.5.6 para Linux x86-64 está instalado na subpasta ladspa desta cópia. O programa procura primeiro nessa subpasta e depois em LADSPA_PATH e nos diretórios padrão. RNNoise 0.2 também está instalado nesta cópia. O modo combinado aplica o corta-zumbido selecionado, RNNoise e DeepFilterNet com atenuação limitada a 10 dB. O processamento não corrige saturação na entrada física. Sem IA funciona sem esses plugins. O cancelamento de eco experimental anterior fica desativado neste modo para manter uma única entrada Gurim.
+RNNoise e DeepFilterNet são plugins LADSPA opcionais independentes (librnnoise.so da Xiph e libdeep_filter_ladspa.so do DeepFilterNet). DeepFilterNet v0.5.6 para Linux x86-64 está instalado na subpasta ladspa desta cópia. O programa procura primeiro nessa subpasta e depois em LADSPA_PATH e nos diretórios padrão. RNNoise 0.2 também está instalado nesta cópia. No modo combinado o DeepFilterNet limpa e o RNNoise só decide se há voz, fechando o microfone nas pausas. O processamento não corrige saturação na entrada física. Sem IA funciona sem esses plugins. O cancelamento de eco experimental anterior fica desativado neste modo para manter uma única entrada Gurim.
 
 ## Limites
 
@@ -39,7 +39,7 @@ Escolher uma saída em Dispositivos define o dispositivo padrão do PipeWire, me
 
 Na aba Dispositivos, a opção Auto-Mute aparece habilitada quando a saída selecionada pertence a uma placa ALSA e ela oferece o controle Auto-Mute Mode. Desmarque para manter a saída traseira ativa com fones conectados. O programa usa amixer, do pacote alsa-utils. A leitura do estado não escreve no mixer.
 
-Ao escolher DeepFilterNet com os plugins da pasta do projeto, o detector de fala do RNNoise funciona em paralelo. O DeepFilterNet recebe o sinal original da cadeia e ajusta a atenuação entre aproximadamente 13 dB em fala e 24 dB em pausas. O detector mantém a proteção durante pausas curtas. O modo combinado continua disponível. Nenhum dos modos identifica a identidade de quem fala. A latência do plugin DeepFilterNet pode aumentar se a máquina deixar de cumprir os prazos de processamento.
+O DeepFilterNet recebe o sinal original da cadeia, sem limite de atenuação. O RNNoise ouve em paralelo e não altera o som: sem voz por 2,5 s o DeepFilterNet para de calcular, e volta no primeiro sinal de fala. Sem nenhum programa gravando, o consumo é zero. Nenhum dos modos identifica quem fala.
 
 Em Ajustes, Manter na bandeja usa o serviço de bandeja do Plasma. Ao fechar a janela, o app permanece aberto se a bandeja estiver disponível. Clique no ícone para mostrar a janela e use Encerrar Gurim Effects para sair.
 
@@ -47,4 +47,4 @@ Iniciar com a sessão usa uma entrada de inicialização automática do KDE. Ela
 
 O Noise Gate fica na aba Microfone e também funciona com Sem IA. Ele reduz o nível nas pausas e usa histerese, retenção e 4 ms de antecipação para preservar o início das palavras. O modo Avançado oferece limiar e redução. O perfil Voz limpa combina o Gate, o corta-zumbido, o de-esser e o DeepFilterNet quando o plugin está disponível.
 
-O perfil Chiado mínimo usa o método descrito pelo Easy Effects. O Notch corta a frequência da rede e os quatro primeiros harmônicos, com largura de 3 Hz. O DeepFilterNet direto usa atenuação de até 75 dB, limiar mínimo de −15 dB e limites ERB/DF de 25/20 dB. O Gate fecha para silêncio nas pausas. O método não soma uma etapa RNNoise nem corta globalmente os agudos da fala.
+O perfil Chiado mínimo usa o modo combinado com o pós-filtro do DeepFilterNet e o compressor, sem corta-zumbido, de-esser nem realce de agudos.

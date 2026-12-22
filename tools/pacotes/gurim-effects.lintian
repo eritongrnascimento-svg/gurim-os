@@ -1,0 +1,3 @@
+# Plugins de terceiros mantidos iguais aos originais, conferidos por SHA-256 (ladspa/SHA256SUMS).
+gurim-effects: unstripped-binary-or-object *ladspa/librnnoise.so*
+gurim-effects: unstripped-binary-or-object *ladspa/librnnoise_ladspa.so*

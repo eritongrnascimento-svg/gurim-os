@@ -248,7 +248,7 @@ class JanelaImportar(Gtk.ApplicationWindow):
         super().__init__(application=app, title="Importar fotos — Gurim Fotos")
         import gurim_aparencia as AP
         import gurim_motor as M
-        self.set_default_size(640, 620)
+        self.set_default_size(900, 620)
         self.set_icon_name("gurim-fotos")
         _classe(self, "gf")
         M.aplicar(self, css)

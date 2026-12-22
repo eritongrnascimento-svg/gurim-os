@@ -32,11 +32,16 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 sys.path.insert(0, "/usr/lib/gurim")
 import gurim_emojis_dados as D  # noqa: E402
 
-VERSAO = "1.0.3"
+try:
+    import gurim_aparencia as AP
+except Exception:  # fora do Gurim OS
+    AP = None
+
+VERSAO = "1.0.4"
 APP_ID = "io.github.gurim.Emojis"
 COLAR = "/usr/libexec/gurim-colar"
 AMARELO, COBALTO = "#F6B800", "#1F3F8F"
-CELULA, TAM_EMOJI, COLUNAS = 46, 26, 10
+CELULA, TAM_EMOJI, COLUNAS = 46, 26, 14
 OCIOSO_S = 600
 _LOG = os.environ.get("GURIM_EMOJIS_DEPURAR")   # caminho de um arquivo: registra o que acontece ao inserir
 
@@ -48,7 +53,9 @@ def depurar(*partes):
             f.write(f"{time.strftime('%H:%M:%S')} " + " ".join(str(p) for p in partes) + "\n")
 
 CSS = f"""
-.ge {{ background-color: #0a1430; color: #e8ecf6; border: 1px solid alpha(white, 0.10); border-radius: 4px; }}
+.ge {{ background-color: #0a1430; color: #e8ecf6; }}
+.ge .titlebar {{ background-color: #0a1430; background-image: none; border: none; box-shadow: none;
+                 padding: 10px 12px 0; }}
 .ge-rotulo {{ font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 2px;
               color: alpha(#e8ecf6, 0.55); }}
 .ge entry {{ background-image: none; background-color: alpha(white, 0.06); color: #e8ecf6; caret-color: {AMARELO};
@@ -380,12 +387,14 @@ class Painel(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Gurim Emojis")
         self.set_icon_name("gurim-emojis")
-        self.set_decorated(False)
         self.set_resizable(False)
         self.set_keep_above(True)
         self.set_skip_taskbar_hint(True)
         self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
         self.set_position(Gtk.WindowPosition.CENTER_ALWAYS)
+        visual = self.get_screen().get_rgba_visual()   # sem isto as pontas dos cantos redondos saem pretas
+        if visual is not None:
+            self.set_visual(visual)
         self.get_style_context().add_class("ge")
         prov = Gtk.CssProvider()
         prov.load_from_data(CSS.encode())
@@ -407,7 +416,11 @@ class Painel(Gtk.ApplicationWindow):
         fechar.set_can_focus(False)
         fechar.connect("clicked", lambda *_: self.esconder())
         topo.pack_end(fechar, False, False, 0)
-        caixa.pack_start(topo, False, False, 0)
+        # barra própria: some a do KWin e entra a moldura comum dos apps (cantos, sombra, vidro)
+        topo.show_all()
+        self.set_titlebar(topo)
+        if AP is not None and hasattr(AP, "ligar_moldura"):
+            AP.ligar_moldura()
         self.busca = Gtk.SearchEntry(placeholder_text="Procurar (ex.: coração, risada, brasil)")
         self.busca.connect("search-changed", lambda *_: self.atualizar())
         self.busca.connect("activate", lambda *_: self._enter())
@@ -428,7 +441,7 @@ class Painel(Gtk.ApplicationWindow):
         caixa.pack_start(cats, False, False, 0)
 
         self.rolagem = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.rolagem.set_size_request(COLUNAS * CELULA + 14, 6 * CELULA + 30)
+        self.rolagem.set_size_request(COLUNAS * CELULA + 14, 5 * CELULA + 30)
         self.grade = Grade(self)
         self.rolagem.add(self.grade)
         caixa.pack_start(self.rolagem, True, True, 0)

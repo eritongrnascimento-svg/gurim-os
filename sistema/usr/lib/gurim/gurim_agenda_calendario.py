@@ -11,6 +11,7 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 import gurim_agenda_dados as D  # noqa: E402
+import gurim_agenda_google as G  # noqa: E402
 from gurim_agenda_ui import (CampoData, CampoHora, cartao, chips, classe, combo, confirmar, dialogo,  # noqa: E402
                              dias_da_semana, limpar, linha, marcar_chip, rotulo, rgba)
 
@@ -19,6 +20,8 @@ MAX_NA_CELULA = 3
 
 
 def cor_categoria(cfg, cat):
+    if cat == G.CATEGORIA:
+        return G.COR
     for c in cfg.get("categorias", []):
         if c["id"] == cat:
             return c["cor"]
@@ -705,7 +708,8 @@ class Calendario(Gtk.Box):
 
         limpar(self.lista_cat)
         ocultas = set(cfg.get("categorias_ocultas", []))
-        for c in cfg.get("categorias", []):
+        extra = [{"id": G.CATEGORIA, "nome": "Google Agenda"}] if G.ligada() else []
+        for c in cfg.get("categorias", []) + extra:
             ch = Gtk.CheckButton()
             ch.set_active(c["id"] not in ocultas)
             caixa = Gtk.Box(spacing=8)
@@ -774,6 +778,8 @@ class Calendario(Gtk.Box):
 # ====================================================================== diálogo de evento
 def editar_evento(janela, ev=None, inicio=None):
     """Cria (ev=None) ou edita um evento. inicio: datetime da ocorrência clicada ou do novo evento."""
+    if ev and "google" in ev:
+        return mostrar_do_google(janela, ev)
     cfg = janela.d["config"]
     novo = ev is None
     if novo:
@@ -927,6 +933,38 @@ def editar_evento(janela, ev=None, inicio=None):
             item["id"] = D.novo_id()
         janela.alterar(lambda d: D.trocar_item(d, "eventos", item))
         break
+    dlg.destroy()
+
+
+def mostrar_do_google(janela, ev):
+    """Evento do Google Agenda: só leitura, com o atalho para mudar no site."""
+    h24 = janela.d["config"].get("formato_24h", True)
+    ini, fim = D.ler_dt(ev["inicio"]), D.ler_dt(ev["fim"])
+    dlg, g = dialogo(janela, "Evento do Google Agenda", "Abrir no Google Agenda", largura=500)
+    dlg.get_widget_for_response(Gtk.ResponseType.CANCEL).set_label("Fechar")
+    g.attach(rotulo(ev["titulo"], "ga-titulo", wrap=True), 0, 0, 3, 1)
+    quando = D.data_extensa(ini.date())
+    if ev.get("dia_inteiro"):
+        quando += " · dia inteiro" if fim.date() == ini.date() else f" até {D.data_extensa(fim.date())}"
+    elif fim.date() == ini.date():
+        quando += f" · {D.hora_texto(ini, h24)} – {D.hora_texto(fim, h24)}"
+    else:
+        quando += f" {D.hora_texto(ini, h24)} até {D.data_extensa(fim.date())} {D.hora_texto(fim, h24)}"
+    n = 1
+    for nome, texto in (("Quando", quando), ("Local", ev.get("local")), ("Agenda", ev.get("google")),
+                        ("Notas", (ev.get("descricao") or "")[:1500])):
+        if texto:
+            r = rotulo(texto, wrap=True)
+            r.set_selectable(True)
+            r.set_can_focus(False)
+            r.set_max_width_chars(48)
+            linha(g, n, nome, r)
+            n += 1
+    g.attach(rotulo("Para mudar ou apagar, abra no Google Agenda. A mudança aparece aqui na próxima busca.",
+                    "ga-fraco", wrap=True), 0, n, 3, 1)
+    dlg.show_all()
+    if dlg.run() == Gtk.ResponseType.OK:
+        Gtk.show_uri_on_window(janela, G.endereco_no_site(ev, ini), Gdk.CURRENT_TIME)
     dlg.destroy()
 
 

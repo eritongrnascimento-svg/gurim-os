@@ -48,7 +48,8 @@ PASTAS_SISTEMA = ["/usr/share/applications", "/usr/local/share/applications",
                   "/var/lib/flatpak/exports/share/applications"]
 PASTAS_USUARIO = [os.path.join(_DADOS, "applications"), os.path.join(_DADOS, "flatpak/exports/share/applications")]
 PASTAS_APPS = PASTAS_USUARIO if USUARIO else PASTAS_SISTEMA
-LOGOS = "/usr/share/gurim/logos"
+# o pacote gurim-icones traz as artes; na imagem do sistema elas também existem em logos/
+LOGOS = next((p for p in ("/usr/share/gurim/icones/logos", "/usr/share/gurim/logos") if os.path.isdir(p)), "/usr/share/gurim/logos")
 AMARELO = Gdk.RGBA(1.0, 0.78, 0.17, 1.0)        # #ffc72c
 AMARELO_HEX = "#ffc72c"
 MARINHO_HEX = "#17327a"                          # símbolo da variante clara (contraste ~10:1 no vidro branco)
@@ -329,8 +330,9 @@ def para_claro(svg):
     return HEX_RE.sub(troca, svg)
 
 
-def svg_com(pb, tamanho, fundo=FUNDO):
-    """Fundo de vidro + símbolo vetorial (str) ou imagem (PNG/pixbuf) centralizada."""
+def svg_com(pb, tamanho, fundo=FUNDO, cor_destaque=None):
+    """Fundo de vidro + símbolo centralizado; marca símbolos monocromáticos para recolorir."""
+    marca = f' data-gurim-accent="{cor_destaque}"' if cor_destaque else ""
     if isinstance(pb, str):
         miolo = pb
     else:
@@ -338,7 +340,7 @@ def svg_com(pb, tamanho, fundo=FUNDO):
         miolo = (f'<image x="{pos}" y="{pos}" width="{tamanho}" height="{tamanho}" '
                  f'xlink:href="data:image/png;base64,{png_b64(pb)}"/>\n')
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
-            f'viewBox="0 0 512 512" width="512" height="512">\n{fundo}{miolo}</svg>\n')
+            f'viewBox="0 0 512 512" width="512" height="512"{marca}>\n{fundo}{miolo}</svg>\n')
 
 
 def icones_dos_apps():
@@ -427,10 +429,10 @@ def desenhar(r, variante):
     if tipo == "simbolo":
         forma, conteudo = dado
         if forma == "svg":
-            return svg_com(conteudo.replace(AMARELO_HEX, cor), 272, fundo)
-        return svg_com(pintar(conteudo, cor), 272, fundo)
+            return svg_com(conteudo.replace(AMARELO_HEX, cor), 272, fundo, cor)
+        return svg_com(pintar(conteudo, cor), 272, fundo, cor)
     if tipo == "pintar":
-        return svg_com(pintar(dado, cor), 272, fundo)
+        return svg_com(pintar(dado, cor), 272, fundo, cor)
     return svg_com(dado, 312, fundo)
 
 
@@ -438,6 +440,7 @@ INDEX = """[Icon Theme]
 Name={nome}
 Comment={comentario}
 Inherits={herda}
+FollowsColorScheme=true
 Example=org.kde.dolphin
 DisplayDepth=32
 Directories={pastas}
@@ -448,8 +451,8 @@ def index_theme(nome, herda, claro):
     pastas = [f"apps/{n}x{n}" for n in TAMANHOS] + ["apps/scalable"]
     secoes = "".join(f"\n[apps/{n}x{n}]\nSize={n}\nType=Fixed\nContext=Applications\n" for n in TAMANHOS)
     secoes += "\n[apps/scalable]\nSize=512\nMinSize=257\nMaxSize=1024\nType=Scalable\nContext=Applications\n"
-    comentario = ("Ícones de apps no desenho do Gurim OS (vidro claro, símbolo azul-marinho)" if claro
-                  else "Ícones de apps no desenho do Gurim OS (azul-marinho e amarelo)")
+    comentario = ("Ícones de apps no desenho do Gurim OS (vidro claro, símbolo na cor de destaque)" if claro
+                  else "Ícones de apps no desenho do Gurim OS (vidro escuro, símbolo na cor de destaque)")
     return INDEX.format(nome=nome, comentario=comentario, herda=herda, pastas=",".join(pastas), secoes=secoes)
 
 

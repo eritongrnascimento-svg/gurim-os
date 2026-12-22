@@ -1393,3 +1393,85 @@ def desenhar_previa(cr, w, h, tipo, lado, fundo=None):
         cr.set_source_rgba(1, 1, 1, 0.8)
         cr.rectangle(w - 46, h - 14, 36, 4)
         cr.fill()
+
+
+# ------------------------------------------------------------------ tema de ícones
+MUDAR_ICONES = "/usr/lib/x86_64-linux-gnu/libexec/plasma-changeicons"
+
+
+def temas_de_icones(pastas=None):
+    """[(id, nome)] dos temas de ícones instalados (os do Gurim primeiro; sem cursores nem temas ocultos)."""
+    import configparser
+    dados = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    achados = {}
+    for pasta in pastas or ("/usr/share/icons", os.path.join(dados, "icons")):
+        try:
+            nomes = os.listdir(pasta)
+        except OSError:
+            continue
+        for ident in nomes:
+            c = configparser.RawConfigParser(strict=False, interpolation=None)
+            try:
+                c.read(os.path.join(pasta, ident, "index.theme"), encoding="utf-8")
+                t = c["Icon Theme"]
+            except (KeyError, configparser.Error, UnicodeDecodeError, OSError):
+                continue
+            if ident in achados or ident == "hicolor" or not t.get("directories", "").strip() or \
+                    t.get("hidden", "").strip().lower() == "true":
+                continue
+            achados[ident] = t.get("name[pt_br]") or t.get("name") or ident
+    return sorted(achados.items(), key=lambda i: (not i[0].startswith("Gurim"), i[1].lower()))
+
+
+def icones_atuais():
+    return _cmd("kreadconfig6", "--file", "kdeglobals", "--group", "Icons", "--key", "Theme")[1].strip()
+
+
+PREF_ICONES = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gurim/icones.json")
+
+
+def botoes_seguem_janela():
+    """True (padrão): setas, busca e outros botões dos programas usam a cor da janela, não a do pacote."""
+    try:
+        with open(PREF_ICONES, encoding="utf-8") as f:
+            return json.load(f).get("controles") != "pacote"
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def definir_botoes(seguir):
+    os.makedirs(os.path.dirname(PREF_ICONES), exist_ok=True)
+    with open(PREF_ICONES + ".novo", "w", encoding="utf-8") as f:
+        json.dump({"controles": "janela" if seguir else "pacote"}, f)
+    os.replace(PREF_ICONES + ".novo", PREF_ICONES)
+    _cmd("/usr/lib/gurim/gurim-icones-destaque")
+    _avisar_icones()
+    return True, ("Os botões dos programas acompanham a cor da janela." if seguir else
+                  "Os botões dos programas usam a cor do pacote de ícones.")
+
+
+def _avisar_icones():
+    for grupo in range(6):   # área de trabalho, barras, painel, menus... cada um guarda os seus
+        _cmd("dbus-send", "--session", "--type=signal", "/KIconLoader", "org.kde.KIconLoader.iconChanged",
+             f"int32:{grupo}")
+
+
+def definir_icones(tema):
+    """Troca o tema de ícones na hora em tudo: Plasma e apps Qt (plasma-changeicons avisa os abertos), apps GTK
+    (gsettings, que os abertos e os Flatpaks acompanham) e a Ilha, que guarda as imagens e precisa reiniciar."""
+    nomes = dict(temas_de_icones())
+    if tema not in nomes:
+        return False, "Esse tema de ícones não está instalado."
+    if os.path.exists(MUDAR_ICONES):
+        _cmd(MUDAR_ICONES, tema)
+    if icones_atuais() != tema:
+        _cmd("kwriteconfig6", "--notify", "--file", "kdeglobals", "--group", "Icons", "--key", "Theme", tema)
+    if icones_atuais() != tema:
+        return False, "O Plasma não aceitou a troca do tema de ícones."
+    _cmd("gsettings", "set", "org.gnome.desktop.interface", "icon-theme", tema)
+    _cmd("/usr/lib/gurim/gurim-icones-destaque")
+    _avisar_icones()
+    # com o gurim-tema-vigia ligado é ele que reinicia a Ilha; sem ele, reinicia daqui
+    if _cmd("pgrep", "-u", str(os.getuid()), "-f", "gurim-tema-vigia")[0] != 0:
+        _cmd("systemctl", "--user", "try-restart", "ilha.service")
+    return True, f"Ícones: {nomes[tema]}. A troca já vale nos apps abertos."

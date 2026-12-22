@@ -1,6 +1,7 @@
 """Gurim Agenda: dados e regras (sem GTK; usado pelo app e pelo serviço em segundo plano).
 
-Tudo fica em ~/.local/share/gurim-agenda/dados.json (nada sai do computador). App e serviço
+Tudo fica em ~/.local/share/gurim-agenda/dados.json (nada sai do computador). Os eventos do Google Agenda, para
+quem ligar, ficam à parte e só para leitura (gurim_agenda_google.py). App e serviço
 gravam pelo mesmo caminho: alterar(funcao) trava o arquivo, relê, aplica e grava de uma vez.
 
 Itens:
@@ -24,6 +25,7 @@ import fcntl
 import json
 import os
 import re
+import sys
 import time
 import uuid
 from datetime import date, datetime, timedelta
@@ -479,10 +481,20 @@ def ocorrencias(ev, a, b):
     return r
 
 
+def do_google(a=None, b=None):
+    """Eventos do Google Agenda guardados (todos, ou os que podem tocar [a, b))."""
+    try:
+        import gurim_agenda_google as G
+        return G.todos() if a is None else G.entre(a, b)
+    except Exception as e:           # a agenda do computador abre mesmo com a parte do Google estragada
+        print("gurim-agenda: Google Agenda:", e, file=sys.stderr)
+        return []
+
+
 def eventos_entre(d, a, b, categorias_ocultas=()):
-    """[(inicio, fim, evento)] ordenado."""
+    """[(inicio, fim, evento)] ordenado, com os do Google Agenda."""
     r = []
-    for ev in d["eventos"]:
+    for ev in d["eventos"] + do_google(a, b):
         if ev.get("categoria") in categorias_ocultas:
             continue
         for s, e in ocorrencias(ev, a, b):
@@ -901,7 +913,7 @@ def buscar(d, texto, agora=None):
     if not t:
         return []
     r = []
-    for ev in d["eventos"]:
+    for ev in d["eventos"] + do_google():
         if t in _sem_acento(" ".join([ev.get("titulo", ""), ev.get("local", ""), ev.get("descricao", "")])):
             proximas = ocorrencias(ev, agora - timedelta(days=1), agora + timedelta(days=800))
             quando = proximas[0][0] if proximas else ler_dt(ev["inicio"])

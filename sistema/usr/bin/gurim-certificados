@@ -24,14 +24,14 @@ from gi.repository import GLib, Gtk  # noqa: E402
 import gurim_certificados as C  # noqa: E402
 import gurim_motor as M  # noqa: E402
 
-VERSAO = "1.0.0"
+VERSAO = "1.0.2"
 MONO = '"JetBrains Mono", monospace'
 CSS = f"""
 .gce {{ background-color: @m_opaco; color: @m_texto; }}
 .gce headerbar {{ background: @m_opaco; border: none; box-shadow: none; min-height: 40px; }}
 .gce notebook, .gce notebook > header, .gce notebook > stack, .gce viewport, .gce scrolledwindow {{
-    background: @m_opaco; border: none; }}
-.gce notebook > header > tabs > tab {{ background: @m_opaco; padding: 12px 10px; border: none; box-shadow: none;
+    background: transparent; border: none; }}
+.gce notebook > header > tabs > tab {{ background: transparent; padding: 12px 10px; border: none; box-shadow: none;
     transition: all 160ms ease; }}
 .gce notebook > header > tabs > tab:hover {{ background: @m_card; }}
 .gce notebook > header > tabs > tab:checked {{ background: @m_card; box-shadow: inset 0 -3px @m_destaque; }}

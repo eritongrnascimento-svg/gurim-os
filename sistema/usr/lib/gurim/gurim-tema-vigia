@@ -85,6 +85,8 @@ while read -r linha; do
     if [[ -n $c && $c != "$ultima_claridade" ]]; then
         ultima_claridade=$c
         icones_gurim "$c"
+        # mesmo com o pacote de ícones igual, os botões dos programas seguem a janela nova
+        /usr/lib/gurim/gurim-icones-destaque 2>/dev/null
     fi
     i=$(estado_icones)
     if [[ $i != "$ultimo_icones" ]]; then

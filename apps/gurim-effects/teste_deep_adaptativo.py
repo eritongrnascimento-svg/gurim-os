@@ -1,4 +1,4 @@
-"""Compara o DeepFilterNet direto e o adaptativo com fala gerada e ruído conhecido."""
+"""Compara o DeepFilterNet direto (18 dB) e o gurim_deep_voz com fala gerada e ruído conhecido."""
 from array import array
 import ctypes as c
 from pathlib import Path
@@ -69,7 +69,7 @@ def processar(x, adaptativo):
     obter=biblioteca.ladspa_descriptor
     obter.argtypes=[c.c_ulong]
     obter.restype=c.POINTER(Descriptor)
-    rotulo=b"gurim_deep_adaptativo" if adaptativo else b"deep_filter_mono"
+    rotulo=b"gurim_deep_voz" if adaptativo else b"deep_filter_mono"
     ptr=next(p for i in range(16) if (p:=obter(i)) and p.contents.rotulo==rotulo)
     d=ptr.contents
     instancia=d.novo(ptr,HZ)
@@ -79,10 +79,9 @@ def processar(x, adaptativo):
     saida=(c.c_float*tamanho)()
     d.conectar(instancia,0,entrada)
     d.conectar(instancia,1,saida)
-    controles=[c.c_float(v) for v in (18,-15,35,35,0,0)]
-    if not adaptativo:
-        for i,ctrl in enumerate(controles,2):
-            d.conectar(instancia,i,c.pointer(ctrl))
+    controles=[c.c_float(v) for v in ((100,-10,30,20,2,0,1) if adaptativo else (18,-15,35,35,0,0))]
+    for i,ctrl in enumerate(controles,2):
+        d.conectar(instancia,i,c.pointer(ctrl))
     if d.ativar:
         d.ativar(instancia)
     y=array("f")
@@ -139,7 +138,7 @@ for nome,nivel,teclado in (("Ventilador",.025,False),("Ventilador e teclado",.04
         d=atraso(limpa,y,partes[0])
         ruido,fala=metricas(limpa,entrada,y,partes,pausas,d)
         medidas.append((ruido,fala,d))
-        print("Adaptativo" if adaptativo else "Anterior","ruído",ruido,"voz normal/baixa (ganho e SI-SDR)",fala,
+        print("Gurim Voz" if adaptativo else "Anterior","ruído",ruido,"voz normal/baixa (ganho e SI-SDR)",fala,
               "atraso",round(1000*d/HZ,2),"ms","tempo",round(t,2),"s",flush=True)
     base,adaptado=medidas
     assert adaptado[0] < -7

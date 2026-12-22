@@ -75,6 +75,10 @@ def linha_de_comando(args):
                 print(m)
             gl.garantir_regras_kwin()
         return 0
+    if args[0] == "--icones" and len(args) == 2:
+        ok, msg = gl.definir_icones(args[1])
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
     if args[0] == "--principal" and len(args) == 2:
         ok, msg = gl.definir_principal(args[1])
         print(msg, file=sys.stdout if ok else sys.stderr)
@@ -163,6 +167,15 @@ def interface():
                 border: 1px solid @m_linha; border-radius: 8px; }
     """
 
+    CSS += """
+    .gl notebook, .gl notebook header, .gl notebook stack { background: none; border: none; box-shadow: none; }
+    .gl notebook tab { background: none; border: none; padding: 8px 16px; }
+    .gl notebook tab label { color: @m_suave; font-weight: 700; }
+    .gl notebook tab:checked { box-shadow: inset 0 -2px @m_destaque; }
+    .gl notebook tab:checked label { color: @m_texto; }
+    .gl scrolledwindow, .gl viewport, .gl flowbox, .gl flowboxchild { background: none; border: none; padding: 0; }
+    """
+
     def card(titulo, *filhos):
         c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         c.get_style_context().add_class("gl-card")
@@ -200,7 +213,15 @@ def interface():
             self.lado = gl.lado_botoes()
             self.escolhido = gl.atual()
             caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=24, margin_top=8)
-            AP.adicionar(self, caixa)
+            abas = Gtk.Notebook(show_border=False)
+            # paisagem: a página rola por dentro em vez de esticar a janela para baixo
+            rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            rol.add(caixa)
+            abas.append_page(rol, Gtk.Label(label="Layout"))
+            self.set_default_size(1080, 700)
+            abas.append_page(self.aba_icones(), Gtk.Label(label="Ícones"))
+            abas.append_page(self.aba_apps(), Gtk.Label(label="Apps do Gurim"))
+            AP.adicionar(self, abas)
             caixa.pack_start(classe(Gtk.Label(label="GURIM OS", xalign=0), "gl-rotulo"), False, False, 0)
             caixa.pack_start(classe(Gtk.Label(label="Sua área de trabalho", xalign=0), "gl-titulo"), False, False, 0)
 
@@ -353,6 +374,122 @@ def interface():
             self.marcar(self.escolhido)
             self.marcar_visual(self.visual)   # com os cartões prontos: o Plank aparece ou não
             self.listar_meus()
+
+        def pagina(self, titulo, texto):
+            cx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=24, margin_top=8)
+            cx.pack_start(classe(Gtk.Label(label="GURIM OS", xalign=0), "gl-rotulo"), False, False, 0)
+            cx.pack_start(classe(Gtk.Label(label=titulo, xalign=0), "gl-titulo"), False, False, 0)
+            cx.pack_start(classe(Gtk.Label(label=texto, xalign=0, wrap=True, max_width_chars=90), "gl-sub"),
+                          False, False, 0)
+            return cx
+
+        def aba_icones(self):
+            cx = self.pagina("Ícones do sistema", "Um clique troca os ícones na hora em todo o sistema: pastas, menus, "
+                                                  "Dock e apps abertos. As pastas seguem a cor de destaque.")
+            grade = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3, min_children_per_line=3,
+                                homogeneous=True, row_spacing=12, column_spacing=12, valign=Gtk.Align.START)
+            self.cartoes_icones, atual_ = {}, gl.icones_atuais()
+            for ident, nome in gl.temas_de_icones():
+                tema = Gtk.IconTheme()
+                tema.set_custom_theme(ident)
+                v = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "cartao")
+                amostra = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
+                for i in ("folder", "user-trash", "gurim-update", "gurim-camera", "preferences-system"):
+                    try:
+                        amostra.pack_start(Gtk.Image.new_from_pixbuf(tema.load_icon(
+                            i, 40, Gtk.IconLookupFlags.FORCE_SIZE)), False, False, 0)
+                    except GLib.Error:   # o tema não tem esse ícone
+                        continue
+                v.pack_start(amostra, False, False, 4)
+                v.pack_start(classe(Gtk.Label(label=nome, xalign=0.5, ellipsize=3, max_width_chars=26), "nome"),
+                             False, False, 0)
+                if ident == atual_:
+                    v.get_style_context().add_class("marcado")
+                ev = Gtk.EventBox()
+                ev.add(v)
+                ev.connect("button-press-event", lambda *_a, x=ident: self.mudar_icones(x))
+                grade.add(ev)
+                self.cartoes_icones[ident] = v
+            rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            rol.add(grade)
+            cx.pack_start(rol, True, True, 0)
+            linha = classe(Gtk.Box(spacing=16), "cartao")
+            textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+            textos.pack_start(classe(Gtk.Label(label="Botões dos programas na cor da janela", xalign=0), "nome"),
+                              False, False, 0)
+            textos.pack_start(classe(Gtk.Label(
+                label="Setas, busca e menus do Dolphin e de outros apps ficam claros em janela escura e escuros em "
+                      "janela clara, qualquer que seja o pacote de ícones. O pacote muda só pastas, arquivos e apps.",
+                xalign=0, wrap=True, max_width_chars=90), "gl-sub"), False, False, 0)
+            linha.pack_start(textos, True, True, 0)
+            chave = Gtk.Switch(active=gl.botoes_seguem_janela(), valign=Gtk.Align.CENTER)
+            chave.connect("notify::active", lambda c, _p: self.mudar_botoes(c.get_active()))
+            linha.pack_end(chave, False, False, 0)
+            cx.pack_start(linha, False, False, 0)
+            self.estado_icones = classe(Gtk.Label(xalign=0, wrap=True), "gl-sub")
+            cx.pack_start(self.estado_icones, False, False, 0)
+            return cx
+
+        def mudar_botoes(self, seguir):
+            import threading
+            threading.Thread(target=lambda: GLib.idle_add(self.estado_icones.set_text, gl.definir_botoes(seguir)[1]),
+                             daemon=True).start()
+
+        def mudar_icones(self, ident):
+            if getattr(self, "trocando_icones", False):
+                return
+            self.trocando_icones = True
+            self.estado_icones.set_text("Trocando os ícones…")
+
+            def tarefa():
+                ok, msg = gl.definir_icones(ident)
+
+                def fim():
+                    self.trocando_icones = False
+                    self.estado_icones.set_text(msg)
+                    if ok:
+                        for x, v in self.cartoes_icones.items():
+                            est = v.get_style_context()
+                            (est.add_class if x == ident else est.remove_class)("marcado")
+                GLib.idle_add(fim)
+            import threading
+            threading.Thread(target=tarefa, daemon=True).start()
+
+        def aba_apps(self):
+            cx = self.pagina("Apps do Gurim", "Vale para todos os apps do Gurim e muda na hora nos que estão abertos.")
+            cfg = AP.ler()
+            for chave, titulo, opcoes in (
+                    ("fundo", "Fundo das janelas",
+                     (("solido", "Sólido", "Uma cor só, sem nada aparecendo atrás."),
+                      ("translucido", "Translúcido", "O papel de parede aparece de leve."),
+                      ("vidro", "Vidro da Ilha", "Desfoca o que está atrás, como os painéis da Ilha."))),
+                    ("destaque", "Cor de destaque",
+                     (("gurim", "Do Gurim", "Amarelo no tema escuro e azul no claro."),
+                      ("sistema", "Do sistema", "A cor escolhida nas Configurações do Plasma, ajustada para ler bem.")))):
+                cx.pack_start(classe(Gtk.Label(label=titulo.upper(), xalign=0), "gl-rotulo"), False, False, 6)
+                linha, grupo = Gtk.Box(spacing=14, homogeneous=True), {}
+
+                def escolher(_ev, _e, chave=chave, grupo=grupo, valor=None):
+                    novo = AP.ler()
+                    novo[chave] = valor
+                    AP.gravar(novo)
+                    AP.recarregar_cores()
+                    for x, v in grupo.items():
+                        (v.get_style_context().add_class if x == valor else v.get_style_context().remove_class)("marcado")
+                for valor, nome, desc in opcoes:
+                    v = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), "cartao")
+                    v.pack_start(classe(Gtk.Label(label=nome, xalign=0), "nome"), False, False, 0)
+                    v.pack_start(classe(Gtk.Label(label=desc, xalign=0, wrap=True, max_width_chars=44), "desc"),
+                                 False, False, 0)
+                    if cfg[chave] == valor:
+                        v.get_style_context().add_class("marcado")
+                    ev = Gtk.EventBox()
+                    ev.add(v)
+                    ev.connect("button-press-event", lambda e, b, f=escolher, x=valor: f(e, b, valor=x))
+                    linha.pack_start(ev, True, True, 0)
+                    grupo[valor] = v
+                cx.pack_start(linha, False, False, 0)
+            return cx
 
         def listar_meus(self):
             for f in self.meus.get_children():

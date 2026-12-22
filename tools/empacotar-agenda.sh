@@ -13,7 +13,7 @@ R=$T/gurim-agenda
 for f in usr/bin/gurim-agenda:755 \
          usr/lib/gurim/gurim_agenda_dados.py:644 usr/lib/gurim/gurim_agenda_servico.py:644 \
          usr/lib/gurim/gurim_agenda_ui.py:644 usr/lib/gurim/gurim_agenda_calendario.py:644 \
-         usr/lib/gurim/gurim_agenda_paginas.py:644 \
+         usr/lib/gurim/gurim_agenda_paginas.py:644 usr/lib/gurim/gurim_agenda_google.py:644 \
          usr/lib/systemd/user/gurim-agenda.service:644 \
          usr/share/applications/io.github.gurim.Agenda.desktop:644 \
          usr/share/icons/hicolor/scalable/apps/gurim-agenda.svg:644; do
@@ -27,7 +27,7 @@ Section: utils
 Priority: optional
 Architecture: all
 Maintainer: Gurim OS <contato@gurimos.cloud>
-Depends: python3 (>= 3.9), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-pango-1.0, tzdata
+Depends: python3 (>= 3.9), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-pango-1.0, python3-dateutil, tzdata, ca-certificates
 Recommends: pipewire-bin | pulseaudio-utils, sound-theme-freedesktop, fonts-jetbrains-mono
 Installed-Size: $(du -sk "$R/usr" | cut -f1)
 Homepage: https://gurimos.cloud
@@ -37,7 +37,8 @@ Description: Gurim Agenda — calendário, alarmes e relógios do Gurim OS
  feriados nacionais e estaduais. Alarmes com dias da semana, toque, volume gradual e
  soneca; relógio mundial com comparação de horários; cronômetro comum com voltas;
  vários temporizadores ao mesmo tempo; lembretes com prioridade e
- repetição; datas especiais com contagem regressiva. Importa e exporta .ics e faz backup.
+ repetição; datas especiais com contagem regressiva. Mostra os eventos do Google Agenda,
+ só para leitura, para quem conectar. Importa e exporta .ics e faz backup.
  Alarmes, temporizadores e lembretes tocam com a janela fechada (serviço systemd --user
  gurim-agenda.service) e o que passou com o computador desligado vira aviso de perdido.
 CTL

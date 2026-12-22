@@ -129,6 +129,7 @@ mintsources
 mint-mirrors
 # Editor de menus do Plasma: o lançador da Ilha não usa (o plasma-desktop só recomenda)
 kmenuedit
+kinfocenter              # o Informações do sistema (gurim-sobre) ocupa o lugar
 # Ficam de propósito: mint-info-cinnamon (o mintsystem depende), imagemagick (gurim-converter, menu
 # Imagens do Dolphin), gparted (o live-installer depende)
 # Gravador e formatador de pendrive do Mint: trocado pelo Gurim Pendrive (pacotes-prontos/gurim-pendrive_*.deb)

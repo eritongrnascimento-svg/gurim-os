@@ -76,7 +76,7 @@ class Gravador(Gtk.ApplicationWindow):
         barra = Gtk.HeaderBar(title="Gurim Gravador", show_close_button=True)
         self.estado = rotulo("EM ESPERA", "mono")
         barra.pack_end(self.estado)
-        aparencia = Gtk.Button.new_from_icon_name("preferences-desktop-theme-symbolic", Gtk.IconSize.BUTTON)
+        aparencia = Gtk.Button.new_from_icon_name("applications-graphics-symbolic", Gtk.IconSize.BUTTON)
         aparencia.set_tooltip_text("Aparência da janela")
         aparencia.connect("clicked", lambda *_: AP.dialogo(self))
         barra.pack_end(aparencia)

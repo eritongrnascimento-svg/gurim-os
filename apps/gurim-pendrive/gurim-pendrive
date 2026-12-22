@@ -27,7 +27,7 @@ import gurim_pendrive_nucleo as N  # noqa: E402
 
 APP_ID = "io.github.gurim.Pendrive"
 NOME = "Gurim Pendrive"
-VERSAO = "1.0.0"
+VERSAO = "1.0.1"
 TIPOS = ("*.iso", "*.img", "*.raw", "*.bin", "*.xz", "*.gz", "*.bz2", "*.zst")
 
 CSS = """
@@ -137,7 +137,7 @@ class Opcao(Gtk.Button):
 class Janela(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title=NOME)
-        self.set_default_size(600, 700)
+        self.set_default_size(980, 640)
         self.set_icon_name("gurim-pendrive")
         classe(self, "gp")
         M.aplicar(self, CSS)

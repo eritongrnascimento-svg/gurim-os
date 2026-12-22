@@ -17,6 +17,7 @@ mkdir -p "$d/ladspa" "$d/assets" "$r/usr/bin" "$r/DEBIAN"
 install -m644 auto_mute.py efeitos.py grafo.py identidade.py integracao_desktop.py painel.py regras.py saida_direta.py sessao.py trava.py "$d/"
 install -m755 gurim-effects gurim-effects.sh "$tmp/gurim-pipewire" "$d/"
 install -m644 "$tmp/libgurim.so" "$d/"
+strip --strip-unneeded "$d/gurim-pipewire" "$d/libgurim.so"
 install -m644 ladspa/librnnoise.so ladspa/lib{rnnoise,deep_filter}_ladspa.so "$d/ladspa/"
 ln -s ../lib/gurim-effects/gurim-effects.sh "$r/usr/bin/gurim-effects"
 install -Dm644 io.github.gurim.Effects.desktop "$r/usr/share/applications/io.github.gurim.Effects.desktop"
@@ -33,5 +34,7 @@ Priority: optional
 Maintainer: Gurim OS <contato@gurimos.cloud>
 Depends: python3, python3-gi, python3-gi-cairo, python3-cairo, gir1.2-gtk-3.0, pipewire, pipewire-bin, pipewire-pulse, wireplumber, libpipewire-0.3-modules, libspa-0.2-modules, pulseaudio-utils, alsa-utils, libatomic1, libstdc++6, libc6, libgcc-s1
 Description: Gurim Effects — processamento de voz e equalização do sistema
+ Redução de ruído por inteligência artificial, equalizador e microfone
+ virtual para chamadas e gravações, tudo neste computador.
 CONTROL
 dpkg-deb --root-owner-group -Zzstd --build "$r" "$saida/"
