@@ -75,6 +75,8 @@ def empacotar(nome, saida):
         tamanho = sum(-(-p.stat().st_size // 1024) for p in arqs)
         control.write_text(control.read_text().replace(
             f"Architecture: {campos['Architecture']}\n", f"Architecture: {campos['Architecture']}\nInstalled-Size: {tamanho}\n"))
+        for p in [r, *r.rglob("*")]:             # datas fixas: a hora do clone não muda o pacote
+            os.utime(p, (int(EPOCA), int(EPOCA)), follow_symlinks=False)
         deb = Path(saida) / f"{nome}_{campos['Version']}_{campos['Architecture']}.deb"
         subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(r), str(deb)], check=True,
                        stdout=subprocess.DEVNULL, env={**os.environ, "SOURCE_DATE_EPOCH": EPOCA})
