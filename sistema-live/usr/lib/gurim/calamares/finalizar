@@ -7,6 +7,13 @@
 set -u
 ROOT=${1:?uso: finalizar /caminho/do/alvo}
 [[ $ROOT == /* && $ROOT != / && -d $ROOT/etc ]] || { echo "ERRO: alvo inválido: $ROOT"; exit 1; }
+# Na troca de versão quem chama é o Gurim Update do sistema em uso. Antes da 1.6.0 ele deixava para trás
+# configurações e programas da pessoa: recusar aqui faz com que ele desfaça a troca e mantenha o sistema atual.
+if [[ ! -s ${GURIM_PRESERVAR:-/usr/lib/gurim-update/gurim_preservar.py} ]]; then
+    echo "O Gurim Update deste computador é antigo e não traria todas as suas configurações."
+    echo "Atualize primeiro o Gurim Update para a versão 1.6.1 ou mais nova, abra-o de novo e repita."
+    exit 1
+fi
 export DEBIAN_FRONTEND=noninteractive
 na_raiz() { chroot "$ROOT" "$@"; }
 instalado() { na_raiz dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
