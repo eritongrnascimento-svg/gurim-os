@@ -15,13 +15,34 @@ set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Execute como root: wsl -u root -- bash build.sh"; exit 1; }
 
 PROJETO=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
-ISO_BASE=${ISO_BASE:-$PROJETO/dist/gurim-os-0.5.4-amd64.iso}
+ISO_BASE=${ISO_BASE:-$PROJETO/dist/gurim-os-0.5.5-amd64.iso}
 TRABALHO=${TRABALHO:-/var/lib/gurim-build}
 # Fontes publicadas separadamente. Defina ILHA_SRC e GPU_PRO_SRC para os checkouts locais.
 ILHA_SRC=${ILHA_SRC:-$PROJETO/ilha-gurim}
 SAIDA=${SAIDA:-$PROJETO/dist}
 VERSAO=${VERSAO:-$(cat "$PROJETO/VERSION")}
 COMPRESSAO=${COMPRESSAO:-}
+PACOTES_COMPILADOS_SAIDA=${PACOTES_COMPILADOS_SAIDA:-$PROJETO/pacotes-compilados}
+
+# No servidor, toda remoção fica confinada ao workspace descartável do job. A fonte
+# entra por mount somente leitura; artefatos e pacotes saem para staging separado.
+if [[ ${GURIM_SERVER_BUILD:-0} == 1 ]]; then
+    [[ $TRABALHO =~ ^/srv/gurim/build/jobs/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/work$ ]] \
+        || { echo "TRABALHO fora do workspace permitido: $TRABALHO" >&2; exit 1; }
+    JOB_ID=$(basename "$(dirname "$TRABALHO")")
+    [[ $SAIDA == "/srv/gurim/build/jobs/$JOB_ID/out" ]] \
+        || { echo "SAIDA fora do staging deste job: $SAIDA" >&2; exit 1; }
+    [[ $ISO_BASE == "/srv/gurim/build/input/$JOB_ID/base.iso" ]] \
+        || { echo "ISO_BASE fora da entrada somente leitura deste job: $ISO_BASE" >&2; exit 1; }
+    [[ ${GPU_PRO_SRC:-} == "/srv/gurim/build/input/$JOB_ID/gpu-pro" && ${ILHA_SRC:-} == "/srv/gurim/build/input/$JOB_ID/ilha" ]] \
+        || { echo "Fontes da Ilha/GPU PRO fora da entrada somente leitura deste job" >&2; exit 1; }
+    [[ $PACOTES_COMPILADOS_SAIDA == "$SAIDA/pacotes-compilados" ]] \
+        || { echo "Saída de pacotes fora do staging deste job" >&2; exit 1; }
+    for p in "$TRABALHO" "$SAIDA" "/srv/gurim/build/input/$JOB_ID"; do
+        [[ $(realpath -m -- "$p") == "$p" ]] \
+            || { echo "Caminho do job contém symlink ou não é canônico: $p" >&2; exit 1; }
+    done
+fi
 
 ISO_DIR=$TRABALHO/iso
 ROOTFS=$TRABALHO/rootfs
@@ -165,9 +186,11 @@ etapa_chroot() {
 
     # Os .deb compilados na build (a Ilha) ficam à mão, para conferir e publicar no gurim-apt
     if compgen -G "$ROOTFS/tmp/gurim/compilados-ilha/*.deb" > /dev/null; then
-        mkdir -p "$PROJETO/pacotes-compilados"
-        cp "$ROOTFS"/tmp/gurim/compilados-ilha/*.deb "$PROJETO/pacotes-compilados/"
-        chown -R "${SUDO_UID:-0}:${SUDO_GID:-0}" "$PROJETO/pacotes-compilados"
+        mkdir -p "$PACOTES_COMPILADOS_SAIDA"
+        cp "$ROOTFS"/tmp/gurim/compilados-ilha/*.deb "$PACOTES_COMPILADOS_SAIDA/"
+        if [[ ${GURIM_SERVER_BUILD:-0} != 1 && -n ${SUDO_UID:-} && -n ${SUDO_GID:-} ]]; then
+            chown -R "$SUDO_UID:$SUDO_GID" "$PACOTES_COMPILADOS_SAIDA"
+        fi
     fi
     rm -rf "$ROOTFS/tmp/gurim" "$ROOTFS/usr/sbin/policy-rc.d"
     rm -f "$ROOTFS/etc/resolv.conf"

@@ -30,7 +30,19 @@ done
 install -d -m755 "$R/usr/lib/systemd/user/graphical-session.target.wants"
 ln -s ../gurim-smart.service "$R/usr/lib/systemd/user/graphical-session.target.wants/gurim-smart.service"
 mkdir -p "$R/DEBIAN"
-echo /etc/ufw/applications.d/gurim-smart > "$R/DEBIAN/conffiles"
+printf '%s\n' /etc/ufw/applications.d/gurim-smart /etc/xdg/autostart/gurim-smart-preferencias.desktop > "$R/DEBIAN/conffiles"
+install -d -m755 "$R/usr/share/doc/gurim-smart"
+gzip -9nc > "$R/usr/share/doc/gurim-smart/changelog.gz" <<'CHG'
+gurim-smart (1.4.5) stable; urgency=high
+
+  * Remote commands from the phone are off by default and must be enabled
+    for each paired device in Gurim Smart on the computer.
+  * The phone no longer installs updates: it only opens Gurim Update on the
+    computer, which asks for the administrator password.
+
+ -- Gurim OS <contato@gurimos.cloud>  Mon, 21 Dec 2026 23:10:00 -0300
+CHG
+chmod 644 "$R/usr/share/doc/gurim-smart/changelog.gz"
 cat > "$R/DEBIAN/control" <<CTL
 Package: gurim-smart
 Version: $V

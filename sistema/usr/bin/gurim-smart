@@ -477,7 +477,7 @@ class Janela(Gtk.Window):
             linha.pack_start(textos, True, True, 0)
             nome = a.get("nome", "Celular")
             controle = Gtk.Box(spacing=6)
-            chave = Gtk.Switch(active=a.get("comandos", True), valign=Gtk.Align.CENTER,
+            chave = Gtk.Switch(active=a.get("comandos", False), valign=Gtk.Align.CENTER,
                                tooltip_text="Mídia, volume, tela, programas abertos, atualizações e energia pelo celular")
             chave.connect("notify::active", lambda w, _p, k=k: S.ligar_comandos(k, w.get_active()))
             controle.pack_start(rotulo("CONTROLE", "fraco"), False, False, 0)
