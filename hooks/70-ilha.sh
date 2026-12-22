@@ -10,6 +10,17 @@ B=/tmp/gurim/ilha-build
 D=/tmp/gurim/ilha-deb
 [[ -f $I/CMakeLists.txt ]] || { echo "ERRO: código da Ilha não encontrado em $I (ILHA_SRC no build.sh)"; exit 1; }
 
+# Pacotes publicados: com a Ilha e o Effects em pacotes-prontos, a ISO leva os mesmos arquivos do gurim-apt (o hook 20 já
+# os instalou). Recompilar daria outro conteúdo com o mesmo número de versão. GURIM_RECOMPILAR=1 volta a compilar.
+prontos=1
+for p in ilha gurim-effects; do
+    f=(/tmp/gurim/pacotes-prontos/${p}_*.deb)
+    [[ ${#f[@]} == 1 && -f ${f[0]} && $(dpkg-query -W -f='${db:Status-Status} ${Version}' "$p" 2>/dev/null) == "installed $(dpkg-deb -f "${f[0]}" Version)" ]] || prontos=0
+done
+if [[ $prontos == 1 && ${GURIM_RECOMPILAR:-0} != 1 ]]; then
+    versao=$(dpkg-query -W -f='${Version}' ilha)
+    echo "Ilha $versao e Effects $(dpkg-query -W -f='${Version}' gurim-effects): pacotes publicados, sem recompilar"
+else
 # A lista do instalar.sh da Ilha (família debian), só o que é preciso para compilar.
 DEPS=(g++ make cmake pkg-config dpkg-dev extra-cmake-modules
       qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-multimedia-dev qt6-tools-dev qt6-l10n-tools
@@ -103,6 +114,8 @@ fi
 apt-get install -y -q --no-remove --no-install-recommends "$saida"/*.deb > /tmp/gurim/ilha-instalar.log 2>&1 \
     || { tail -30 /tmp/gurim/ilha-instalar.log; exit 1; }
 
+fi
+
 bash /tmp/gurim/apps/gurim-effects/verificar-imagem.sh
 # ------------------------------------------------------------ início com a sessão
 # GURIM_ILHA_LIGADA=0 deixa a Ilha instalada mas desligada (o usuário liga com
@@ -112,4 +125,4 @@ if [[ ${GURIM_ILHA_LIGADA:-1} == 1 ]]; then
 else
     systemctl --global disable ilha.service 2>/dev/null || true
 fi
-echo "Ilha ${versao} instalada ($(du -h "$saida"/ilha_*.deb | cut -f1)); início com a sessão: ${GURIM_ILHA_LIGADA:-1}"
+echo "Ilha ${versao} instalada; início com a sessão: ${GURIM_ILHA_LIGADA:-1}"
