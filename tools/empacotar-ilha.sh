@@ -9,6 +9,8 @@ P=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 I=$(realpath "$P/../../Gurim Shell/ilha-gurim")
 S=${1:-$P/testes/ilha-deb}
 mkdir -p "$P/testes"
+# datas fixas: a mesma fonte gera sempre o mesmo pacote (o rcc do Qt grava a data de cada recurso)
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1797915600}; export QT_RCC_SOURCE_DATE_OVERRIDE=$SOURCE_DATE_EPOCH
 TMP=$(mktemp -d "$P/testes/empacotar-ilha.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 B=$TMP/build
@@ -38,7 +40,7 @@ ilha (${versao}~${REV}) stable; urgency=medium
   * O medidor de som descansa no silêncio e acorda com o som.
   * Informações do sistema abre o aplicativo do Gurim.
 
- -- Gurim OS <contato@gurimos.cloud>  $(date -R)
+ -- Gurim OS <contato@gurimos.cloud>  $(LC_ALL=C date -uR -d "@$SOURCE_DATE_EPOCH")
 EOF
 gzip -n -9 "$D/usr/share/doc/ilha/changelog"
 cat > "$D/usr/share/doc/ilha/copyright" <<'EOF'
