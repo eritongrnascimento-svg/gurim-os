@@ -1,0 +1,423 @@
+/* Gurim é o padrão: marinho #0a1430 e amarelo #F6B800.
+   O !important segura a cor quando o motor.js pinta o destaque a partir da foto. */
+html.motor-novo.notas[data-tema="gurim"] {
+  --m-accent-rgb: 246 184 0 !important;
+  --m-solid-rgb: 246 184 0 !important;
+  --m-tint-rgb: 31 63 143 !important;
+  --m-ink-rgb: 246 184 0 !important;
+  --m-page: #0a1430 !important;
+  --m-surface: #121e42 !important;
+  --m-surface-2: #18264e !important;
+  --m-line: rgb(255 255 255 / .09) !important;
+  --m-line-2: rgb(255 255 255 / .18) !important;
+  --m-text: #e8ecf6 !important;
+  --m-soft: rgb(232 236 246 / .62) !important;
+  --m-accent: #F6B800 !important;
+  --m-accent-line: rgb(246 184 0 / .55) !important;
+  --m-bar: #0a1430 !important;
+  --m-input: #0c1736 !important;
+  --m-card: #121e42 !important;
+  --m-glow: rgb(246 184 0 / .28) !important;
+  --m-veu: 10 20 48 !important;
+  color-scheme: dark;
+  background: #0a1430;
+  color: #e8ecf6;
+}
+html.motor-novo.notas[data-tema="gurim"] body { background: #0a1430; color: #e8ecf6; }
+html.motor-novo.notas[data-tema="gurim"] .topbar,
+html.motor-novo.notas[data-tema="gurim"] .topbar.m-rolou { background: #0a1430; }
+html.motor-novo.notas[data-tema="gurim"] .brand-marca { background: #F6B800; color: #0a1430; }
+html.motor-novo.notas[data-tema="gurim"] .btn:not(.btn-primary) {
+  background: #16264c;
+  border-color: rgb(255 255 255 / .16);
+  color: #e8ecf6;
+}
+html.motor-novo.notas[data-tema="gurim"] .btn.btn-primary,
+html.motor-novo.notas[data-tema="gurim"] .btn.btn-primary:hover { color: #0a1430; }
+html.motor-novo.notas .tema-alternar { display: none; }
+
+/* Claro do sistema: esquema GurimClaro (branco, texto #242424, destaque #3b6fe0). */
+html.motor-novo.notas[data-tema="claro"] {
+  --m-accent-rgb: 59 111 224 !important;
+  --m-solid-rgb: 59 111 224 !important;
+  --m-ink-rgb: 59 111 224 !important;
+  --m-page: #eeeeee !important;
+  --m-surface: #ffffff !important;
+  --m-surface-2: #f5f5f5 !important;
+  --m-line: rgb(0 0 0 / .1) !important;
+  --m-line-2: rgb(0 0 0 / .16) !important;
+  --m-text: #242424 !important;
+  --m-soft: #787878 !important;
+  --m-accent: #3b6fe0 !important;
+  --m-accent-line: rgb(59 111 224 / .45) !important;
+  --m-bar: #ffffff !important;
+  --m-input: #ffffff !important;
+  --m-card: #ffffff !important;
+  --m-glow: rgb(59 111 224 / .2) !important;
+  color-scheme: light;
+  background: #eeeeee;
+  color: #242424;
+}
+html.motor-novo.notas[data-tema="claro"] body { background: #eeeeee; color: #242424; }
+html.motor-novo.notas[data-tema="claro"] .topbar,
+html.motor-novo.notas[data-tema="claro"] .topbar.m-rolou { background: #ffffff; }
+html.motor-novo.notas[data-tema="claro"] .brand-marca { background: #3b6fe0; color: #ffffff; }
+html.motor-novo.notas[data-tema="claro"] .btn.btn-primary,
+html.motor-novo.notas[data-tema="claro"] .btn.btn-primary:hover { color: #ffffff; background: #3b6fe0; }
+
+/* Vidro: cartões foscos, com o desktop aparecendo por trás do desfoque. */
+html.motor-novo.notas[data-tema="vidro"] {
+  --m-accent-rgb: 59 111 224 !important;
+  --m-solid-rgb: 59 111 224 !important;
+  --m-ink-rgb: 59 111 224 !important;
+  --m-page: transparent !important;
+  --m-text: #1a1a1a !important;
+  --m-soft: #3a3a3a !important;
+  --m-accent: #3b6fe0 !important;
+  --m-accent-line: rgb(255 255 255 / .7) !important;
+  --m-line: rgb(20 30 50 / .14) !important;
+  --m-line-2: rgb(20 30 50 / .22) !important;
+  --m-bar: rgb(255 255 255 / .62) !important;
+  --m-input: rgb(255 255 255 / .9) !important;
+  --m-card: rgb(255 255 255 / .78) !important;
+  --m-surface: rgb(255 255 255 / .82) !important;
+  color-scheme: light;
+  background: transparent;
+  color: #1a1a1a;
+}
+html.motor-novo.notas[data-tema="vidro"],
+html.motor-novo.notas[data-tema="vidro"] body {
+  background: transparent !important;
+  color: #1a1a1a;
+}
+html.motor-novo.notas[data-tema="vidro"] :is(.topbar, [data-card]) {
+  background: rgb(255 255 255 / .84);
+  backdrop-filter: blur(22px) saturate(1.35);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
+  border: 1px solid rgb(255 255 255 / .9);
+  border-radius: 16px;
+  box-shadow:
+    0 0 0 1px rgb(20 32 48 / .16),
+    0 10px 28px rgb(10 20 40 / .12);
+}
+html.motor-novo.notas[data-tema="vidro"] .topbar { margin: 10px 12px 0; }
+html.motor-novo.notas[data-tema="vidro"] :is(.notas-texto, .codigo-caixa) {
+  background: rgb(255 255 255 / .92);
+  color: #1a1a1a;
+  border: 1px solid rgb(255 255 255 / .9);
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px rgb(20 32 48 / .12);
+}
+html.motor-novo.notas[data-tema="vidro"] :is(input, select, textarea, .btn, .brand-marca) {
+  border-radius: 10px;
+}
+html.motor-novo.notas[data-tema="vidro"] :is(input, select, textarea) {
+  background: rgb(255 255 255 / .94);
+  color: #1a1a1a;
+  border-color: rgb(20 30 50 / .18);
+}
+html.motor-novo.notas[data-tema="vidro"] :is(input, textarea)::placeholder { color: #5a5a5a; opacity: 1; }
+html.motor-novo.notas[data-tema="vidro"] .btn:not(.btn-primary) {
+  background: rgb(255 255 255 / .92);
+  color: #1a1a1a;
+  border-color: rgb(20 30 50 / .18);
+}
+html.motor-novo.notas[data-tema="vidro"] :is(.notas-pasta, .notas-status, .notas-item small, .brand small) {
+  color: #2e2e2e;
+}
+html.motor-novo.notas[data-tema="vidro"] .topbar.m-rolou { background: rgb(255 255 255 / .88); }
+html.motor-novo.notas[data-tema="vidro"] .brand-marca { background: rgb(59 111 224 / .9); color: #ffffff; }
+html.motor-novo.notas[data-tema="vidro"] .btn.btn-primary,
+html.motor-novo.notas[data-tema="vidro"] .btn.btn-primary:hover { color: #ffffff; background: rgb(59 111 224 / .9); }
+
+/* Editor de texto: ocupa a janela e deixa o texto num card do motor. */
+body.pagina-notas { min-height: 100dvh; display: flex; flex-direction: column; }
+.pagina-notas .topbar-in { height: auto; min-height: 58px; padding-block: 8px; align-items: center; }
+/* Usa a janela toda: margem igual na esquerda, na direita e embaixo (a do tema). */
+.pagina-notas .wrap.topbar-in { width: calc(100% - 2 * var(--m-gut, 20px)); }
+
+.notas-main {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+  gap: 12px;
+  width: calc(100% - 2 * var(--m-gut, 20px));
+  margin: 12px auto var(--m-gut, 20px);
+  min-height: 0;
+}
+.notas-lista, .notas-editor { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px 16px; }
+.notas-editor { min-height: 62dvh; }
+.notas-pasta {
+  margin: 0 0 10px;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: .72rem;
+  line-height: 1.4;
+  color: var(--m-soft);
+  word-break: break-word;
+}
+.notas-faixa { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-bottom: 8px; }
+.notas-nome { flex: 1 1 200px; margin: 0; }
+.notas-achar { flex: 1 1 140px; margin: 0; }
+.notas-formato { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-bottom: 8px; }
+.notas-formato .campo { margin: 0; }
+.notas-formato select, .notas-formato input[type="color"] { width: auto; min-width: 0; }
+.notas-cor input { padding: 0; width: 42px; height: 32px; }
+.notas-texto {
+  flex: 1;
+  min-height: 280px;
+  resize: none;
+  overflow: auto;
+  font-family: "IBM Plex Mono", "JetBrains Mono", ui-monospace, monospace;
+  font-size: .95rem;
+  line-height: 1.45;
+  tab-size: 4;
+  white-space: pre-wrap;
+}
+.notas-texto h2 { font-size: 1.35rem; margin: .35em 0 .2em; }
+.notas-texto p, .notas-texto ul, .notas-texto ol { margin: .3em 0; }
+.notas-texto.sem-quebra { white-space: pre; overflow-wrap: normal; }
+.notas-formato.em-codigo .formato-rico { opacity: .45; pointer-events: none; }
+.codigo-caixa[hidden], .notas-funcoes[hidden], .codigo-sugestoes[hidden], .codigo-dica[hidden] { display: none; }
+.codigo-caixa:not([hidden]) {
+  flex: 1;
+  min-height: 280px;
+  display: grid;
+  position: relative;
+  overflow: hidden;
+}
+.codigo-realce, .codigo-entrada {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  font-family: "IBM Plex Mono", "JetBrains Mono", ui-monospace, monospace;
+  font-size: .95rem;
+  line-height: 1.45;
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.codigo-realce {
+  z-index: 0;
+  pointer-events: none;
+  color: #e8ecf6;
+  scrollbar-width: none;
+}
+.codigo-realce::-webkit-scrollbar { width: 0; height: 0; }
+/* O motor pinta todo textarea com fundo sólido. Aqui o fundo tem de continuar
+   transparente, senão tapa o realce e o texto digitado fica invisível. */
+html.motor-novo.notas textarea.codigo-entrada {
+  z-index: 1;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  outline: 0;
+  caret-color: #e8ecf6;
+  resize: none;
+}
+html.motor-novo.notas textarea.codigo-entrada::selection {
+  background: rgb(246 184 0 / .35);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+.codigo-caixa.sem-quebra :is(.codigo-realce, .codigo-entrada) { white-space: pre; overflow-wrap: normal; }
+.tok-kw, .tok-tag { color: #F6B800; }
+.tok-str { color: #b7e38a; }
+.tok-fn { color: #9eb6ff; }
+.tok-num { color: #e7c27a; }
+.tok-com { color: var(--m-soft); }
+html.motor-novo.notas[data-tema="claro"] .codigo-realce,
+html.motor-novo.notas[data-tema="vidro"] .codigo-realce { color: #141414; }
+html.motor-novo.notas[data-tema="claro"] textarea.codigo-entrada,
+html.motor-novo.notas[data-tema="vidro"] textarea.codigo-entrada { caret-color: #141414; }
+html.motor-novo.notas[data-tema="claro"] textarea.codigo-entrada::selection,
+html.motor-novo.notas[data-tema="vidro"] textarea.codigo-entrada::selection { background: rgb(59 111 224 / .28); }
+html.motor-novo.notas[data-tema="claro"] :is(.tok-kw, .tok-tag),
+html.motor-novo.notas[data-tema="vidro"] :is(.tok-kw, .tok-tag) { color: #6b3e00; }
+html.motor-novo.notas[data-tema="claro"] .tok-str,
+html.motor-novo.notas[data-tema="vidro"] .tok-str { color: #0f5c28; }
+html.motor-novo.notas[data-tema="claro"] .tok-fn,
+html.motor-novo.notas[data-tema="vidro"] .tok-fn { color: #1a3d8f; }
+html.motor-novo.notas[data-tema="claro"] .tok-num,
+html.motor-novo.notas[data-tema="vidro"] .tok-num { color: #6e3804; }
+html.motor-novo.notas[data-tema="claro"] .tok-com,
+html.motor-novo.notas[data-tema="vidro"] .tok-com { color: #3a3a3a; }
+.codigo-sugestoes, .codigo-dica {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  z-index: 3;
+  margin: 0;
+  background: #121e42;
+  color: #e8ecf6;
+  border: 1px solid rgb(246 184 0 / .45);
+  border-radius: 10px;
+}
+.codigo-sugestoes { bottom: 8px; max-height: 180px; overflow: auto; padding: 4px; list-style: none; }
+.codigo-sugestoes li { padding: 4px 8px; cursor: pointer; font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: .82rem; }
+.codigo-sugestoes li.on { background: rgb(246 184 0 / .18); color: #F6B800; }
+.codigo-dica { top: 8px; padding: 6px 10px; font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: .78rem; }
+html.motor-novo.notas[data-tema="claro"] :is(.codigo-sugestoes, .codigo-dica),
+html.motor-novo.notas[data-tema="vidro"] :is(.codigo-sugestoes, .codigo-dica) {
+  background: rgb(255 255 255 / .96);
+  color: #1a1a1a;
+  border-color: rgb(20 30 50 / .18);
+}
+.notas-funcoes:not([hidden]) { display: flex; flex-direction: column; min-height: 0; margin-top: 12px; }
+.notas-funcoes #funcoes { overflow: auto; max-height: 220px; }
+.notas-arquivos { display: flex; flex-direction: column; gap: 2px; overflow: auto; margin-top: 8px; min-height: 0; }
+.notas-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 8px 4px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.notas-item b { font-weight: 600; word-break: break-word; }
+@media print {
+  .topbar, .notas-lista, .notas-faixa, .notas-formato, .notas-status, .pular, .modal-fundo { display: none !important; }
+  .notas-main { display: block; width: auto; margin: 0; }
+  .notas-texto, .codigo-caixa { box-shadow: none !important; background: #fff !important; color: #000 !important; }
+  .codigo-realce, .codigo-sugestoes, .codigo-dica, .notas-funcoes { display: none !important; }
+  .codigo-entrada { color: #000 !important; -webkit-text-fill-color: #000 !important; background: #fff !important; }
+}
+.notas-item small, .notas-status {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: .72rem;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--m-soft);
+}
+.notas-item.on { border-bottom-color: var(--m-accent); color: var(--m-accent); }
+.notas-status { margin: 8px 0 0; }
+.edicao-grupos { display: flex; flex-direction: column; gap: 14px; }
+.edicao-grupo h4 { margin: 0 0 6px; font-size: 0.92rem; }
+.edicao-botoes, .edicao-resultados { display: flex; flex-wrap: wrap; gap: 6px; }
+.edicao-resultados { flex-direction: column; align-items: stretch; }
+.edicao-resultados .notas-item { text-align: left; }
+.notas-arquivos .vazio { margin: 0; }
+
+@media (max-width: 800px) {
+  .notas-main { grid-template-columns: minmax(0, 1fr); }
+  .notas-arquivos { max-height: 28dvh; }
+  .notas-editor { min-height: 70dvh; }
+}
+
+/* ── Gurim OS: na janela do Gurim (html.app-gurim), o mesmo visual dos outros apps do Gurim ──────────
+   Tema e destaque vêm do sistema (gurim_janela_web.py): marinho no escuro, #f3f4f8 no claro, amarelo
+   ou cobalto (ou a cor de destaque do sistema) nos botões principais. O nome do app e o menu ficam na
+   barra da janela; a faixa de botões da página vira um menu leve: texto pequeno, sem pílulas, com
+   sublinhado de 2 px ao passar o mouse e no principal. */
+html.app-gurim.motor-novo.notas {
+  --gw-destaque: #F6B800;
+  --gw-destaque-rgb: 246 184 0;
+  --gw-sobre-destaque: #0c1a42;
+}
+html.app-gurim.motor-novo.notas[data-tema="claro"] {
+  --m-page: #f3f4f8 !important;
+  --m-surface: #ffffff !important;
+  --m-surface-2: #f7f8fb !important;
+  --m-line: rgb(12 26 66 / .11) !important;
+  --m-line-2: rgb(12 26 66 / .22) !important;
+  --m-text: #0c1a42 !important;
+  --m-soft: rgb(12 26 66 / .72) !important;
+  --m-bar: #f3f4f8 !important;
+  --m-card: rgb(255 255 255 / .82) !important;
+  --m-input: #ffffff !important;
+  background: #f3f4f8;
+  color: #0c1a42;
+}
+html.app-gurim.motor-novo.notas[data-tema="claro"] body { background: #f3f4f8; color: #0c1a42; }
+html.app-gurim.motor-novo.notas[data-tema="claro"] .topbar,
+html.app-gurim.motor-novo.notas[data-tema="claro"] .topbar.m-rolou { background: #f3f4f8; }
+html.app-gurim.motor-novo.notas {
+  --m-accent: var(--gw-destaque) !important;
+  --m-accent-rgb: var(--gw-destaque-rgb) !important;
+  --m-solid-rgb: var(--gw-destaque-rgb) !important;
+  --m-ink-rgb: var(--gw-destaque-rgb) !important;
+  --m-accent-line: rgb(var(--gw-destaque-rgb) / .5) !important;
+  --m-glow: rgb(var(--gw-destaque-rgb) / .24) !important;
+}
+html.app-gurim .topbar .brand { display: none; }
+html.app-gurim .topbar #tema { display: none; }
+html.app-gurim .topbar { border-bottom: 1px solid var(--m-line); }
+html.app-gurim .topbar .menu { gap: 2px; }
+html.app-gurim .topbar .menu .btn,
+html.app-gurim[data-tema] .topbar .menu .btn:not(.btn-primary) {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--m-soft);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 10px 10px 8px;
+  border-bottom: 2px solid transparent;
+  transform: none;
+}
+html.app-gurim .topbar .menu .btn:hover,
+html.app-gurim .topbar .menu .btn:focus-visible {
+  color: var(--m-text);
+  border-bottom-color: var(--m-accent-line);
+  background: transparent;
+}
+html.app-gurim .topbar .menu .btn.btn-primary,
+html.app-gurim[data-tema] .topbar .menu .btn.btn-primary:hover {
+  color: var(--m-text);
+  background: transparent;
+  border-bottom-color: var(--gw-destaque);
+}
+html.app-gurim :is(button, input, select, textarea):focus-visible { outline-color: var(--gw-destaque); }
+html.app-gurim input[type="checkbox"], html.app-gurim input[type="radio"] { accent-color: var(--gw-destaque); }
+
+/* Gurim OS: notas adesivas na lateral. A cor é o prazo, como na nota da área de trabalho. */
+.notas-adesivas { display: flex; flex-direction: column; min-height: 0; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--m-line, rgba(255,255,255,.12)); }
+.notas-adesivas #adesivas { display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: 260px; }
+.notas-adesivas .vazio { padding: 8px 4px; text-align: left; font-size: .82rem; }
+.adesiva-item { --urg: #8eb4ff; display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: 4px;
+  border: 1px solid var(--m-line, rgba(255,255,255,.14)); border-left: 3px solid var(--urg); background: color-mix(in srgb, var(--urg) 7%, transparent); }
+.adesiva-item b { font-weight: 600; word-break: break-word; }
+.adesiva-item small { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: .68rem; letter-spacing: .06em; text-transform: uppercase; color: var(--urg); }
+.adesiva-acoes { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; margin-top: 4px; }
+.adesiva-acoes .btn-sm { padding: 3px 10px; font-size: .78rem; min-height: 0; }
+.adesiva-na-mesa { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: .66rem; letter-spacing: .06em; text-transform: uppercase; color: var(--m-soft); }
+.adesiva-apagar { margin-left: auto; }
+.adesiva-item.urg-normal, .adesiva-item.urg-folga { --urg: #8eb4ff; }
+.adesiva-item.urg-hoje { --urg: #ffd46b; }
+.adesiva-item.urg-perto { --urg: #ffa45c; }
+.adesiva-item.urg-vencida { --urg: #ff9b9b; }
+html[data-tema="claro"] .adesiva-item.urg-normal, html[data-tema="claro"] .adesiva-item.urg-folga { --urg: #1F3F8F; }
+html[data-tema="claro"] .adesiva-item.urg-hoje { --urg: #7a5200; }
+html[data-tema="claro"] .adesiva-item.urg-perto { --urg: #a14400; }
+html[data-tema="claro"] .adesiva-item.urg-vencida { --urg: #9a2a20; }
+
+/* Janela translúcida ou de vidro (app de Layout > Apps do Gurim): a cor vem da janela, numa peça só. */
+html.app-gurim.app-vidro.motor-novo, html.app-gurim.app-vidro.motor-novo[data-tema],
+html.app-gurim.app-vidro.motor-novo.notas[data-tema] {
+  --m-page: transparent !important;
+  --m-bar: transparent !important;
+  --m-card: rgb(255 255 255 / .06) !important;
+  background: transparent !important;
+  color-scheme: normal;   /* "dark" no html faz o WebKit pintar um fundo cinza por baixo */
+}
+html.app-gurim.app-vidro.motor-novo[data-tema="claro"][data-tema] { --m-card: rgb(255 255 255 / .6) !important; }
+html.app-gurim.app-vidro body { color-scheme: dark; }
+html.app-gurim.app-vidro[data-tema="claro"] body { color-scheme: light; }
+html.app-gurim.app-vidro.motor-novo body, html.app-gurim.app-vidro.motor-novo body.fundo-foto,
+html.app-gurim.app-vidro .topbar, html.app-gurim.app-vidro .topbar.m-rolou {
+  background: transparent !important; backdrop-filter: none; }
+html.app-gurim.app-vidro body.fundo-foto::before { display: none; }

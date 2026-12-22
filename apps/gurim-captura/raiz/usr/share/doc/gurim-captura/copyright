@@ -1,0 +1,47 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: gurim-captura
+Upstream-Contact: Gurim OS <contato@gurimos.cloud>
+Source: https://github.com/eritongrnascimento-svg/gurim-os/tree/main/apps/gurim-captura
+
+Files: *
+Copyright: 2026 Aryeh Yilut (Marcelo)
+           2026 Gurim OS
+License: GPL-3+
+
+Files: usr/lib/gurim-captura/assets/img/lucide/*
+Copyright: 2013-2022 Cole Bemis
+           2022 Lucide Contributors
+License: ISC
+Comment: The full text is in usr/lib/gurim-captura/assets/img/lucide/LICENSE.txt.
+
+Files: usr/lib/gurim-captura/.venv/lib/*
+Copyright: The authors of each library
+License: MIT or BSD or Apache-2.0 or MPL-2.0 or PSF-2.0
+Comment: Unmodified Python libraries from PyPI. The name, version and SHA-256 of
+ each one are in apps/gurim-captura/bibliotecas.lock, in the source repository. The license
+ of each library is in its own .dist-info directory.
+
+License: GPL-3+
+ This program is free software: you can redistribute it and/or modify it under
+ the terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version.
+ .
+ On Debian systems, the complete text of the GNU General Public License version
+ 3 can be found in /usr/share/common-licenses/GPL-3.
+
+License: ISC
+ Permission to use, copy, modify, and/or distribute this software for any
+ purpose with or without fee is hereby granted, provided that the above
+ copyright notice and this permission notice appear in all copies.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+License: MIT or BSD or Apache-2.0 or MPL-2.0 or PSF-2.0
+ See the license file in the .dist-info directory of each library.

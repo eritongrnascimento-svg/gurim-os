@@ -1,0 +1,64 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Captura
+GenericName=Captura de tela
+Comment=Foto e vídeo da tela e da webcam
+Exec=@EXEC@ --na-tela
+Icon=gurim-captura
+Terminal=false
+Categories=Graphics;Utility;
+Keywords=captura;webcam;gravar;screenshot;tela;vídeo;video;whatsapp;spectacle;
+StartupNotify=true
+X-KDE-Shortcuts=Print,Meta+Shift+S
+Actions=Monitor;Tela;Janela;Regiao;Cursor;GravarRegiao;Gravar;GravarJanela;GravarWebcam;Configurar;Parar;
+
+[Desktop Action Monitor]
+Name=Capturar o monitor atual
+Exec=@EXEC@ -m
+X-KDE-Shortcuts=Meta+Print
+
+[Desktop Action Tela]
+Name=Capturar toda a área de trabalho
+Exec=@EXEC@ -f
+X-KDE-Shortcuts=Shift+Print
+
+[Desktop Action Janela]
+Name=Capturar a janela ativa
+Exec=@EXEC@ -a
+X-KDE-Shortcuts=Meta+Ctrl+Print
+
+[Desktop Action Regiao]
+Name=Capturar uma região
+Exec=@EXEC@ -r
+X-KDE-Shortcuts=Meta+Shift+Print
+
+[Desktop Action Cursor]
+Name=Capturar a janela sob o cursor
+Exec=@EXEC@ -u
+X-KDE-Shortcuts=Meta+Alt+Print
+
+[Desktop Action GravarRegiao]
+Name=Gravar uma região
+Exec=@EXEC@ -R region
+X-KDE-Shortcuts=Meta+Shift+R,Meta+Alt+R
+
+[Desktop Action Gravar]
+Name=Gravar a tela
+Exec=@EXEC@ -R screen
+
+[Desktop Action GravarJanela]
+Name=Gravar a janela
+Exec=@EXEC@ -R window
+X-KDE-Shortcuts=Meta+Ctrl+R
+
+[Desktop Action GravarWebcam]
+Name=Gravar a webcam
+Exec=@EXEC@ -R webcam
+
+[Desktop Action Configurar]
+Name=Configurações
+Exec=@EXEC@ --configurar
+
+[Desktop Action Parar]
+Name=Parar gravação
+Exec=@EXEC@ --parar

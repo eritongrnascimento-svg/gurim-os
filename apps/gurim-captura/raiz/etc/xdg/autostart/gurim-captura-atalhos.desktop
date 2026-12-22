@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Captura — atalhos
+Comment=Sem o Spectacle, a tecla Print e os atalhos de captura passam para o Gurim Captura (uma vez)
+Exec=/usr/bin/gurim-captura --assumir-atalhos
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-autostart-phase=2

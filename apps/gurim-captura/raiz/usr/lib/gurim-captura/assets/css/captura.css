@@ -1,0 +1,83 @@
+/* Complemento do editor. O vidro, a cor e o tipo vêm do motor. */
+.grade-captura { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.opcoes { display: grid; gap: 8px; margin: 14px 0; }
+.opcoes label, .linha-editor label { display: flex; align-items: center; gap: 8px; font-size: .92rem; }
+.nota { color: var(--m-soft); font-size: .9rem; }
+.linha-editor { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+.palco { min-height: 180px; max-height: 70vh; overflow: auto; }
+.palco canvas { max-width: 100%; height: auto; display: block; background: rgb(0 0 0 / .2); }
+.contagem { position: fixed; inset: 0; display: grid; place-items: center; font-size: 8rem; font-weight: 700; color: white; background: rgb(0 0 0 / .45); z-index: 20; }
+.mini { width: 100%; height: 120px; object-fit: cover; border-radius: 4px; background: rgb(0 0 0 / .25); }
+@media (max-width: 800px) { .grade-captura { grid-template-columns: 1fr; } }
+
+/* Gurim OS: a contagem fica escondida até o JS mostrá-la (o display: grid acima anulava o hidden) */
+.contagem[hidden] { display: none; }
+
+/* ── Gurim OS: na janela do Gurim (html.app-gurim), o mesmo visual dos outros apps do Gurim ──────────
+   As cores do gurim_motor: marinho no escuro, #f3f4f8 no claro; destaque amarelo/cobalto ou a cor de
+   destaque do sistema (Aparência da janela). O nome do app fica na barra da janela. */
+html.app-gurim.motor-novo {
+  --gw-destaque: #F6B800;
+  --gw-destaque-rgb: 246 184 0;
+  --gw-sobre-destaque: #0c1a42;
+  --m-accent-rgb: var(--gw-destaque-rgb) !important;
+  --m-solid-rgb: var(--gw-destaque-rgb) !important;
+  --m-tint-rgb: 31 63 143 !important;
+  --m-ink-rgb: var(--gw-destaque-rgb) !important;
+  --m-page: #0a1430;
+  --m-surface: #121e42;
+  --m-surface-2: #18264e;
+  --m-line: rgb(255 255 255 / .09);
+  --m-line-2: rgb(255 255 255 / .18);
+  --m-text: #e8ecf6;
+  --m-soft: rgb(232 236 246 / .72);
+  --m-accent: var(--gw-destaque) !important;
+  --m-accent-line: rgb(var(--gw-destaque-rgb) / .5) !important;
+  --m-bar: #0a1430;
+  --m-input: #0c1736;
+  --m-card: rgb(255 255 255 / .045);
+  --m-glow: rgb(var(--gw-destaque-rgb) / .26) !important;
+  --m-veu: 10 20 48;
+  background: #0a1430;
+  color: #e8ecf6;
+}
+html.app-gurim.motor-novo[data-tema="claro"] {
+  --m-page: #f3f4f8;
+  --m-surface: #ffffff;
+  --m-surface-2: #f7f8fb;
+  --m-line: rgb(12 26 66 / .11);
+  --m-line-2: rgb(12 26 66 / .22);
+  --m-text: #0c1a42;
+  --m-soft: rgb(12 26 66 / .72);
+  --m-bar: #f3f4f8;
+  --m-input: #ffffff;
+  --m-card: rgb(255 255 255 / .82);
+  --m-veu: 243 244 248;
+  background: #f3f4f8;
+  color: #0c1a42;
+}
+html.app-gurim body { background: var(--m-page); color: var(--m-text); }
+html.app-gurim .topbar, html.app-gurim .topbar.m-rolou { background: var(--m-bar); }
+html.app-gurim .topbar .brand { display: none; }
+html.app-gurim .tema-alternar { display: none; }
+html.app-gurim :is(.btn-primary, .btn.btn-primary) { background: var(--gw-destaque); color: var(--gw-sobre-destaque); }
+html.app-gurim :is(button, input, select, textarea, a):focus-visible { outline-color: var(--gw-destaque); }
+html.app-gurim input[type="checkbox"], html.app-gurim input[type="radio"],
+html.app-gurim input[type="range"] { accent-color: var(--gw-destaque); }
+
+/* Janela translúcida ou de vidro (app de Layout > Apps do Gurim): a cor vem da janela, numa peça só. */
+html.app-gurim.app-vidro.motor-novo, html.app-gurim.app-vidro.motor-novo[data-tema],
+html.app-gurim.app-vidro.motor-novo[data-tema] {
+  --m-page: transparent !important;
+  --m-bar: transparent !important;
+  --m-card: rgb(255 255 255 / .06) !important;
+  background: transparent !important;
+  color-scheme: normal;   /* "dark" no html faz o WebKit pintar um fundo cinza por baixo */
+}
+html.app-gurim.app-vidro.motor-novo[data-tema="claro"][data-tema] { --m-card: rgb(255 255 255 / .6) !important; }
+html.app-gurim.app-vidro body { color-scheme: dark; }
+html.app-gurim.app-vidro[data-tema="claro"] body { color-scheme: light; }
+html.app-gurim.app-vidro.motor-novo body, html.app-gurim.app-vidro.motor-novo body.fundo-foto,
+html.app-gurim.app-vidro .topbar, html.app-gurim.app-vidro .topbar.m-rolou {
+  background: transparent !important; backdrop-filter: none; }
+html.app-gurim.app-vidro body.fundo-foto::before { display: none; }

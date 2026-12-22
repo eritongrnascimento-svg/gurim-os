@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Notas adesivas do Gurim
+Comment=Volta com as notas adesivas que estavam na área de trabalho
+Exec=gurim-bloco --restaurar-adesivas
+Icon=gurim-bloco
+NoDisplay=true
+OnlyShowIn=KDE;
+X-KDE-autostart-phase=2

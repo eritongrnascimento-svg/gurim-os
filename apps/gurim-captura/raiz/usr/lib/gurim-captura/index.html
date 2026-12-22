@@ -1,0 +1,105 @@
+<!doctype html>
+<html class="motor-novo" lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gurim Captura</title>
+  <meta name="description" content="Gurim Captura — foto e vídeo da tela em JPEG, PNG e MP4, prontos para o WhatsApp.">
+  <meta name="theme-color" content="#0f0f11">
+  <link rel="stylesheet" href="/assets/css/base.css">
+  <link rel="stylesheet" href="/assets/css/motor.css">
+  <link rel="stylesheet" href="/assets/css/captura.css">
+  <script src="/assets/js/tema.js"></script>
+  <script src="/assets/js/motor.js" defer></script>
+</head>
+<body class="fundo-foto">
+<a class="pular" href="#conteudo">Pular para o conteúdo</a>
+<header class="topbar">
+  <div class="wrap topbar-in">
+    <a class="brand" href="/"><span class="brand-marca" aria-hidden="true">G</span><span><b>Gurim Captura</b><small>Foto e vídeo da tela</small></span></a>
+    <nav class="menu" aria-label="Principal">
+      <a href="#capturar">Capturar</a>
+      <a href="#editor">Editar</a>
+      <a href="#recentes">Recentes</a>
+    </nav>
+  </div>
+</header>
+
+<main id="conteudo">
+  <section class="section" id="capturar">
+    <div class="wrap">
+      <div class="head">
+        <span class="eyebrow">Captura</span>
+        <h1>Guarde a tela e mande para os amigos</h1>
+        <p>Escolha o formato, a resolução e os quadros por segundo. PNG e MP4 abrem em qualquer lugar.</p>
+        <button type="button" class="btn btn-sm" id="abrirAjustes">Todas as configurações</button>
+      </div>
+      <div class="grade-captura">
+        <article class="card" data-card>
+          <span class="eyebrow">Foto</span>
+          <div class="chips" id="modosFoto" role="group" aria-label="O que fotografar"></div>
+          <div class="opcoes" id="opcoesFoto"></div>
+          <div class="hero-cta">
+            <button type="button" class="btn btn-lg btn-primary" id="btnFoto">Tirar foto</button>
+          </div>
+        </article>
+        <article class="card" data-card>
+          <span class="eyebrow">Vídeo</span>
+          <div class="chips" id="modosVideo" role="group" aria-label="O que gravar"></div>
+          <div class="opcoes" id="opcoesVideo"></div>
+          <p class="nota" id="notaVideo">Na primeira vez o sistema pede qual tela gravar. Aceite. Para parar, use o botão amarelo ou Parar aqui.</p>
+          <div class="hero-cta">
+            <button type="button" class="btn btn-lg btn-primary" id="btnGravar">Gravar</button>
+            <button type="button" class="btn btn-lg" id="btnParar" hidden>Parar</button>
+          </div>
+          <p class="nota" id="tempoVideo" aria-live="polite"></p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="editor">
+    <div class="wrap">
+      <div class="head">
+        <span class="eyebrow">Editar</span>
+        <h2>Marque, escreva ou borre antes de enviar</h2>
+        <p>Borrar esconde senha e conversa. Nada é publicado: o arquivo fica na sua pasta.</p>
+      </div>
+      <article class="card" data-card>
+        <div class="chips" id="ferramentas" role="group" aria-label="Ferramentas"></div>
+        <div class="linha-editor">
+          <label>Cor <input type="color" id="cor" value="#e23b3b"></label>
+          <label>Espessura <input type="range" id="espessura" min="2" max="28" value="4"></label>
+          <button type="button" class="btn btn-sm" id="desfazer">Desfazer</button>
+          <button type="button" class="btn btn-sm" id="refazer">Refazer</button>
+          <button type="button" class="btn btn-sm" id="abrirArquivo">Abrir imagem</button>
+          <input type="file" id="arquivoLocal" accept="image/png,image/jpeg,image/webp" hidden>
+        </div>
+        <div class="palco" id="palco"><p class="vazio" id="vazioEditor">A foto aparece aqui.</p><canvas id="tela" hidden></canvas></div>
+        <div class="hero-cta" id="acoesFoto">
+          <button type="button" class="btn btn-primary" id="salvarFoto">Salvar</button>
+          <button type="button" class="btn" id="copiarImg">Copiar imagem</button>
+          <button type="button" class="btn" id="copiarCaminho" disabled>Copiar caminho</button>
+          <button type="button" class="btn" id="abrirImagens">Abrir pasta</button>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="recentes">
+    <div class="wrap">
+      <div class="head">
+        <span class="eyebrow">Recentes</span>
+        <h2>O que você já guardou</h2>
+        <p>Fotos em Imagens/Gurim Captura. Vídeos em Vídeos/Gurim Captura.</p>
+      </div>
+      <div class="grid" id="listaRecentes"><div class="vazio">Nada salvo ainda.</div></div>
+    </div>
+  </section>
+</main>
+
+<div class="contagem" id="contagem" hidden>3</div>
+<footer class="footer"><div class="wrap footer-bottom"><span>Gurim Captura</span><span>JPEG, PNG e MP4 neste computador</span></div></footer>
+<script type="module" src="/assets/js/captura.js"></script>
+</body>
+</html>

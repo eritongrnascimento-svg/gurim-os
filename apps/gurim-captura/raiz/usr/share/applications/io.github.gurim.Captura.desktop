@@ -1,0 +1,64 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Captura
+GenericName=Captura de tela
+Comment=Foto e vídeo da tela e da webcam
+Exec=/usr/bin/gurim-captura --na-tela
+Icon=gurim-captura
+Terminal=false
+Categories=Graphics;Utility;
+Keywords=captura;webcam;gravar;screenshot;tela;vídeo;video;whatsapp;spectacle;
+StartupNotify=true
+X-KDE-Shortcuts=Print,Meta+Shift+S
+Actions=Monitor;Tela;Janela;Regiao;Cursor;GravarRegiao;Gravar;GravarJanela;GravarWebcam;Configurar;Parar;
+
+[Desktop Action Monitor]
+Name=Capturar o monitor atual
+Exec=/usr/bin/gurim-captura -m
+X-KDE-Shortcuts=Meta+Print
+
+[Desktop Action Tela]
+Name=Capturar toda a área de trabalho
+Exec=/usr/bin/gurim-captura -f
+X-KDE-Shortcuts=Shift+Print
+
+[Desktop Action Janela]
+Name=Capturar a janela ativa
+Exec=/usr/bin/gurim-captura -a
+X-KDE-Shortcuts=Meta+Ctrl+Print
+
+[Desktop Action Regiao]
+Name=Capturar uma região
+Exec=/usr/bin/gurim-captura -r
+X-KDE-Shortcuts=Meta+Shift+Print
+
+[Desktop Action Cursor]
+Name=Capturar a janela sob o cursor
+Exec=/usr/bin/gurim-captura -u
+X-KDE-Shortcuts=Meta+Alt+Print
+
+[Desktop Action GravarRegiao]
+Name=Gravar uma região
+Exec=/usr/bin/gurim-captura -R region
+X-KDE-Shortcuts=Meta+Shift+R,Meta+Alt+R
+
+[Desktop Action Gravar]
+Name=Gravar a tela
+Exec=/usr/bin/gurim-captura -R screen
+
+[Desktop Action GravarJanela]
+Name=Gravar a janela
+Exec=/usr/bin/gurim-captura -R window
+X-KDE-Shortcuts=Meta+Ctrl+R
+
+[Desktop Action GravarWebcam]
+Name=Gravar a webcam
+Exec=/usr/bin/gurim-captura -R webcam
+
+[Desktop Action Configurar]
+Name=Configurações
+Exec=/usr/bin/gurim-captura --configurar
+
+[Desktop Action Parar]
+Name=Parar gravação
+Exec=/usr/bin/gurim-captura --parar

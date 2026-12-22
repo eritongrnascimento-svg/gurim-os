@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Gurim Bloco de Notas
+GenericName=Editor de texto
+Comment=Editor de texto puro do Gurim OS
+Exec=/usr/bin/gurim-bloco %F
+MimeType=text/plain;text/markdown;text/x-log;text/csv;text/x-python;text/x-python3;text/x-shellscript;application/x-shellscript;text/css;text/javascript;application/javascript;application/json;application/xml;text/xml;application/yaml;application/x-yaml;application/toml;application/sql;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-java;text/x-go;text/rust;application/x-php;application/x-ruby;text/x-lua;application/x-desktop;application/x-wine-extension-ini;text/x-systemd-unit;
+Icon=gurim-bloco
+Terminal=false
+StartupWMClass=gurim-bloco
+StartupNotify=true
+Categories=Utility;TextEditor;
+Keywords=texto;notas;editor;bloco;gurim;

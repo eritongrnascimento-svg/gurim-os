@@ -1,0 +1,1680 @@
+#!/usr/bin/python3
+"""Gurim Câmera — webcam do Gurim OS.
+
+Pré-visualização, foto e vídeo com microfone. A imagem segue o motor "vidro fino"
+(gurim_motor): cards de 4 px, rótulos em mono, filete no item ativo e a cor de
+destaque do tema. A captura prefere o PipeWire e cai para o V4L2 se a imagem
+não chegar.
+
+    gurim-camera
+    gurim-camera --testar     # abre a câmera, salva uma foto e um vídeo curto em ~/.cache/gurim-camera-teste
+"""
+import json
+import os
+import signal
+import sys
+import threading
+import time
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+RAIZ = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, RAIZ)
+sys.path.insert(1, "/usr/lib/gurim")
+
+import gurim_aparencia as AP  # noqa: E402
+import gurim_camera_nucleo as N  # noqa: E402
+import gurim_motor as M  # noqa: E402
+
+APP_ID = "io.github.gurim.Camera"
+NOME = "Gurim Câmera"
+VERSAO = "1.0.9"
+CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                      "gurim", "camera.json")
+
+CSS = """
+.cam .cam-sobre-titulo { font-family: "Archivo", "Inter", sans-serif; font-size: 20px; font-weight: 800; }
+.cam .cam-sobre-sub { color: @m_suave; font-size: 12px; }
+.cam .cam-sobre-nome { font-weight: 700; }
+.cam .cam-sobre-rotulo { font-family: "IBM Plex Mono", monospace; font-size: 10.5px; letter-spacing: 1.4px;
+    color: @m_destaque; }
+.cam.cam-sobre .dialog-action-area button { background-image: none; background-color: @m_card2; color: @m_texto;
+    border: 1px solid @m_linha2; border-radius: 4px; box-shadow: none; }
+.cam.cam-sobre .dialog-action-area button label { color: @m_texto; }
+.cam .cam-sobre-cartao { background-color: @m_card; border: 1px solid @m_linha; border-radius: 4px;
+    padding: 12px 14px; }
+.cam { background-color: @m_pagina; color: @m_texto; }
+.cam.opaco { background-color: @m_opaco; }
+.cam headerbar { background: transparent; border: none; box-shadow: none; min-height: 40px; }
+.cam.opaco headerbar { background-color: @m_opaco; background-image: none; }
+.cam headerbar, .cam headerbar label, .cam headerbar button { color: @m_texto; }
+.cam headerbar button { background: none; border: none; box-shadow: none; }
+.cam label { color: @m_texto; }
+
+.cam label.cam-rotulo {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 8pt;
+    letter-spacing: 2px;
+    color: @m_fraco;
+}
+.cam label.cam-status {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 9pt;
+    letter-spacing: 1px;
+    color: @m_suave;
+}
+.cam combobox.cam-mic button {
+    background: none;
+    border: none;
+    box-shadow: none;
+    padding: 0 2px;
+    min-height: 0;
+}
+.cam combobox.cam-mic cellview {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 8pt;
+    letter-spacing: 1px;
+    color: @m_fraco;
+}
+.cam combobox.cam-mic arrow { color: @m_fraco; }
+.cam combobox.cam-mic:disabled cellview { color: @m_linha2; }
+.cam label.cam-aviso {
+    color: @m_texto;
+    font-size: 12pt;
+    font-weight: 600;
+}
+.cam label.cam-toast { color: @m_texto; }
+.cam label.cam-toast.erro { color: @m_perigo; }
+
+.cam .cam-visor {
+    background-color: #05070f;
+    border: 1px solid @m_linha;
+    border-top: 2px solid @m_destaque;
+    border-radius: 4px;
+}
+.cam .cam-card {
+    background-color: @m_card;
+    border: 1px solid @m_linha;
+    border-radius: 4px;
+    padding: 12px 14px;
+}
+.cam .cam-toast-caixa {
+    background-color: @m_card2;
+    border: 1px solid @m_linha;
+    border-radius: 4px;
+    padding: 8px 12px;
+}
+
+.cam button.cam-chip {
+    background: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 6px 10px;
+    color: @m_suave;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 8.5pt;
+    letter-spacing: 1px;
+}
+.cam button.cam-chip label { color: @m_suave; font-family: "JetBrains Mono", monospace; }
+.cam button.cam-chip:checked { box-shadow: inset 0 -2px @m_destaque; }
+.cam button.cam-chip:checked label { color: @m_texto; }
+.cam flowbox, .cam flowboxchild { background: none; border: none; padding: 0; }
+
+.cam button.cam-primario {
+    background-image: none;
+    background-color: @m_destaque;
+    color: @m_sobre_destaque;
+    border: none;
+    border-radius: 4px;
+    padding: 10px 16px;
+    font-weight: 700;
+}
+.cam button.cam-primario label { color: @m_sobre_destaque; font-weight: 700; }
+.cam button.cam-acao {
+    background-image: none;
+    background-color: transparent;
+    color: @m_texto;
+    border: 1px solid @m_linha2;
+    border-radius: 4px;
+    padding: 10px 16px;
+}
+.cam button.cam-acao label { color: @m_texto; }
+.cam textview.cam-codigo, .cam textview.cam-codigo text {
+    background-color: @m_pagina;
+    color: @m_texto;
+    font-family: "JetBrains Mono", monospace;
+}
+.cam button.cam-acao.gravando { border-color: @m_perigo; }
+.cam button.cam-acao.gravando label { color: @m_perigo; }
+.cam button:focus { outline: none; }
+.cam scale { padding: 0; }
+.cam scale trough { min-height: 4px; background-color: @m_linha; }
+.cam scale highlight { background-color: @m_destaque; }
+.cam scale slider { min-width: 14px; min-height: 14px; }
+.cam label.cam-rotulo-sub {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 7.5pt;
+    letter-spacing: 1.5px;
+    color: @m_fraco;
+}
+.cam .cam-card { padding: 12px 14px; }
+.cam .cam-card label.cam-rotulo { color: @m_destaque; }
+.cam .cam-barra {
+    background-color: @m_card;
+    border: 1px solid @m_linha;
+    border-radius: 4px;
+    padding: 8px 10px;
+}
+.cam button.cam-icone {
+    background-image: none; background-color: transparent; border: 1px solid @m_linha2;
+    border-radius: 4px; padding: 8px; box-shadow: none; color: @m_texto;
+}
+.cam button.cam-icone:hover, .cam button.cam-acao:hover { background-color: alpha(@m_destaque, 0.12); }
+.cam button.cam-chip.cam-borda { border: 1px solid @m_linha2; border-radius: 4px; padding: 6px 10px; }
+.cam button.cam-chip.cam-borda:checked, .cam button.cam-chip.ligado { border-color: @m_destaque;
+    box-shadow: none; }
+.cam button.cam-chip.ligado label, .cam button.cam-chip.cam-borda:checked label { color: @m_destaque; }
+/* disparo: anel com miolo; amarelo na foto, vermelho no vídeo, quadrado gravando */
+.cam button.cam-disparo {
+    background-image: none; background-color: transparent; box-shadow: none;
+    border: 3px solid @m_texto; border-radius: 999px; padding: 4px; min-width: 56px; min-height: 56px;
+}
+.cam button.cam-disparo:hover { border-color: @m_destaque; }
+.cam button.cam-disparo:disabled { border-color: @m_linha2; }
+.cam .cam-disparo-miolo { background-color: @m_destaque; border-radius: 999px; }
+.cam button.cam-disparo:disabled .cam-disparo-miolo { background-color: @m_linha2; }
+.cam .cam-disparo-miolo.video { background-color: #e5484d; }
+.cam .cam-disparo-miolo.gravando { background-color: #e5484d; border-radius: 6px; margin: 10px; }
+.cam label.cam-selo {
+    font-family: "JetBrains Mono", monospace; font-size: 8pt; letter-spacing: 1.5px; font-weight: 700;
+    background-color: rgba(10, 20, 48, 0.78); color: #e8ecf6; border-radius: 4px; padding: 4px 8px;
+}
+.cam label.cam-selo.rec { color: #ff8a8e; }
+.cam label.cam-contagem {
+    font-family: "Archivo", "Inter", sans-serif; font-size: 96px; font-weight: 800; color: #ffffff;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
+}
+.cam .cam-vazio-icone { color: @m_fraco; }
+.cam .cam-visor label.cam-aviso { color: #e8ecf6; font-size: 15pt; font-weight: 700; }
+.cam .cam-visor label.cam-status { color: #aab3c8; }
+.cam .cam-toast-caixa { background-color: rgba(10, 20, 48, 0.9); border-color: rgba(255,255,255,0.14); }
+.cam .cam-toast-caixa label.cam-toast { color: #e8ecf6; }
+.cam label.cam-valor {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 9pt;
+    color: @m_texto;
+}
+"""
+
+
+def classe(w, *nomes):
+    ctx = w.get_style_context()
+    for n in nomes:
+        for k in n.split():
+            ctx.add_class(k)
+    return w
+
+
+def ler_config():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            dados = json.load(f)
+        if isinstance(dados, dict):
+            return dados
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def gravar_config(dados):
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    tmp = CONFIG + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(dados, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, CONFIG)
+
+
+class Janela(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title=NOME)
+        self.app = app
+        # Paisagem: visor à esquerda, ajustes à direita (como os outros apps do Gurim).
+        self.set_default_size(1180, 720)
+        self.set_size_request(900, 560)
+        self.set_icon_name("gurim-camera")
+        icone = os.path.join(RAIZ, "gurim-camera.svg")
+        if os.path.exists(icone):
+            try:
+                self.set_icon_from_file(icone)
+            except Exception:
+                pass
+        classe(self, "cam")
+        M.aplicar(self, CSS)
+        tela = self.get_screen()
+        if os.environ.get("GURIM_APPS_TRANSLUCIDOS") == "1" and tela.get_rgba_visual() is not None \
+                and tela.is_composited():
+            self.set_visual(tela.get_rgba_visual())
+            self.set_app_paintable(True)
+        else:
+            classe(self, "opaco")
+
+        self.config = ler_config()
+        self.sessao = N.Sessao()
+        self.sessao.ao_virtual_falhou = self._virtual_falhou
+        self.sessao.virtual = bool(self.config.get("virtual", False))
+        self.sessao.virtual_espelhada = bool(self.config.get("virtual_espelhada", False))
+        self.cameras = []
+        self._visor = None
+        self._travando = False
+        self._ultima_foto = 0
+        self._inicio_gravacao = 0
+        self._timer = 0
+        self._toast_id = 0
+        self._timer_leitura = 0
+        self._lendo = False
+        self._lendo_ocupado = False
+        self._ultimo_codigo = ""
+        self._contagem = 0
+        self._contagem_id = 0
+        self._assinatura_aparelhos = self._aparelhos_agora()
+        self.com_audio = False
+        self.modo_video = bool(self.config.get("modo_video", False))
+
+        barra = Gtk.HeaderBar(show_close_button=True, title=NOME)
+        barra.pack_end(self._menu())
+        barra.show_all()
+        AP.preparar(self, barra, "cam", menus="motor")
+
+        raiz = Gtk.Box(spacing=14, margin=14)
+        AP.adicionar(self, raiz)
+
+        # ── esquerda: visor e a barra de captura ──
+        esquerda = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, hexpand=True)
+        raiz.pack_start(esquerda, True, True, 0)
+
+        self.palco = classe(Gtk.Overlay(), "cam-visor")
+        self.palco.set_size_request(520, 300)
+        self.moldura = Gtk.Box()
+        self.palco.add(self.moldura)
+
+        # grade (regra dos terços), por cima da imagem, sem pegar clique
+        self.grade = Gtk.DrawingArea()
+        self.grade.connect("draw", self._desenhar_grade)
+        self.palco.add_overlay(self.grade)
+        self.palco.set_overlay_pass_through(self.grade, True)
+
+        # sem câmera / abrindo: aviso no meio do visor, com o que dá para fazer
+        self.vazio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER,
+                             valign=Gtk.Align.CENTER, margin=24)
+        self.vazio_icone = Gtk.Image.new_from_icon_name("camera-web-symbolic", Gtk.IconSize.DIALOG)
+        self.vazio_icone.set_pixel_size(56)
+        classe(self.vazio_icone, "cam-vazio-icone")
+        self.aviso = Gtk.Label(label="Procurando câmeras…", justify=Gtk.Justification.CENTER,
+                               wrap=True, max_width_chars=44)
+        classe(self.aviso, "cam-aviso")
+        self.aviso_sub = Gtk.Label(label="", justify=Gtk.Justification.CENTER, wrap=True, max_width_chars=52)
+        classe(self.aviso_sub, "cam-status")
+        self.vazio_acoes = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, margin_top=6)
+        self.vazio_acoes.pack_start(self._botao("view-refresh-symbolic", "Procurar de novo", "cam-acao",
+                                                self._procurar), False, False, 0)
+        self.vazio_acoes.pack_start(self._botao("phone-symbolic", "Usar o celular", "cam-primario",
+                                                self._ajuda_celular), False, False, 0)
+        for w in (self.vazio_icone, self.aviso, self.aviso_sub, self.vazio_acoes):
+            self.vazio.pack_start(w, False, False, 0)
+        self.palco.add_overlay(self.vazio)
+
+        # selos no canto: gravando, câmera virtual
+        self.selos = Gtk.Box(spacing=6, halign=Gtk.Align.START, valign=Gtk.Align.START, margin=12)
+        self.selo_rec = classe(Gtk.Label(label="● REC 00:00"), "cam-selo", "rec")
+        self.selo_virtual = classe(Gtk.Label(label="CÂMERA VIRTUAL"), "cam-selo")
+        self.selo_virtual.set_tooltip_text("Saindo em “Gurim Câmera virtual”: escolha ela no OBS, Zoom, Teams, Meet ou no navegador.")
+        self.selos.pack_start(self.selo_rec, False, False, 0)
+        self.selos.pack_start(self.selo_virtual, False, False, 0)
+        self.palco.add_overlay(self.selos)
+        self.palco.set_overlay_pass_through(self.selos, True)
+
+        # contagem do temporizador
+        self.contagem = classe(Gtk.Label(label="", halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER), "cam-contagem")
+        self.palco.add_overlay(self.contagem)
+        self.palco.set_overlay_pass_through(self.contagem, True)
+
+        # aviso curto, embaixo do visor
+        self.toast_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.CROSSFADE,
+                                      halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=14)
+        self.toast = Gtk.Label(xalign=0, wrap=True, max_width_chars=60)
+        classe(self.toast, "cam-toast")
+        caixa_toast = classe(Gtk.Box(), "cam-toast-caixa")
+        caixa_toast.pack_start(self.toast, True, True, 0)
+        self.toast_rev.add(caixa_toast)
+        self.palco.add_overlay(self.toast_rev)
+        esquerda.pack_start(self.palco, True, True, 0)
+
+        # barra de captura: atalhos à esquerda, disparo no meio, temporizador/grade/espelho à direita
+        captura = classe(Gtk.Box(spacing=8), "cam-barra")
+        lado_e = Gtk.Box(spacing=6, hexpand=True, halign=Gtk.Align.START)
+        self.btn_pasta = self._icone("folder-pictures-symbolic", "Abrir a pasta das fotos", self.abrir_fotos)
+        self.btn_videos = self._icone("folder-videos-symbolic", "Abrir a pasta dos vídeos", self.abrir_videos)
+        self.btn_ler = self._botao("find-location-symbolic", "Ler código", "cam-acao", self.alternar_leitura)
+        self.btn_ler.set_tooltip_text("Tecla L. Lê QR e código de barras e copia o texto. Não abre links.")
+        for b in (self.btn_pasta, self.btn_videos, self.btn_ler):
+            lado_e.pack_start(b, False, False, 0)
+        captura.pack_start(lado_e, True, True, 0)
+
+        meio = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+        self.chip_foto = classe(Gtk.ToggleButton(label="FOTO"), "cam-chip")
+        self.chip_video = classe(Gtk.ToggleButton(label="VÍDEO"), "cam-chip")
+        self.chip_foto.connect("toggled", self._trocou_modo, False)
+        self.chip_video.connect("toggled", self._trocou_modo, True)
+        self.btn_disparo = classe(Gtk.Button(), "cam-disparo")
+        self.btn_disparo.set_tooltip_text("Espaço: foto. R: gravar ou parar.")
+        self.btn_disparo.set_size_request(64, 64)
+        self.disparo_miolo = classe(Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER), "cam-disparo-miolo")
+        self.disparo_miolo.set_size_request(46, 46)
+        self.btn_disparo.add(self.disparo_miolo)
+        self.btn_disparo.connect("clicked", lambda *_: self.disparar())
+        meio.pack_start(self.chip_foto, False, False, 0)
+        meio.pack_start(self.btn_disparo, False, False, 0)
+        meio.pack_start(self.chip_video, False, False, 0)
+        captura.pack_start(meio, False, False, 0)
+
+        lado_d = Gtk.Box(spacing=6, hexpand=True, halign=Gtk.Align.END)
+        self.btn_temporizador = classe(Gtk.Button(label="⏱ SEM"), "cam-chip", "cam-borda")
+        self.btn_temporizador.set_tooltip_text("Temporizador: sem, 3 s ou 10 s antes da foto ou do vídeo (tecla T)")
+        self.btn_temporizador.connect("clicked", lambda *_: self.trocar_temporizador())
+        self.btn_grade = classe(Gtk.ToggleButton(label="GRADE"), "cam-chip", "cam-borda")
+        self.btn_grade.set_tooltip_text("Regra dos terços para enquadrar (tecla G)")
+        self.btn_grade.set_active(bool(self.config.get("grade", False)))
+        self.btn_grade.connect("toggled", self._trocou_grade)
+        self.esp = classe(Gtk.ToggleButton(label="ESPELHO"), "cam-chip", "cam-borda")
+        self.esp.set_tooltip_text("Tecla E. A foto e o vídeo saem como na tela.")
+        self.esp.connect("toggled", self._trocou_espelho)
+        for b in (self.btn_temporizador, self.btn_grade, self.esp):
+            lado_d.pack_start(b, False, False, 0)
+        captura.pack_start(lado_d, True, True, 0)
+        esquerda.pack_start(captura, False, False, 0)
+
+        # ── direita: ajustes, em cartões, com rolagem ──
+        rolagem = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        rolagem.set_size_request(340, -1)
+        lateral = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_end=4)
+        rolagem.add(lateral)
+        raiz.pack_start(rolagem, False, False, 0)
+
+        # câmera
+        card = self._cartao(lateral, "CÂMERA")
+        linha = Gtk.Box(spacing=6)
+        self.combo = Gtk.ComboBoxText(hexpand=True)
+        self.combo.connect("changed", self._trocou_camera)
+        linha.pack_start(self.combo, True, True, 0)
+        linha.pack_start(self._icone("view-refresh-symbolic", "Procurar câmeras de novo", self._procurar),
+                         False, False, 0)
+        card.pack_start(linha, False, False, 0)
+        self.status = Gtk.Label(label="", xalign=0, wrap=True)
+        classe(self.status, "cam-status")
+        card.pack_start(self.status, False, False, 0)
+
+        # formato
+        card = self._cartao(lateral, "FORMATO")
+        self.card_formato = card.get_parent()
+        self.rotulo_res = classe(Gtk.Label(label="RESOLUÇÃO", xalign=0), "cam-rotulo-sub")
+        card.pack_start(self.rotulo_res, False, False, 0)
+        self.chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3,
+                                 row_spacing=2, column_spacing=2, homogeneous=False, hexpand=True)
+        card.pack_start(self.chips, False, False, 0)
+        self.rotulo_hz = classe(Gtk.Label(label="QUADROS POR SEGUNDO", xalign=0), "cam-rotulo-sub")
+        card.pack_start(self.rotulo_hz, False, False, 0)
+        self.chips_hz = Gtk.Box(spacing=2)
+        card.pack_start(self.chips_hz, False, False, 0)
+
+        # saída para outros programas
+        card = self._cartao(lateral, "CÂMERA VIRTUAL")
+        linha = Gtk.Box(spacing=10)
+        dica = Gtk.Label(label="Usar no OBS, Zoom, Teams, Meet e no navegador", xalign=0, wrap=True,
+                         max_width_chars=28)
+        linha.pack_start(dica, True, True, 0)
+        self.sw_virtual = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.sw_virtual.set_active(self.sessao.virtual)
+        self.sw_virtual.connect("notify::active", self._trocou_virtual)
+        linha.pack_end(self.sw_virtual, False, False, 0)
+        card.pack_start(linha, False, False, 0)
+        self.virtual_status = Gtk.Label(label="", xalign=0, wrap=True, max_width_chars=40)
+        classe(self.virtual_status, "cam-status")
+        card.pack_start(self.virtual_status, False, False, 0)
+        self.chk_virtual_esp = Gtk.CheckButton(label="Espelhada como na tela")
+        self.chk_virtual_esp.set_tooltip_text("Desligado (padrão): quem está na chamada lê o que você mostra.")
+        self.chk_virtual_esp.set_active(self.sessao.virtual_espelhada)
+        self.chk_virtual_esp.connect("toggled", self._trocou_virtual_espelho)
+        card.pack_start(self.chk_virtual_esp, False, False, 0)
+
+        # imagem
+        card = self._cartao(lateral, "IMAGEM")
+        self.caixa_imagem_card = card
+        self.rotulo_efeito = classe(Gtk.Label(label="EFEITO", xalign=0), "cam-rotulo-sub")
+        card.pack_start(self.rotulo_efeito, False, False, 0)
+        self.chips_efeito = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=4,
+                                        row_spacing=2, column_spacing=2, homogeneous=False)
+        card.pack_start(self.chips_efeito, False, False, 0)
+        self.caixa_imagem = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=4)
+        self._reguas = {}
+        for chave, titulo, minimo, maximo in (
+            ("brilho", "BRILHO", -100, 100),
+            ("contraste", "CONTRASTE", 0, 200),
+            ("saturacao", "SATURAÇÃO", 0, 200),
+            ("nitidez", "NITIDEZ", -100, 100),
+        ):
+            self._reguas[chave] = self._regua(self.caixa_imagem, titulo, minimo, maximo)
+        self.btn_restaurar = self._botao("edit-undo-symbolic", "Restaurar", "cam-acao", self.restaurar_imagem)
+        self.btn_restaurar.set_tooltip_text("Volta ao natural: 0, 100, 100 e 0.")
+        self.btn_restaurar.set_halign(Gtk.Align.START)
+        self.caixa_imagem.pack_start(self.btn_restaurar, False, False, 0)
+        card.pack_start(self.caixa_imagem, False, False, 0)
+
+        # ajustes do próprio aparelho (V4L2): exposição, foco, balanço de branco, zoom…
+        card = self._cartao(lateral, "AJUSTES DA WEBCAM")
+        self.card_aparelho = card.get_parent()
+        self.caixa_aparelho = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.pack_start(self.caixa_aparelho, False, False, 0)
+        self.btn_padrao_aparelho = self._botao("edit-undo-symbolic", "Padrão da webcam", "cam-acao",
+                                               self.padrao_aparelho)
+        self.btn_padrao_aparelho.set_halign(Gtk.Align.START)
+        card.pack_start(self.btn_padrao_aparelho, False, False, 0)
+
+        # áudio
+        card = self._cartao(lateral, "ÁUDIO DO VÍDEO")
+        linha = Gtk.Box(spacing=10)
+        linha.pack_start(Gtk.Label(label="Gravar com microfone", xalign=0), True, True, 0)
+        self.mic = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.mic.set_active(bool(self.config.get("microfone", True)))
+        self.mic.connect("notify::active", self._trocou_mic)
+        linha.pack_end(self.mic, False, False, 0)
+        card.pack_start(linha, False, False, 0)
+        self.microfones = []
+        self.combo_mic = classe(Gtk.ComboBoxText(), "cam-mic")
+        self.combo_mic.set_tooltip_text("Microfone usado na gravação")
+        self.combo_mic.connect("changed", self._trocou_microfone)
+        self.combo_mic.set_no_show_all(True)
+        self.combo_mic.set_sensitive(self.mic.get_active())
+        card.pack_start(self.combo_mic, False, False, 0)
+
+        # código lido
+        card = self._cartao(lateral, "CÓDIGO")
+        self.caixa_codigo = card.get_parent()
+        self.rotulo_codigo = card.get_parent().get_children()[0]
+        linha_codigo = Gtk.Box(spacing=8)
+        quadro = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.NONE, min_content_height=52,
+                                    propagate_natural_height=True, hexpand=True)
+        quadro.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.texto_codigo = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                                         left_margin=8, right_margin=8, top_margin=6, bottom_margin=6,
+                                         accepts_tab=False)
+        classe(self.texto_codigo, "cam-codigo")
+        quadro.add(self.texto_codigo)
+        linha_codigo.pack_start(quadro, True, True, 0)
+        self.btn_copiar = self._icone("edit-copy-symbolic", "Copiar o texto", self.copiar_codigo)
+        linha_codigo.pack_start(self.btn_copiar, False, False, 0)
+        card.pack_start(linha_codigo, False, False, 0)
+
+        # celular
+        card = self._cartao(lateral, "CELULAR COMO WEBCAM")
+        texto = Gtk.Label(label="No celular, abra o Gurim Smart › Computador › Usar como webcam. "
+                                "Ele aparece aqui na lista de câmeras.", xalign=0, wrap=True, max_width_chars=40)
+        classe(texto, "cam-status")
+        card.pack_start(texto, False, False, 0)
+
+        self.connect("destroy", self._ao_fechar)
+        self.show_all()
+        self.caixa_codigo.hide()
+        self.selo_rec.hide()
+        self.contagem.hide()
+        self.combo_mic.hide()
+        self.toast_rev.set_reveal_child(False)
+        self._travando = True
+        (self.chip_video if self.modo_video else self.chip_foto).set_active(True)
+        self._travando = False
+        self._atualizar_disparo()
+        self._mostrar_temporizador()
+        self._atualizar_virtual()
+        self._liberar_captura(False)
+        self._procurar()
+        GLib.timeout_add_seconds(2, self._vigiar_aparelhos)
+
+    # ── peças ──
+    def _cartao(self, pai, titulo):
+        card = classe(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "cam-card")
+        card.pack_start(classe(Gtk.Label(label=titulo, xalign=0), "cam-rotulo"), False, False, 0)
+        corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.pack_start(corpo, False, False, 0)
+        pai.pack_start(card, False, False, 0)
+        return corpo
+
+    def _icone(self, icone, dica, callback):
+        b = classe(Gtk.Button(tooltip_text=dica), "cam-icone")
+        b.add(Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.BUTTON))
+        b.connect("clicked", lambda *_: callback())
+        return b
+
+    def _botao(self, icone, texto, estilo, callback):
+        b = Gtk.Button()
+        caixa = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        caixa.pack_start(Gtk.Image.new_from_icon_name(icone, Gtk.IconSize.BUTTON), False, False, 0)
+        caixa.pack_start(Gtk.Label(label=texto), False, False, 0)
+        b.add(caixa)
+        classe(b, estilo)
+        b.connect("clicked", lambda *_: callback())
+        return b
+
+    def _regua(self, caixa, titulo, minimo, maximo):
+        linha = Gtk.Box(spacing=8)
+        rotulo = Gtk.Label(label=titulo, xalign=0, width_chars=11)
+        classe(rotulo, "cam-rotulo-sub")
+        escala = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, minimo, maximo, 1)
+        escala.set_draw_value(False)
+        escala.set_hexpand(True)
+        escala.set_value(0 if minimo < 0 else 100)
+        numero = Gtk.Label(label=str(int(escala.get_value())), width_chars=4, xalign=1)
+        classe(numero, "cam-valor")
+        escala.connect("value-changed", self._mudou_imagem)
+        linha.pack_start(rotulo, False, False, 0)
+        linha.pack_start(escala, True, True, 0)
+        linha.pack_start(numero, False, False, 0)
+        caixa.pack_start(linha, False, False, 0)
+        return escala, numero
+
+    def _menu(self):
+        mb = Gtk.MenuButton(tooltip_text="Menu")
+        mb.set_image(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+        menu = Gtk.Menu()
+        itens = (
+            ("Aparência da janela…", self._aparencia),
+            ("Procurar câmeras", self._procurar),
+            ("Usar o celular como webcam…", self._ajuda_celular),
+            ("Abrir pasta das fotos", self.abrir_fotos),
+            ("Abrir pasta dos vídeos", self.abrir_videos),
+            ("Sobre", self._sobre),
+        )
+        for texto, func in itens:
+            item = Gtk.MenuItem(label=texto)
+            item.connect("activate", lambda _i, f=func: f())
+            menu.append(item)
+        menu.show_all()
+        mb.set_popup(menu)
+        return mb
+
+    # ── disparo, modo, temporizador, grade ──
+    def _trocou_modo(self, botao, video):
+        if self._travando:
+            return
+        if not botao.get_active():
+            self._travando = True
+            botao.set_active(True)
+            self._travando = False
+            return
+        if self.sessao.gravando:
+            self._travando = True
+            botao.set_active(False)
+            (self.chip_video if self.modo_video else self.chip_foto).set_active(True)
+            self._travando = False
+            return
+        self.modo_video = video
+        self._travando = True
+        (self.chip_foto if video else self.chip_video).set_active(False)
+        self._travando = False
+        self.config["modo_video"] = video
+        gravar_config(self.config)
+        self._atualizar_disparo()
+
+    def _atualizar_disparo(self):
+        ctx = self.btn_disparo.get_style_context()
+        miolo = self.disparo_miolo.get_style_context()
+        for c in ("video", "gravando"):
+            ctx.remove_class(c)
+            miolo.remove_class(c)
+        if self.modo_video:
+            ctx.add_class("video")
+            miolo.add_class("video")
+        if self.sessao.gravando:
+            ctx.add_class("gravando")
+            miolo.add_class("gravando")
+        self.btn_disparo.set_tooltip_text("Parar a gravação (R)" if self.sessao.gravando else
+                                          ("Gravar vídeo (R)" if self.modo_video else "Tirar foto (Espaço)"))
+
+    def disparar(self):
+        """O botão redondo: foto ou vídeo, conforme o modo; com temporizador, conta antes."""
+        if self.sessao.gravando:
+            self.alternar_gravacao()
+            return
+        if self._contagem_id:
+            self._cancelar_contagem()
+            return
+        acao = self.alternar_gravacao if self.modo_video else self.foto
+        segundos = int(self.config.get("temporizador", 0) or 0)
+        if segundos <= 0 or not self.btn_disparo.get_sensitive():
+            acao()
+            return
+        self._contagem = segundos
+        self.contagem.set_text(str(segundos))
+        self.contagem.show()
+        self._contagem_id = GLib.timeout_add(1000, self._contar, acao)
+
+    def _contar(self, acao):
+        self._contagem -= 1
+        if self._contagem > 0:
+            self.contagem.set_text(str(self._contagem))
+            return True
+        self._contagem_id = 0
+        self.contagem.hide()
+        acao()
+        return False
+
+    def _cancelar_contagem(self):
+        if self._contagem_id:
+            GLib.source_remove(self._contagem_id)
+            self._contagem_id = 0
+        self.contagem.hide()
+        self.avisar("Temporizador cancelado.")
+
+    def trocar_temporizador(self):
+        atual = int(self.config.get("temporizador", 0) or 0)
+        proximo = {0: 3, 3: 10}.get(atual, 0)
+        self.config["temporizador"] = proximo
+        gravar_config(self.config)
+        self._mostrar_temporizador()
+
+    def _mostrar_temporizador(self):
+        s = int(self.config.get("temporizador", 0) or 0)
+        self.btn_temporizador.set_label("⏱ SEM" if s <= 0 else f"⏱ {s} S")
+        ctx = self.btn_temporizador.get_style_context()
+        (ctx.add_class if s > 0 else ctx.remove_class)("ligado")
+
+    def alternar_grade(self):
+        self.btn_grade.set_active(not self.btn_grade.get_active())
+
+    def _trocou_grade(self, botao):
+        self.config["grade"] = botao.get_active()
+        gravar_config(self.config)
+        self.grade.queue_draw()
+
+    def _desenhar_grade(self, widget, cr):
+        if not self.btn_grade.get_active() or self._visor is None or not self._visor.get_visible():
+            return False
+        w, h = widget.get_allocated_width(), widget.get_allocated_height()
+        modo = self.sessao.modo
+        # só sobre a imagem (o visor deixa faixas pretas quando a proporção não bate)
+        if modo is not None and modo.largura and modo.altura:
+            esc = min(w / modo.largura, h / modo.altura)
+            iw, ih = modo.largura * esc, modo.altura * esc
+        else:
+            iw, ih = w, h
+        x0, y0 = (w - iw) / 2, (h - ih) / 2
+        cr.set_source_rgba(1, 1, 1, 0.38)
+        cr.set_line_width(1)
+        for k in (1, 2):
+            x = int(x0 + iw * k / 3) + 0.5
+            y = int(y0 + ih * k / 3) + 0.5
+            cr.move_to(x, y0)
+            cr.line_to(x, y0 + ih)
+            cr.move_to(x0, y)
+            cr.line_to(x0 + iw, y)
+        cr.stroke()
+        return False
+
+    # ── câmera virtual ──
+    def _trocou_virtual(self, sw, _p):
+        ligado = sw.get_active()
+        if ligado == self.sessao.virtual:
+            return
+        if ligado:
+            caminho, motivo = N.virtual_pronta()
+            if not caminho:
+                self.avisar(motivo, erro=True)
+                self._travando = True
+                sw.set_active(False)
+                self._travando = False
+                self._atualizar_virtual(motivo)
+                return
+        self.sessao.virtual = ligado
+        self.config["virtual"] = ligado
+        gravar_config(self.config)
+        if self.sessao.gravando:
+            self.avisar("A câmera virtual muda quando a gravação terminar.")
+        elif self._camera_atual() is not None:
+            self._abrir_atual()
+        self._atualizar_virtual()
+
+    def _trocou_virtual_espelho(self, chk):
+        self.sessao.virtual_espelhada = chk.get_active()
+        self.sessao._acertar_flip_virtual()
+        self.config["virtual_espelhada"] = chk.get_active()
+        gravar_config(self.config)
+
+    def _virtual_falhou(self, texto):
+        self._travando = True
+        self.sw_virtual.set_active(False)
+        self._travando = False
+        self.avisar(texto, erro=True)
+        self._atualizar_virtual(texto)
+        return False
+
+    def _atualizar_virtual(self, motivo=""):
+        ativa = self.sessao.virtual_ativa
+        self.selo_virtual.set_visible(bool(ativa))
+        self.chk_virtual_esp.set_sensitive(self.sw_virtual.get_active())
+        if ativa:
+            texto = f"Ligada em {ativa}. Escolha “{N.NOME_VIRTUAL}” no outro programa."
+        elif self.sw_virtual.get_active():
+            texto = "Liga quando a câmera abrir."
+        elif motivo:
+            texto = motivo
+        else:
+            texto = "Desligada."
+        self.virtual_status.set_text(texto)
+
+    # ── ajustes da webcam (V4L2) ──
+    def _montar_aparelho(self, cam):
+        for filho in list(self.caixa_aparelho.get_children()):
+            self.caixa_aparelho.remove(filho)
+        controles = [] if cam is None or cam.celular else N.controles_v4l2(cam.caminho)
+        self._controles = {c.id: c for c in controles}
+        self._widgets_ctrl = {}
+        if not controles:
+            self.card_aparelho.hide()
+            return
+        for c in controles:
+            if c.tipo == "ligado":
+                linha = Gtk.Box(spacing=10)
+                linha.pack_start(Gtk.Label(label=c.nome, xalign=0, wrap=True), True, True, 0)
+                sw = Gtk.Switch(valign=Gtk.Align.CENTER, active=bool(c.valor))
+                sw.connect("notify::active", lambda w, _p, cid=c.id: self._mudou_ctrl(cid, int(w.get_active())))
+                linha.pack_end(sw, False, False, 0)
+                self._widgets_ctrl[c.id] = sw
+            elif c.tipo == "menu" and c.opcoes:
+                linha = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+                linha.pack_start(classe(Gtk.Label(label=c.nome.upper(), xalign=0), "cam-rotulo-sub"), False, False, 0)
+                combo = Gtk.ComboBoxText()
+                for i, nome in c.opcoes:
+                    combo.append(str(i), nome)
+                combo.set_active_id(str(c.valor))
+                combo.connect("changed", lambda w, cid=c.id: self._mudou_ctrl(cid, int(w.get_active_id() or 0)))
+                linha.pack_start(combo, False, False, 0)
+                self._widgets_ctrl[c.id] = combo
+            else:
+                linha = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                topo = Gtk.Box(spacing=6)
+                topo.pack_start(classe(Gtk.Label(label=c.nome.upper(), xalign=0), "cam-rotulo-sub"), True, True, 0)
+                numero = classe(Gtk.Label(label=str(c.valor), xalign=1), "cam-valor")
+                topo.pack_end(numero, False, False, 0)
+                escala = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, c.minimo, c.maximo, c.passo)
+                escala.set_draw_value(False)
+                escala.set_value(c.valor)
+                escala.connect("value-changed", self._mudou_escala_ctrl, c.id, numero)
+                linha.pack_start(topo, False, False, 0)
+                linha.pack_start(escala, False, False, 0)
+                self._widgets_ctrl[c.id] = escala
+            linha.set_sensitive(not c.inativo)
+            self.caixa_aparelho.pack_start(linha, False, False, 0)
+        self.card_aparelho.show_all()
+
+    def _mudou_escala_ctrl(self, escala, cid, numero):
+        valor = int(round(escala.get_value()))
+        numero.set_text(str(valor))
+        self._mudou_ctrl(cid, valor)
+
+    def _mudou_ctrl(self, cid, valor):
+        if self._travando:
+            return
+        cam = self._camera_atual()
+        if cam is None or not cam.caminho:
+            return
+        if not N.definir_controle(cam.caminho, cid, valor):
+            self.avisar("A webcam não aceitou esse ajuste agora.", erro=True)
+        # automático ligado/desligado libera ou trava o ajuste manual correspondente
+        GLib.timeout_add(250, self._reler_inativos)
+
+    def _reler_inativos(self):
+        cam = self._camera_atual()
+        if cam is None or cam.celular:
+            return False
+        novos = {c.id: c for c in N.controles_v4l2(cam.caminho)}
+        for cid, w in self._widgets_ctrl.items():
+            c = novos.get(cid)
+            if c is not None:
+                w.get_parent().set_sensitive(not c.inativo)
+        return False
+
+    def padrao_aparelho(self):
+        cam = self._camera_atual()
+        if cam is None or cam.celular:
+            return
+        # primeiro os automáticos (menus e liga/desliga), depois os valores
+        ordem = sorted(self._controles.values(), key=lambda c: c.tipo == "inteiro")
+        for c in ordem:
+            N.definir_controle(cam.caminho, c.id, c.padrao)
+        self._montar_aparelho(cam)
+        self.avisar("Webcam de volta ao padrão.")
+
+    # ── celular ──
+    def _ajuda_celular(self):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.INFO,
+                              buttons=Gtk.ButtonsType.CLOSE, text="Usar o celular como webcam")
+        d.format_secondary_text(
+            "1. No celular, abra o Gurim Smart (o mesmo app que troca arquivos com o PC).\n"
+            "2. Na aba Computador, toque em “Usar como webcam” no seu PC.\n"
+            "3. Deite o celular. Ele aparece aqui como “Celular” na lista de câmeras.\n\n"
+            "Com a câmera virtual ligada, o celular também vai para o OBS, Zoom, Teams, Meet e o navegador.\n"
+            "Celular e PC precisam estar na mesma rede (Wi-Fi da casa ou cabo).")
+        d.get_style_context().add_class("cam")
+        d.run()
+        d.destroy()
+
+    def _aparelhos_agora(self):
+        try:
+            videos = tuple(sorted(n for n in os.listdir("/dev") if n.startswith("video")))
+        except OSError:
+            videos = ()
+        return videos, N.estado_celular() is not None
+
+    def _vigiar_aparelhos(self):
+        """Webcam plugada ou tirada, celular que começou ou parou: atualiza a lista sozinho."""
+        agora = self._aparelhos_agora()
+        # O celular caiu (trocou o tamanho, a câmera ou a rede engasgou) e já voltou: abre de novo sozinho.
+        cam = self._camera_atual()
+        if agora[1] and self.sessao.pipe is None and not self.sessao.gravando and not self._contagem_id \
+                and (cam is None or cam.celular) and time.monotonic() - getattr(self, "_reaberto", 0) > 4:
+            self._reaberto = time.monotonic()
+            self._assinatura_aparelhos = agora
+            self._procurar()
+            return True
+        if agora != self._assinatura_aparelhos and not self.sessao.gravando and not self._contagem_id:
+            antes_celular = self._assinatura_aparelhos[1]
+            self._assinatura_aparelhos = agora
+            cam = self._camera_atual()
+            aberta = self.sessao.pipe is not None and cam is not None
+            if agora[1] and not antes_celular:
+                self.avisar("Celular conectado como webcam.")
+            if not aberta or (cam is not None and cam.celular and not agora[1]):
+                self._procurar()
+            else:
+                self._atualizar_lista()
+        return True
+
+    def _atualizar_lista(self):
+        """Relê as câmeras sem fechar a que está aberta."""
+        try:
+            novas = N.listar_cameras()
+        except Exception:
+            return
+        atual = self.combo.get_active_id()
+        self.cameras = novas
+        self._travando = True
+        self.combo.remove_all()
+        for c in novas:
+            self.combo.append(c.identidade(), c.nome)
+        if atual in [c.identidade() for c in novas]:
+            self.combo.set_active_id(atual)
+        self._travando = False
+
+    def _liberar_captura(self, sim):
+        self.btn_disparo.set_sensitive(sim)
+        for w in (self.chip_foto, self.chip_video, self.btn_ler):
+            w.set_sensitive(sim or self.sessao.gravando)
+
+    def _aparencia(self):
+        AP.dialogo(self)
+
+    def _sobre(self):
+        """O Sobre dos apps do Gurim: ícone, nome, versão, o que faz e os créditos."""
+        d = Gtk.Dialog(title=f"Sobre o {NOME}", transient_for=self, modal=True, use_header_bar=False)
+        d.get_style_context().add_class("cam")
+        d.get_style_context().add_class("cam-sobre")
+        d.set_default_size(440, -1)
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=28, halign=Gtk.Align.CENTER)
+        caixa.set_size_request(380, -1)
+
+        def rotulo(texto, classe=None, **k):
+            r = Gtk.Label(label=texto, **k)
+            if classe:
+                r.get_style_context().add_class(classe)
+            return r
+
+        icone = Gtk.Image.new_from_icon_name("gurim-camera", Gtk.IconSize.DIALOG)
+        icone.set_pixel_size(82)
+        caixa.add(icone)
+        caixa.add(rotulo(NOME, "cam-sobre-titulo", xalign=0.5))
+        caixa.add(rotulo(f"Versão {VERSAO}", "cam-sobre-sub", xalign=0.5))
+        caixa.add(rotulo("Veja a webcam, tire uma foto ou grave um vídeo. A foto vai para Imagens e o vídeo "
+                         "para Vídeos. Ler código copia o texto do QR ou do código de barras; o app não abre "
+                         "links. Imagem ajusta brilho, contraste, saturação e nitidez.",
+                         xalign=0.5, wrap=True, max_width_chars=50, justify=Gtk.Justification.CENTER))
+        cartao = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8)
+        cartao.get_style_context().add_class("cam-sobre-cartao")
+        cartao.add(rotulo("CRÉDITOS", "cam-sobre-rotulo", xalign=0))
+        for papel, nome in (("Desenvolvedor principal", "Aryeh Yilut (Marcelo)"),
+                            ("Cooperação e revisão", "Ériton Nascimento")):
+            linha = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            linha.add(rotulo(nome, "cam-sobre-nome", xalign=0))
+            linha.add(rotulo(papel, "cam-sobre-sub", xalign=0))
+            cartao.add(linha)
+        caixa.add(cartao)
+        caixa.add(rotulo("Feito para o Gurim OS", "cam-sobre-sub", xalign=0.5, margin_top=6))
+        d.get_content_area().add(caixa)
+        d.add_button("Fechar", Gtk.ResponseType.CLOSE)
+        d.show_all()
+        d.run()
+        d.destroy()
+
+    def _procurar(self, *_):
+        if self.sessao.gravando:
+            self.avisar("Pare a gravação antes de procurar de novo.", erro=True)
+            return
+        self._atualizar_microfones()
+        try:
+            self.cameras = N.listar_cameras()
+        except Exception as exc:
+            self.cameras = []
+            self._sem_camera(N.traduzir_erro(str(exc)))
+            return
+        self._travando = True
+        self.combo.remove_all()
+        for cam in self.cameras:
+            self.combo.append(cam.identidade(), cam.nome)
+        self._travando = False
+        self._assinatura_aparelhos = self._aparelhos_agora()
+        self.card_formato.set_visible(bool(self.cameras))
+        if not self.cameras:
+            self._montar_aparelho(None)
+            self._sem_camera("Nenhuma câmera encontrada",
+                             "Conecte uma webcam USB ou use o celular como webcam pelo Gurim Smart. "
+                             "A lista atualiza sozinha quando uma câmera aparece.")
+            return
+        escolha = self.config.get("camera") or ""
+        ids = [c.identidade() for c in self.cameras]
+        self._travando = True
+        self.combo.set_active_id(escolha if escolha in ids else ids[0])
+        self._travando = False
+        self._preparar_controles()
+        self._abrir_atual()
+
+    def _camera_atual(self):
+        if not self.cameras:
+            return None
+        ident = self.combo.get_active_id()
+        for cam in self.cameras:
+            if cam.identidade() == ident:
+                return cam
+        return self.cameras[0]
+
+    def _tamanho_salvo(self, cam):
+        tamanhos = self.config.get("tamanhos")
+        if isinstance(tamanhos, dict):
+            return tamanhos.get(cam.identidade(), "")
+        return ""
+
+    def _hz_salvo(self, cam):
+        mapa = self.config.get("hz")
+        if isinstance(mapa, dict):
+            try:
+                return int(mapa.get(cam.identidade()) or 0)
+            except (TypeError, ValueError):
+                return 0
+        return 0
+
+    def _efeito_salvo(self, cam):
+        mapa = self.config.get("efeito")
+        if isinstance(mapa, dict):
+            nome = mapa.get(cam.identidade(), "nenhum")
+            if nome == "nenhum" or nome in N.AJUSTE:
+                return nome
+        return "nenhum"
+
+    def _hz_de(self, cam):
+        lista = N.taxas(cam.modos)
+        if not lista:
+            return 0
+        salvo = self._hz_salvo(cam)
+        if salvo in lista:
+            return salvo
+        modo = N.escolher_modo(cam.modos, self._tamanho_salvo(cam))
+        if modo is not None and int(round(modo.fps)) in lista:
+            return int(round(modo.fps))
+        return lista[0]
+
+    def _imagem_de(self, cam):
+        mapa = self.config.get("imagem")
+        bruto = mapa.get(cam.identidade(), {}) if isinstance(mapa, dict) else {}
+        return N.normalizar_imagem(bruto)
+
+    def _espelho_de(self, cam):
+        mapa = self.config.get("espelho")
+        if isinstance(mapa, dict) and cam.identidade() in mapa:
+            return bool(mapa[cam.identidade()])
+        return N.parece_frontal(cam.bruta)
+
+    def _preparar_controles(self):
+        cam = self._camera_atual()
+        if cam is None:
+            return
+        self._travando = True
+        self.esp.set_active(self._espelho_de(cam))
+        hz = self._hz_de(cam)
+        ritmos = N.taxas(cam.modos)
+        self._encher(self.chips_hz, [(item, f"{item} Hz") for item in ritmos], hz, self._chip_hz)
+        if ritmos:
+            self.rotulo_hz.show()
+            self.chips_hz.show()
+            if len(ritmos) == 1:
+                dica = f"Esta câmera só chega a {ritmos[0]} Hz."
+                self.chips_hz.set_tooltip_text(dica)
+                for botao in self._botoes(self.chips_hz):
+                    botao.set_tooltip_text(dica)
+        else:
+            self.rotulo_hz.hide()
+            self.chips_hz.hide()
+        lista = N.tamanhos_em(cam.modos, hz) if hz else N.tamanhos(cam.modos)
+        pedido = self._tamanho_salvo(cam)
+        modo = N.escolher_modo(cam.modos, pedido, hz)
+        ativo = modo.tamanho if modo else ""
+        self._encher(self.chips, [(tam, tam.replace("x", "×")) for tam in lista], ativo, self._chip)
+        if len(lista) < 2:
+            self.rotulo_res.hide()
+            self.chips.hide()
+        else:
+            self.rotulo_res.show()
+            self.chips.show()
+        efeito = self._efeito_salvo(cam)
+        self.sessao.efeito = efeito
+        self._encher(self.chips_efeito, list(N.EFEITOS), efeito, self._chip_efeito)
+        self._mostrar_imagem(self._imagem_de(cam))
+        self.rotulo_efeito.show()
+        self.chips_efeito.show()
+        self._travando = False
+        self._montar_aparelho(cam)
+
+    def _botoes(self, caixa):
+        saida = []
+        for item in caixa.get_children():
+            if isinstance(item, Gtk.FlowBoxChild):
+                item = item.get_child()
+            if isinstance(item, Gtk.ToggleButton):
+                saida.append(item)
+        return saida
+
+    def _encher(self, caixa, pares, ativo, callback):
+        for filho in list(caixa.get_children()):
+            caixa.remove(filho)
+        for valor, rotulo in pares:
+            botao = Gtk.ToggleButton(label=rotulo)
+            classe(botao, "cam-chip")
+            botao.set_active(valor == ativo)
+            botao.connect("toggled", callback, valor)
+            if isinstance(caixa, Gtk.FlowBox):
+                caixa.add(botao)
+            else:
+                caixa.pack_start(botao, False, False, 0)
+        caixa.show_all()
+
+    def _manter_um(self, caixa, botao):
+        if self._travando:
+            return False
+        if not botao.get_active():
+            self._travando = True
+            botao.set_active(True)
+            self._travando = False
+            return False
+        self._travando = True
+        for outro in self._botoes(caixa):
+            if outro is not botao and outro.get_active():
+                outro.set_active(False)
+        self._travando = False
+        return True
+
+    _timer_config = 0
+    _config_pendente = False
+
+    def _guardar(self, chave, cam, valor, adiar=False):
+        mapa = self.config.setdefault(chave, {})
+        if not isinstance(mapa, dict):
+            mapa = {}
+            self.config[chave] = mapa
+        mapa[cam.identidade()] = valor
+        if adiar:
+            # Régua arrastada gera dezenas de alterações por segundo: o valor já está
+            # em memória e o disco recebe só o último, depois de uma pausa.
+            self._config_pendente = True
+            if self._timer_config:
+                GLib.source_remove(self._timer_config)
+            self._timer_config = GLib.timeout_add(400, self._gravar_pendente)
+            return
+        gravar_config(self.config)
+
+    def _gravar_pendente(self):
+        self._timer_config = 0
+        if self._config_pendente:
+            self._config_pendente = False
+            gravar_config(self.config)
+        return False
+
+    def _trocou_camera(self, *_):
+        if self._travando:
+            return
+        cam = self._camera_atual()
+        if cam is None or self.sessao.gravando:
+            return
+        self.config["camera"] = cam.identidade()
+        gravar_config(self.config)
+        self._preparar_controles()
+        self._abrir_atual()
+
+    def _chip_hz(self, botao, hz):
+        if not self._manter_um(self.chips_hz, botao):
+            return
+        cam = self._camera_atual()
+        if cam is None:
+            return
+        self._guardar("hz", cam, int(hz))
+        if self._tamanho_salvo(cam) not in N.tamanhos_em(cam.modos, hz):
+            self._guardar("tamanhos", cam, "")
+        self._preparar_controles()
+        if not self.sessao.gravando:
+            self._abrir_atual()
+
+    def _chip(self, botao, tam):
+        if not self._manter_um(self.chips, botao):
+            return
+        cam = self._camera_atual()
+        if cam is None:
+            return
+        self._guardar("tamanhos", cam, tam)
+        if not self.sessao.gravando:
+            self._abrir_atual()
+
+    def _chip_efeito(self, botao, nome):
+        if not self._manter_um(self.chips_efeito, botao):
+            return
+        cam = self._camera_atual()
+        self.sessao.definir_efeito(nome)
+        if cam is not None:
+            self._guardar("efeito", cam, nome)
+
+    def _trocou_espelho(self, botao):
+        if self._travando:
+            return
+        cam = self._camera_atual()
+        ligado = botao.get_active()
+        self.sessao.definir_espelho(ligado)
+        if cam is not None:
+            mapa = self.config.setdefault("espelho", {})
+            if not isinstance(mapa, dict):
+                mapa = {}
+                self.config["espelho"] = mapa
+            mapa[cam.identidade()] = ligado
+            gravar_config(self.config)
+
+    def _trocou_mic(self, botao, _p=None):
+        self.config["microfone"] = botao.get_active()
+        gravar_config(self.config)
+        self.combo_mic.set_sensitive(botao.get_active() and not self.sessao.gravando)
+
+    def _atualizar_microfones(self):
+        """Relê os microfones do sistema. Mostra a escolha só se houver mais de um."""
+        try:
+            novos = N.listar_microfones()
+        except Exception as exc:
+            N.log("microfones", exc)
+            return
+        self.microfones = novos
+        # O que o usuário escolheu da última vez vale enquanto o aparelho existir;
+        # sem escolha (ou sem o aparelho), segue o padrão do sistema.
+        alvo = N.escolher_microfone(novos, self.config.get("microfone_id") or "")
+        self._travando = True
+        self.combo_mic.remove_all()
+        for m in novos:
+            self.combo_mic.append(m.id, m.nome)
+        if alvo:
+            self.combo_mic.set_active_id(alvo)
+        self._travando = False
+        self.combo_mic.set_visible(len(novos) > 1)
+
+    def _trocou_microfone(self, *_):
+        if self._travando:
+            return
+        ident = self.combo_mic.get_active_id()
+        if ident:
+            self.config["microfone_id"] = ident
+            gravar_config(self.config)
+
+    def _microfone_escolhido(self):
+        """Microfone para gravar. Com um só no sistema, "" deixa o padrão como sempre foi."""
+        if len(self.microfones) < 2:
+            return ""
+        return self.combo_mic.get_active_id() or ""
+
+    def _abrir_atual(self):
+        cam = self._camera_atual()
+        if cam is None:
+            self._sem_camera("Nenhuma câmera encontrada.")
+            return
+        self._liberar_captura(False)
+        self._definir_status("ABRINDO A CÂMERA…")
+        self._mostrar_vazio("Abrindo a câmera…", "", icone=False)
+        self.sessao.efeito = self._efeito_salvo(cam)
+        modo = N.escolher_modo(cam.modos, self._tamanho_salvo(cam), self._hz_de(cam))
+        if modo is None:
+            self._sem_camera("Essa câmera não informou um formato compatível.")
+            return
+        self.sessao.virtual = self.sw_virtual.get_active()
+        self.sessao.abrir(cam, modo, self.esp.get_active(), self._colocar_visor, self._falhou, self._pronta)
+
+    def _colocar_visor(self, widget):
+        if self._visor is not None and self._visor is not widget and self._visor.get_parent() is self.moldura:
+            self.moldura.remove(self._visor)
+        self._visor = widget
+        widget.set_hexpand(True)
+        widget.set_vexpand(True)
+        widget.set_can_focus(False)
+        if widget.get_parent() is None:
+            self.moldura.pack_start(widget, True, True, 0)
+        widget.show()
+        self.vazio.hide()
+        self.grade.queue_draw()
+
+    def _pronta(self):
+        self.vazio.hide()
+        self._liberar_captura(True)
+        self._atualizar_virtual()
+        self.grade.queue_draw()
+        modo = self.sessao.modo
+        cam = self._camera_atual()
+        nome = cam.nome if cam else "Câmera"
+        fps = int(round(modo.fps)) if modo else 0
+        tam = modo.rotulo if modo else ""
+        self._definir_status(f"{nome.upper()}  ·  {tam}  ·  {fps} HZ")
+
+    def _falhou(self, texto):
+        self._liberar_captura(False)
+        self._sem_camera("Não consegui mostrar a imagem", texto)
+        self._atualizar_virtual()
+
+    def _sem_camera(self, texto, detalhe=""):
+        self._liberar_captura(False)
+        if self._visor is not None:
+            self._visor.hide()
+        self._mostrar_vazio(texto, detalhe)
+        self._definir_status("")
+
+    def _mostrar_vazio(self, titulo, detalhe, icone=True):
+        self.aviso.set_text(titulo)
+        self.aviso_sub.set_text(detalhe)
+        self.aviso_sub.set_visible(bool(detalhe))
+        self.vazio_icone.set_visible(icone)
+        self.vazio_acoes.set_visible(icone)
+        self.vazio.show()
+
+    def _definir_status(self, texto):
+        self.status.set_text(texto)
+
+    def foto(self):
+        if not self.btn_disparo.get_sensitive() or self.sessao.gravando:
+            return
+        agora = time.monotonic()
+        if agora - self._ultima_foto < 0.4:
+            return
+        self._ultima_foto = agora
+        amostra = self.sessao.amostra()
+        if amostra is None:
+            self.avisar("A imagem ainda não chegou. Espere a câmera aparecer.", erro=True)
+            return
+        try:
+            caminho = N.reservar_arquivo(N.pasta_midia("foto"), "jpg")
+            N.salvar_jpeg(amostra, caminho)
+        except Exception as exc:
+            self.avisar(str(exc) or "Não consegui salvar a foto.", erro=True)
+            return
+        self.avisar("Foto salva em Imagens/Gurim Câmera.")
+
+    def alternar_gravacao(self):
+        if self.sessao.gravando:
+            self.btn_disparo.set_sensitive(False)
+            self._definir_status("FINALIZANDO O VÍDEO…")
+            self.sessao.parar_gravacao(self._gravacao_terminou)
+            return
+        if not self.btn_disparo.get_sensitive():
+            return
+        try:
+            # Microfone plugado ou removido desde a abertura: confere antes de gravar.
+            self._atualizar_microfones()
+            caminho = N.reservar_arquivo(N.pasta_midia("video"), "mp4")
+            self.com_audio = self.sessao.iniciar_gravacao(
+                caminho, self.mic.get_active(), self._microfone_escolhido())
+        except Exception as exc:
+            self.avisar(str(exc) or "Não consegui começar a gravação.", erro=True)
+            return
+        self._inicio_gravacao = time.monotonic()
+        self._marcar_gravando(True)
+        self._tic()
+        if self._timer:
+            GLib.source_remove(self._timer)
+        self._timer = GLib.timeout_add_seconds(1, self._tic)
+
+    def _tic(self):
+        if not self.sessao.gravando:
+            return False
+        seg = int(time.monotonic() - self._inicio_gravacao)
+        audio = "COM MICROFONE" if self.com_audio else "SEM MICROFONE"
+        self.selo_rec.set_text(f"● REC {seg // 60:02d}:{seg % 60:02d}")
+        self._definir_status(f"GRAVANDO  ·  {audio}")
+        return True
+
+    def _marcar_gravando(self, ligado):
+        self.combo.set_sensitive(not ligado)
+        self.mic.set_sensitive(not ligado)
+        self.combo_mic.set_sensitive(not ligado and self.mic.get_active())
+        self.chips.set_sensitive(not ligado)
+        self.chips_hz.set_sensitive(not ligado)
+        self.sw_virtual.set_sensitive(not ligado)
+        self.chip_foto.set_sensitive(not ligado)
+        self.selo_rec.set_visible(ligado)
+        if not ligado:
+            self.chip_video.set_sensitive(True)
+            self.chip_foto.set_sensitive(True)
+            self.btn_disparo.set_sensitive(self.sessao.pipe is not None)
+        self._atualizar_disparo()
+
+    def _texto_botao(self, botao, icone, texto):
+        caixa = botao.get_child()
+        if caixa is None:
+            return
+        filhos = caixa.get_children()
+        if len(filhos) >= 2:
+            filhos[0].set_from_icon_name(icone, Gtk.IconSize.BUTTON)
+            filhos[1].set_text(texto)
+
+    def _gravacao_terminou(self, ok, mensagem):
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+        self._marcar_gravando(False)
+        if ok:
+            self.avisar("Vídeo salvo em Vídeos/Gurim Câmera.")
+            self._pronta()
+        else:
+            self.avisar(mensagem or "Não consegui finalizar o vídeo.", erro=True)
+            if self.sessao.pipe is not None and self.sessao.modo is not None:
+                self._pronta()
+
+    def alternar_espelho(self):
+        self.esp.set_active(not self.esp.get_active())
+
+    def alternar_imagem(self):
+        self.caixa_imagem.set_visible(not self.caixa_imagem.get_visible())
+
+    def _mostrar_imagem(self, imagem):
+        self.sessao.definir_imagem(imagem)
+        for chave, (escala, numero) in self._reguas.items():
+            escala.set_value(imagem[chave])
+            numero.set_text(str(imagem[chave]))
+
+    def _valores_imagem(self):
+        return N.normalizar_imagem({
+            chave: escala.get_value() for chave, (escala, _numero) in self._reguas.items()
+        })
+
+    def _mudou_imagem(self, escala):
+        for _chave, (regua, numero) in self._reguas.items():
+            if regua is escala:
+                numero.set_text(str(int(round(escala.get_value()))))
+        if self._travando:
+            return
+        imagem = self._valores_imagem()
+        self.sessao.definir_imagem(imagem)
+        cam = self._camera_atual()
+        if cam is not None:
+            self._guardar("imagem", cam, imagem, adiar=True)
+
+    def restaurar_imagem(self):
+        self._travando = True
+        self._mostrar_imagem(N.normalizar_imagem({}))
+        self._travando = False
+        cam = self._camera_atual()
+        if cam is not None:
+            self._guardar("imagem", cam, N.normalizar_imagem({}))
+            self.sessao.definir_imagem(self._imagem_de(cam))
+
+    def gravar_config_pendente(self):
+        """Grava já o que o adiamento ainda guardava; pode ser chamado mais de uma vez."""
+        if self._timer_config:
+            GLib.source_remove(self._timer_config)
+            self._timer_config = 0
+        if self._config_pendente:
+            self._config_pendente = False
+            try:
+                gravar_config(self.config)
+            except OSError as exc:
+                N.log("config", exc)
+
+    def _ao_fechar(self, *_):
+        self.gravar_config_pendente()
+        self._parar_leitura()
+        self.sessao.fechar()
+
+    def alternar_leitura(self):
+        if self._lendo:
+            self._parar_leitura()
+            return
+        self._lendo = True
+        self._ultimo_codigo = ""
+        self.caixa_codigo.show_all()
+        self.rotulo_codigo.set_text("CÓDIGO")
+        self._texto_botao(self.btn_ler, "process-stop-symbolic", "Parar")
+        self.avisar("Aponte para o código. O texto é copiado, sem abrir link.")
+        if self._timer_leitura:
+            GLib.source_remove(self._timer_leitura)
+        self._timer_leitura = GLib.timeout_add(220, self._pedir_leitura)
+
+    def _parar_leitura(self):
+        self._lendo = False
+        if self._timer_leitura:
+            GLib.source_remove(self._timer_leitura)
+            self._timer_leitura = 0
+        if hasattr(self, "btn_ler"):
+            self._texto_botao(self.btn_ler, "find-location-symbolic", "Ler código")
+
+    def _pedir_leitura(self):
+        if not self._lendo:
+            return False
+        if self._lendo_ocupado:
+            return True
+        amostra = self.sessao.amostra()
+        pixels = N.pixels_da_amostra(amostra) if amostra is not None else None
+        if pixels is None:
+            return True
+        self._lendo_ocupado = True
+        threading.Thread(target=self._decodificar, args=(pixels,), daemon=True).start()
+        return True
+
+    def _decodificar(self, pixels):
+        try:
+            achados = N.ler_codigos_rgb(*pixels)
+        except N.LeituraIndisponivel as exc:
+            GLib.idle_add(self._leitura_falhou, str(exc))
+            return
+        except Exception:
+            GLib.idle_add(self._leitura_falhou, "Não consegui ler este quadro.")
+            return
+        GLib.idle_add(self._mostrar_codigos, achados)
+
+    def _leitura_falhou(self, texto):
+        self._lendo_ocupado = False
+        self._parar_leitura()
+        self.avisar(texto, erro=True)
+        return False
+
+    def _mostrar_codigos(self, achados):
+        self._lendo_ocupado = False
+        if not self._lendo or not achados:
+            return False
+        texto = "\n".join(item.texto for item in achados)
+        if texto == self._ultimo_codigo:
+            return False
+        self._ultimo_codigo = texto
+        self.rotulo_codigo.set_text(achados[0].tipo.upper() if len(achados) == 1
+                                    else f"{len(achados)} CÓDIGOS")
+        buf = self.texto_codigo.get_buffer()
+        buf.set_text(texto)
+        self.copiar_codigo(avisar=False)
+        if len(achados) == 1:
+            self.avisar("Texto copiado. Cole no campo.")
+        else:
+            self.avisar(f"{len(achados)} textos copiados. Cole no campo.")
+        return False
+
+    def copiar_codigo(self, avisar=True):
+        buf = self.texto_codigo.get_buffer()
+        texto = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False).strip()
+        if not texto:
+            if avisar:
+                self.avisar("Ainda não li nenhum código.", erro=True)
+            return
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(texto, -1)
+        if avisar:
+            self.avisar("Texto copiado. Cole no campo.")
+
+    def abrir_fotos(self, *_):
+        self._abrir_pasta(N.pasta_midia("foto"))
+
+    def abrir_videos(self, *_):
+        self._abrir_pasta(N.pasta_midia("video"))
+
+    def _abrir_pasta(self, pasta):
+        try:
+            Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(pasta), None)
+        except Exception:
+            self.avisar("Não consegui abrir a pasta.", erro=True)
+
+    def avisar(self, texto, erro=False):
+        self.toast.set_text(texto)
+        if erro:
+            self.toast.get_style_context().add_class("erro")
+        else:
+            self.toast.get_style_context().remove_class("erro")
+        self.toast_rev.set_reveal_child(True)
+        if self._toast_id:
+            GLib.source_remove(self._toast_id)
+        self._toast_id = GLib.timeout_add(4000, self._esconder_toast)
+
+    def _esconder_toast(self):
+        self.toast_rev.set_reveal_child(False)
+        self._toast_id = 0
+        return False
+
+
+class Aplicativo(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self.janela = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        for nome, atalhos, metodo in (
+            ("foto", ["space", "Return"], "disparar"),
+            ("gravar", ["r", "R"], "alternar_gravacao"),
+            ("temporizador", ["t", "T"], "trocar_temporizador"),
+            ("grade", ["g", "G"], "alternar_grade"),
+            ("espelho", ["e", "E"], "alternar_espelho"),
+            ("ler", ["l", "L"], "alternar_leitura"),
+            ("imagem", ["i", "I"], "alternar_imagem"),
+        ):
+            acao = Gio.SimpleAction.new(nome, None)
+            acao.connect("activate", self._acao, metodo)
+            self.add_action(acao)
+            self.set_accels_for_action("app." + nome, atalhos)
+
+    def _acao(self, _acao, _param, metodo):
+        if self.janela is not None:
+            getattr(self.janela, metodo)()
+
+    def do_activate(self):
+        if self.janela is None:
+            self.janela = Janela(self)
+            self.janela.connect("destroy", self._fechou)
+        self.janela.present()
+
+    def _fechou(self, *_):
+        self.janela = None
+
+    def do_shutdown(self):
+        # SIGTERM chega por app.quit(), que pode encerrar sem destruir a janela.
+        if self.janela is not None:
+            self.janela.gravar_config_pendente()
+        Gtk.Application.do_shutdown(self)
+
+
+def testar():
+    """Abre a câmera sem janela, grava uma foto e dois segundos de vídeo em ~/.cache."""
+    cameras = N.listar_cameras()
+    if not cameras:
+        print("Nenhuma câmera encontrada.")
+        return 1
+    cam = cameras[0]
+    modo = N.escolher_modo(cam.modos)
+    print(f"Câmera: {cam.nome} ({cam.caminho or cam.serial})")
+    print(f"Modo: {modo.caps() if modo else 'nenhum'}")
+    if modo is None:
+        return 1
+    # na pasta do próprio usuário: em /tmp outro usuário poderia criar a pasta antes (ou um atalho para outro lugar)
+    pasta = os.path.join(GLib.get_user_cache_dir(), "gurim-camera-teste")
+    os.makedirs(pasta, mode=0o700, exist_ok=True)
+    sessao = N.Sessao()
+    erros = []
+
+    def falhou(texto):
+        erros.append(texto)
+
+    sessao.abrir(cam, modo, True, lambda *_: None, falhou, com_visor=False)
+    amostra = sessao.aguardar_quadro(5)
+    if amostra is None:
+        print("Sem imagem:", erros[-1] if erros else sessao._ultima or "tempo esgotado")
+        sessao.fechar()
+        return 1
+    foto = os.path.join(pasta, "foto.jpg")
+    if os.path.exists(foto):
+        os.remove(foto)
+    N.salvar_jpeg(amostra, foto)
+    video = os.path.join(pasta, "video.mp4")
+    if os.path.exists(video):
+        os.remove(video)
+    audio = sessao.iniciar_gravacao(video, True)
+    print("Áudio:", "sim" if audio else "não", flush=True)
+    sessao.bombear(2)
+    print("Parando…", flush=True)
+    sessao.parar_gravacao_bloquear(6)
+    print("Parou.", flush=True)
+    sessao.fechar()
+    ok_foto = os.path.getsize(foto) > 1000
+    ok_video = os.path.getsize(video) > 1000
+    print(f"Foto: {foto} ({os.path.getsize(foto)} bytes)")
+    print(f"Vídeo: {video} ({os.path.getsize(video)} bytes)")
+    return 0 if ok_foto and ok_video else 1
+
+
+def main(argv):
+    if "--testar" in argv:
+        return testar()
+    if "--ajuda" in argv or "-h" in argv:
+        print(__doc__.strip())
+        return 0
+    app = Aplicativo()
+    try:
+        from gi.repository import GLibUnix
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: app.quit() or False)
+    except (ImportError, ValueError):
+        pass
+    return app.run(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

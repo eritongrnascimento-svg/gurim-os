@@ -1,0 +1,6 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+cryptography>=42       # segredos guardados no banco (tokens de pagamento, senha de e-mail)
+pytest>=8              # testes
+httpx>=0.27            # testes (TestClient)
+pillow>=10             # foto JPEG/PNG a partir dos pixels do KWin

@@ -1,0 +1,6 @@
+#!/bin/sh
+dados="${XDG_DATA_HOME:-$HOME/.local/share}/gurim-bloco/dados"
+mkdir -p "$dados"
+export SITE_DADOS="$dados"
+export GURIM_BLOCO_EXEC="/usr/bin/gurim-bloco"
+exec /usr/bin/python3 /usr/lib/gurim-bloco/gurim-bloco "$@"

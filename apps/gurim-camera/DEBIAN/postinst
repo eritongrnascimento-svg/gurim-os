@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+# Câmera virtual: carrega agora (sem esperar o próximo boot), se o módulo existir e ainda não estiver carregado.
+# Se outro programa (o OBS, por exemplo) já carregou o v4l2loopback com outras opções, não mexe: no próximo
+# boot vale a nossa configuração.
+if [ "$1" = configure ] && [ ! -e /run/systemd/container ] && [ -d /sys/module ] \
+        && ! grep -qs '^v4l2loopback ' /proc/modules; then
+    modprobe v4l2loopback 2>/dev/null || true
+fi
+exit 0

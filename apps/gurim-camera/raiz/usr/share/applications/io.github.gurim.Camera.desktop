@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Câmera
+GenericName=Webcam
+Comment=Veja a webcam, tire foto e grave vídeo
+Exec=gurim-camera
+Icon=gurim-camera
+Terminal=false
+Categories=AudioVideo;Video;Recorder;GTK;
+Keywords=webcam;câmera;camera;foto;vídeo;video;gravar;
+StartupWMClass=io.github.gurim.Camera
+StartupNotify=true

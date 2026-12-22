@@ -1,0 +1,110 @@
+<!doctype html>
+<html class="motor-novo notas" lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gurim Bloco de Notas</title>
+  <meta name="description" content="Editor de texto e código do Gurim OS, com realce, tradução e notas adesivas.">
+  <meta name="theme-color" content="#0a1430">
+  <link rel="icon" href="/assets/img/gurim-bloco.svg" type="image/svg+xml">
+  <!-- ordem do <head>: fontes, base.css, motor.css, tema.js (síncrono, evita piscar), motor.js (defer) -->
+  <link rel="stylesheet" href="/assets/css/base.css">
+  <link rel="stylesheet" href="/assets/css/motor.css">
+  <link rel="stylesheet" href="/assets/css/notas.css">
+  <script src="/assets/js/tema.js"></script>
+  <script src="/assets/js/motor.js" defer></script>
+</head>
+<body class="pagina-notas">
+<a class="pular" href="#conteudo">Pular para o conteúdo</a>
+<header class="topbar">
+  <div class="wrap topbar-in">
+    <a class="brand" href="/"><span class="brand-marca" aria-hidden="true">G</span><span><b>Gurim Bloco de Notas</b><small>Texto, código e notas adesivas</small></span></a>
+    <nav class="menu" aria-label="Arquivo">
+      <button type="button" class="btn btn-sm" id="btnNovo">Novo</button>
+      <button type="button" class="btn btn-sm" id="btnAbrir">Abrir</button>
+      <button type="button" class="btn btn-sm btn-primary" id="btnSalvar">Salvar</button>
+      <button type="button" class="btn btn-sm" id="btnSalvarComo">Salvar como</button>
+      <button type="button" class="btn btn-sm" id="btnBaixar">Baixar</button>
+      <button type="button" class="btn btn-sm" id="btnImprimir">Imprimir</button>
+      <button type="button" class="btn btn-sm" id="btnApagar">Apagar</button>
+      <button type="button" class="btn btn-sm" id="btnEdicao">Edição</button>
+      <button type="button" class="btn btn-sm" id="btnAdesiva">Nota adesiva</button>
+      <button type="button" class="btn btn-sm" id="tema" aria-label="Trocar tema">Gurim</button>
+    </nav>
+  </div>
+</header>
+
+<main id="conteudo" class="notas-main">
+  <aside class="notas-lista" data-card>
+    <p class="notas-pasta" id="pasta">A pasta das notas aparece aqui.</p>
+    <label class="campo">
+      <span>Notas</span>
+      <input id="busca" type="search" placeholder="Filtrar pelo nome" autocomplete="off">
+    </label>
+    <div id="lista" class="notas-arquivos" role="listbox" aria-label="Arquivos salvos">
+      <p class="vazio">Carregando…</p>
+    </div>
+    <div id="adesivasPainel" class="notas-adesivas">
+      <p class="notas-pasta">Notas adesivas</p>
+      <div id="adesivas" role="list" aria-label="Notas adesivas"><p class="vazio">Nenhuma nota adesiva.</p></div>
+    </div>
+    <div id="funcoesPainel" class="notas-funcoes" hidden>
+      <p class="notas-pasta">Funções</p>
+      <div id="funcoes" role="listbox" aria-label="Funções"></div>
+    </div>
+  </aside>
+  <section class="notas-editor" data-card>
+    <div class="notas-faixa">
+      <label class="campo notas-nome">
+        <span>Arquivo</span>
+        <input id="nome" type="text" maxlength="120" spellcheck="false" autocomplete="off" placeholder="Sem título">
+      </label>
+      <button type="button" class="btn btn-sm" id="btnQuebra" aria-pressed="true">Quebra de linha</button>
+      <label class="campo notas-achar">
+        <span>Localizar</span>
+        <input id="buscaTexto" type="search" placeholder="No texto" autocomplete="off">
+      </label>
+      <button type="button" class="btn btn-sm" id="btnAchar">Próxima</button>
+    </div>
+    <div class="notas-formato" role="toolbar" aria-label="Formatação">
+      <label class="campo notas-linguagem"><span>Linguagem</span>
+        <select id="linguagem" aria-label="Linguagem"></select>
+      </label>
+      <button type="button" class="btn btn-sm formato-rico" id="btnNegrito"><b>N</b></button>
+      <button type="button" class="btn btn-sm formato-rico" id="btnItalico"><i>I</i></button>
+      <button type="button" class="btn btn-sm formato-rico" id="btnTopico">Tópico</button>
+      <button type="button" class="btn btn-sm formato-rico" id="btnParagrafo">Parágrafo</button>
+      <button type="button" class="btn btn-sm formato-rico" id="btnLista">Lista</button>
+      <button type="button" class="btn btn-sm formato-rico" id="btnMarca">Marcar</button>
+      <label class="campo notas-cor formato-rico"><span>Cor</span><input id="corTexto" type="color" value="#e8ecf6" aria-label="Cor do texto"></label>
+      <label class="campo formato-rico"><span>Fonte</span>
+        <select id="fonte">
+          <option value="Archivo, sans-serif">Archivo</option>
+          <option value="IBM Plex Mono, monospace">Mono</option>
+          <option value="serif">Serifada</option>
+        </select>
+      </label>
+      <label class="campo formato-rico"><span>Tamanho</span>
+        <select id="tamanhoFonte">
+          <option value="2">14</option>
+          <option value="4" selected>18</option>
+          <option value="5">24</option>
+          <option value="6">32</option>
+        </select>
+      </label>
+      <button type="button" class="btn btn-sm" id="btnTraduzir">Traduzir</button>
+    </div>
+    <div id="texto" class="notas-texto" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Texto da nota" spellcheck="true"></div>
+    <div id="codigoCaixa" class="codigo-caixa" hidden>
+      <pre id="codigoRealce" class="codigo-realce" aria-hidden="true"></pre>
+      <textarea id="codigo" class="codigo-entrada" spellcheck="false" autocomplete="off" aria-label="Código"></textarea>
+      <ul id="codigoSugestoes" class="codigo-sugestoes" role="listbox" aria-label="Sugestões" hidden></ul>
+      <p id="codigoDica" class="codigo-dica" hidden></p>
+    </div>
+    <p class="notas-status" id="status" role="status">Novo · 0 linhas · 0 caracteres</p>
+  </section>
+</main>
+<input id="arquivoLocal" type="file" accept=".txt,.md,.log,.csv,.text,.html,.py,.js,.mjs,.jsx,.ts,.tsx,.css,.xml,.svg,.json,.sh,.bash,.sql,.c,.h,.cpp,.hpp,.cc,.java,.go,.rs,.php,.rb,.lua,.yml,.yaml,.toml,.ini,text/plain,text/html" hidden>
+<script type="module" src="/assets/js/notas.js"></script>
+</body>
+</html>

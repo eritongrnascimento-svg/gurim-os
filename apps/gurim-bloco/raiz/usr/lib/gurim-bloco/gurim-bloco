@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""Abre o Gurim Bloco de Notas numa janela do sistema. Não usa o navegador."""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent
+VENV = RAIZ / ".venv" / "bin" / "python"
+ICONE = RAIZ / "assets" / "img" / "gurim-bloco.svg"
+URL = "http://127.0.0.1:8771/"
+APP_ID = "io.github.gurim.Bloco"
+NOME = "Gurim Bloco de Notas"
+# Instalado pelo .deb, o comando é o /usr/bin/gurim-bloco (ele avisa por GURIM_BLOCO_EXEC);
+# na pasta do projeto, é este arquivo.
+COMANDO = os.environ.get("GURIM_BLOCO_EXEC") or str(RAIZ / "gurim-bloco")
+
+
+def publicar_icone(destino_svg: Path) -> bool:
+    """Copia o ícone para o hicolor e para o tema que o menu do Plasma está usando.
+
+    Devolve True se escreveu algum arquivo de ícone. Os caches do sistema só são
+    refeitos nesse caso (ou se o cache do hicolor sumiu).
+    """
+    mudou = False
+    dados = ICONE.read_bytes()
+    destino_svg.parent.mkdir(parents=True, exist_ok=True)
+    if not destino_svg.exists() or destino_svg.read_bytes() != dados:
+        destino_svg.write_bytes(dados)
+        mudou = True
+    tamanhos = (16, 22, 32, 48, 64, 128, 256)
+    try:
+        import gi
+
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+    except Exception:
+        GdkPixbuf = None
+    bases = [Path.home() / ".local/share/icons/hicolor"]
+    tema = os.environ.get("GURIM_TEMA_ICONES", "")
+    if not tema:
+        try:
+            tema = subprocess.check_output(
+                ["kreadconfig6", "--file", "kdeglobals", "--group", "Icons", "--key", "Theme"],
+                text=True, stderr=subprocess.DEVNULL).strip()
+        except Exception:
+            tema = ""
+    if tema and tema != "hicolor":
+        bases.append(Path.home() / ".local/share/icons" / tema)
+    for base in bases:
+        for lado in tamanhos:
+            pasta = base / "apps" / str(lado) if base.name != "hicolor" else base / f"{lado}x{lado}" / "apps"
+            if base.name == "hicolor":
+                pasta = base / f"{lado}x{lado}" / "apps"
+            else:
+                pasta = base / "apps" / str(lado)
+            pasta.mkdir(parents=True, exist_ok=True)
+            png = pasta / "gurim-bloco.png"
+            if GdkPixbuf is None:
+                continue
+            if png.exists() and destino_svg.stat().st_mtime <= png.stat().st_mtime:
+                continue
+            buf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(destino_svg), lado, lado, True)
+            buf.savev(str(png), "png", [], [])
+            mudou = True
+        if base.name != "hicolor":
+            escalavel = base / "apps" / "scalable"
+            escalavel.mkdir(parents=True, exist_ok=True)
+            copia = escalavel / "gurim-bloco.svg"
+            if not copia.exists() or copia.read_bytes() != dados:
+                copia.write_bytes(dados)
+                mudou = True
+    cache = Path.home() / ".local/share/icons/hicolor"
+    if mudou or not (cache / "icon-theme.cache").exists():
+        subprocess.run(["gtk-update-icon-cache", "-f", "-t", str(cache)], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return mudou
+
+
+def instalar_menu() -> None:
+    if str(RAIZ).startswith("/usr/"):
+        return  # instalado pelo pacote: atalho e ícone já estão em /usr/share (um atalho pessoal esconderia o do sistema)
+    destino_icone = Path.home() / ".local/share/icons/hicolor/scalable/apps/gurim-bloco.svg"
+    icone_mudou = publicar_icone(destino_icone)
+    apps = Path.home() / ".local/share/applications"
+    apps.mkdir(parents=True, exist_ok=True)
+    desktop = apps / "io.github.gurim.Bloco.desktop"
+    texto = f"""[Desktop Entry]
+Type=Application
+Version=1.0
+Name={NOME}
+GenericName=Editor de texto
+Comment=Editor de texto puro do Gurim OS
+Exec="{COMANDO}" %F
+Icon={destino_icone}
+Terminal=false
+StartupWMClass=gurim-bloco
+StartupNotify=true
+Categories=Utility;TextEditor;
+Keywords=texto;notas;editor;bloco;gurim;
+"""
+    if not desktop.exists() or desktop.read_text(encoding="utf-8") != texto:
+        desktop.write_text(texto, encoding="utf-8")
+        subprocess.run(["update-desktop-database", str(apps)], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        icone_mudou = True
+    if icone_mudou:
+        subprocess.run(["kbuildsycoca6", "--noincremental"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def no_ar() -> bool:
+    try:
+        with urllib.request.urlopen(URL + "api/saude", timeout=0.4) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def garantir_servidor() -> None:
+    if no_ar():
+        return
+    if not VENV.is_file():
+        raise SystemExit("Falta o ambiente Python em .venv.")
+    # Instalado em /usr/lib a pasta do programa é só leitura: o pacote aponta SITE_DADOS
+    # para a pasta do usuário. Na pasta do projeto segue servidor/dados, como sempre.
+    log = Path(os.environ.get("SITE_DADOS") or RAIZ / "servidor" / "dados") / "servidor.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("ab") as saida:
+        subprocess.Popen(
+            [str(VENV), str(RAIZ / "iniciar_servidor.py")],
+            cwd=RAIZ,
+            stdout=saida,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    for _ in range(40):
+        if no_ar():
+            return
+        time.sleep(0.25)
+    raise SystemExit(f"O Bloco de Notas não subiu. Veja {log}")
+
+
+def abrir_janela(arquivos=()) -> None:
+    # Sem estas duas, o WebKit deste sistema derruba o processo Python.
+    os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
+    os.environ["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
+    import cairo
+    import gi
+
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2
+
+    sys.path.insert(0, str(RAIZ))
+    import arquivo_disco as AD
+
+    GLib.set_prgname("gurim-bloco")
+    Gtk.Window.set_default_icon_name("gurim-bloco")
+
+    class App(Gtk.Application):
+        def __init__(self):
+            super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+            self.janela = None
+            self.vista = None
+            self.pagina_pronta = False
+            self.fila = []        # arquivos a mostrar assim que a página carregar
+            self.disco = {}       # id -> Arquivo aberto (o caminho nunca vai para a página)
+
+        # ------------------------------------------------ arquivo do disco
+        def do_open(self, arquivos, _quantos, _dica):
+            self.fila += [a.get_path() for a in arquivos if a.get_path()]
+            self.do_activate()
+            self.mostrar_fila()
+
+        def mostrar_fila(self):
+            if not self.pagina_pronta or not self.fila:
+                return
+            caminho = self.fila.pop()     # vários de uma vez: um editor, um arquivo (o último)
+            self.fila.clear()
+            try:
+                arq = AD.Arquivo(caminho)
+            except AD.Erro as e:
+                self.na_pagina("gurimAviso", str(e))
+                return
+            self.disco[arq.id] = arq
+            self.na_pagina("gurimAbrirDisco", {"id": arq.id, "nome": arq.nome, "texto": arq.texto,
+                                               "pasta": str(arq.caminho.parent)})
+
+        def na_pagina(self, funcao, dados):
+            js = f"window.{funcao} && window.{funcao}({json.dumps(dados)});"
+            js = js.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+            self.vista.evaluate_javascript(js, -1, None, None, None, None, None)
+
+        def ao_recado(self, _conteudo, resultado):
+            try:
+                recado = json.loads(resultado.get_js_value().to_string())
+            except ValueError:
+                return
+            acao = recado.get("acao")
+            if acao == "pronta":
+                self.pagina_pronta = True
+                self.mostrar_fila()
+            elif acao == "escolher":
+                self.escolher_do_disco()
+            elif acao == "salvar":
+                arq = self.disco.get(recado.get("id"))
+                r = {"id": recado.get("id"), "ok": False, "mudou": False, "erro": ""}
+                if arq is None:
+                    r["erro"] = "Este arquivo não está mais aberto."
+                else:
+                    try:
+                        arq.salvar(str(recado.get("texto", "")), bool(recado.get("forcar")))
+                        r["ok"] = True
+                    except AD.Mudou as e:
+                        r.update(mudou=True, erro=str(e))
+                    except AD.Erro as e:
+                        r["erro"] = str(e)
+                self.na_pagina("gurimDiscoSalvo", r)
+
+        def escolher_do_disco(self):
+            d = Gtk.FileChooserNative(title="Abrir texto", transient_for=self.janela,
+                                      action=Gtk.FileChooserAction.OPEN, accept_label="Abrir", cancel_label="Cancelar")
+            if d.run() == Gtk.ResponseType.ACCEPT:
+                self.fila.append(d.get_filename())
+            d.destroy()
+            self.mostrar_fila()
+
+        def do_activate(self):
+            if self.janela is not None:
+                self.janela.present()
+                return
+            self.janela = Gtk.ApplicationWindow(application=self, title=NOME)
+            self.janela.set_default_size(1100, 740)
+            self.janela.set_icon_name("gurim-bloco")
+            self.janela.set_app_paintable(True)
+            visual = self.janela.get_screen().get_rgba_visual()
+            if visual is not None:
+                self.janela.set_visual(visual)
+            if ICONE.is_file():
+                self.janela.set_icon_from_file(str(ICONE))
+            self.janela.connect("delete-event", self.ao_fechar)
+
+            contexto = WebKit2.WebContext.get_default()
+            contexto.connect("download-started", self.ao_download)
+            self.vista = WebKit2.WebView()
+            ajustes = self.vista.get_settings()
+            ajustes.set_enable_developer_extras(False)
+            ajustes.set_enable_back_forward_navigation_gestures(False)
+            ajustes.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
+            self.vista.connect("decide-policy", self.ao_decidir)
+            self.vista.connect("run-file-chooser", self.ao_arquivo)
+            # A janela igual à dos outros apps do Gurim: barra, menu (Aparência, Sobre) e o tema do
+            # sistema, que também vale para a página.
+            sys.path.insert(0, str(RAIZ))
+            import gurim_janela_web as JW
+            from servidor import VERSAO
+
+            JW.montar(self.janela, self.vista, {
+                "nome": NOME, "icone": "gurim-bloco", "versao": VERSAO, "classe": "gbloco",
+                "resumo": "Texto, código e notas adesivas na área de trabalho, com prazo.",
+                "creditos": [("Desenvolvedor principal", "Aryeh Yilut (Marcelo)"),
+                             ("Cooperação e revisão", "Ériton Nascimento")],
+                "licenca": "Feito para o Gurim OS",
+            })
+            conteudo = self.vista.get_user_content_manager()
+            conteudo.connect("script-message-received::gurimDisco", self.ao_recado)
+            conteudo.register_script_message_handler("gurimDisco")
+            self.vista.load_uri(URL)
+            self.janela.show_all()
+            self.janela.present()
+
+        def ao_fechar(self, *_args):
+            # a página põe "•" no título enquanto há texto por salvar
+            if self.vista is not None and (self.vista.get_title() or "").startswith("•"):
+                d = Gtk.MessageDialog(transient_for=self.janela, modal=True, message_type=Gtk.MessageType.WARNING,
+                                      text="Há alterações sem salvar.",
+                                      secondary_text="Se fechar agora, elas se perdem.")
+                d.add_button("Voltar e salvar", Gtk.ResponseType.CANCEL)
+                d.add_button("Fechar sem salvar", Gtk.ResponseType.CLOSE)
+                d.set_default_response(Gtk.ResponseType.CANCEL)
+                resposta = d.run()
+                d.destroy()
+                if resposta != Gtk.ResponseType.CLOSE:
+                    return True
+            if self.vista is not None:
+                self.vista.stop_loading()
+                self.vista.destroy()
+                self.vista = None
+            return False
+
+        def ao_download(self, _contexto, download):
+            download.connect("decide-destination", self.ao_destino)
+
+        def ao_destino(self, download, nome):
+            return salvar(self.janela, download, nome)
+
+        def ao_arquivo(self, _vista, pedido):
+            return escolher_arquivo(self.janela, pedido)
+
+        def ao_decidir(self, _vista, decisao, tipo):
+            if tipo in (WebKit2.PolicyDecisionType.NAVIGATION_ACTION, WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION):
+                acao = decisao.get_navigation_action()
+                uri = acao.get_request().get_uri() if acao is not None else ""
+                if tipo == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION or not (uri == URL or uri.startswith(URL)):
+                    decisao.ignore()
+                else:
+                    decisao.use()
+            else:
+                decisao.use()
+            return True
+
+    App().run([NOME, *arquivos])
+
+
+def escolher_arquivo(janela, pedido) -> bool:
+    from gi.repository import Gtk
+
+    dialogo = Gtk.FileChooserNative(title="Abrir texto", transient_for=janela, action=Gtk.FileChooserAction.OPEN,
+                                     accept_label="Abrir", cancel_label="Cancelar")
+    filtro = pedido.get_mime_types_filter()
+    if filtro is not None:
+        dialogo.add_filter(filtro)
+    if dialogo.run() == Gtk.ResponseType.ACCEPT:
+        pedido.select_files(dialogo.get_filenames())
+    else:
+        pedido.cancel()
+    dialogo.destroy()
+    return True
+
+
+def salvar(janela, download, nome) -> bool:
+    from gi.repository import Gtk
+
+    dialogo = Gtk.FileChooserNative(title="Salvar texto", transient_for=janela, action=Gtk.FileChooserAction.SAVE,
+                                     accept_label="Salvar", cancel_label="Cancelar")
+    dialogo.set_current_name(nome or "nota.txt")
+    dialogo.set_do_overwrite_confirmation(True)
+    if dialogo.run() == Gtk.ResponseType.ACCEPT:
+        download.set_allow_overwrite(True)
+        download.set_destination(Path(dialogo.get_filename()).as_uri())
+    else:
+        download.cancel()
+    dialogo.destroy()
+    return True
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) >= 3 and sys.argv[1] == "--adesiva":
+            sys.path.insert(0, str(RAIZ))
+            from servidor.adesiva_janela import abrir as abrir_adesiva
+            abrir_adesiva(sys.argv[2])
+            raise SystemExit(0)
+        if len(sys.argv) >= 2 and sys.argv[1] == "--restaurar-adesivas":
+            # No login (autostart): volta com as notas que estavam na área de trabalho, sem abrir o Bloco.
+            sys.path.insert(0, str(RAIZ))
+            from servidor import adesivas_dados as dados
+            for nota in dados.ler():
+                if nota.get("na_mesa") and not dados.viva(nota):
+                    subprocess.Popen(["/usr/bin/python3", str(RAIZ / "gurim-bloco"), "--adesiva", str(nota["id"])],
+                                     start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            raise SystemExit(0)
+        instalar_menu()
+        garantir_servidor()
+        abrir_janela([a for a in sys.argv[1:] if not a.startswith("--")])
+    except Exception as exc:
+        if not isinstance(exc, SystemExit):
+            subprocess.run(["notify-send", "-a", NOME, "Não abri o Gurim Bloco de Notas", str(exc)], check=False)
+        raise

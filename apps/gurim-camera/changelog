@@ -1,0 +1,28 @@
+gurim-camera (1.0.9) stable; urgency=medium
+
+  * Release the source code under the GNU GPL, version 3 or later, at
+    https://github.com/eritongrnascimento-svg/gurim-os/tree/main/apps/gurim-camera
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 22 Dec 2026 15:30:00 -0300
+
+gurim-camera (1.0.2) stable; urgency=medium
+
+  * Escolha de microfone: com mais de um no sistema, aparece uma linha discreta
+    abaixo de Microfone. O app lembra a escolha e volta nela na próxima abertura.
+  * Menos consumo: o callback de quadro só roda durante a gravação, a redução
+    do quadro na leitura de código ficou cerca de 30 vezes mais rápida, e o
+    ajuste de Imagem grava no disco só o último valor.
+
+ -- Gurim OS <gurim@gurimos.cloud>  Wed, 16 Dec 2026 22:45:00 -0300
+
+gurim-camera (1.0.1) stable; urgency=medium
+
+  * Botão Imagem com brilho, contraste, saturação e nitidez.
+
+ -- Gurim OS <gurim@gurimos.cloud>  Wed, 16 Dec 2026 01:40:00 -0300
+
+gurim-camera (1.0.0) stable; urgency=medium
+
+  * Primeira versão empacotada: webcam, foto, vídeo e leitura de códigos.
+
+ -- Gurim OS <gurim@gurimos.cloud>  Wed, 16 Dec 2026 00:54:42 -0300

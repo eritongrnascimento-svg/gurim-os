@@ -1,0 +1,16 @@
+gurim-captura (1.0.11) stable; urgency=medium
+
+  * Release the source code under the GNU GPL, version 3 or later, at
+    https://github.com/eritongrnascimento-svg/gurim-os/tree/main/apps/gurim-captura
+  * Build the bundled Python libraries from the original PyPI files, checked by
+    SHA-256, without unused scripts.
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 22 Dec 2026 15:30:00 -0300
+
+gurim-captura (1.0.10) stable; urgency=medium
+
+  * Painel de configurações: formatos de foto e vídeo, resolução, quadros
+    por segundo, som e pastas.
+  * Webcam na gravação ou sozinha.
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 22 Dec 2026 02:00:00 -0300

@@ -1,0 +1,2 @@
+/etc/modprobe.d/gurim-camera.conf
+/etc/modules-load.d/gurim-camera.conf

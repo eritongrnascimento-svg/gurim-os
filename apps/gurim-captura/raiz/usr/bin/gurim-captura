@@ -1,0 +1,6 @@
+#!/bin/sh
+dados="${XDG_DATA_HOME:-$HOME/.local/share}/gurim-captura/dados"
+mkdir -p "$dados"
+export SITE_DADOS="$dados"
+export GURIM_CAPTURA_BIN="/usr/bin/gurim-captura"
+exec /usr/lib/gurim-captura/.venv/bin/python /usr/lib/gurim-captura/gurim-captura "$@"

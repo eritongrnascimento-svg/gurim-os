@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Captura Motor
+Comment=Autoriza a captura de tela do Gurim Captura no KWin
+Exec=/usr/lib/gurim-captura/bin/gurim-captura-kwin
+NoDisplay=true
+Terminal=false
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
