@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Comum
+Comment=Base dos aplicativos do Gurim: abre o Layout da área de trabalho
+Exec=gurim-layout
+Icon=gurim-comum
+Terminal=false
+NoDisplay=true
+Categories=Settings;
