@@ -153,11 +153,8 @@ def servir_soquete(parar: threading.Event) -> None:
     with contextlib.suppress(OSError):
         caminho.unlink()
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    antes = os.umask(0o177)
-    try:
-        s.bind(str(caminho))
-    finally:
-        os.umask(antes)
+    s.bind(str(caminho))          # pasta() já é 0700; os.umask mudaria a permissão do programa inteiro
+    os.chmod(caminho, 0o600)
     s.listen(4)
     s.settimeout(1)
     _servidor_iniciado.set()

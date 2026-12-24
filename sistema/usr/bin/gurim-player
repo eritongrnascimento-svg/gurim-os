@@ -44,7 +44,7 @@ import gurim_aparencia as AP  # noqa: E402  (depois das versões do GTK)
 
 APP_ID = "io.github.gurim.Player"
 NOME = "Gurim Player"
-VERSAO = "1.1.2"
+VERSAO = "1.1.3"
 
 # Temas: (fundo, fundo2, texto, destaque, destaque2). "gaturamo" é o pássaro do Gurim:
 # azul-marinho profundo com o peito amarelo.
@@ -162,6 +162,11 @@ def css_tema(chave, destaque=None):
 .gp.modo-video {{ background-image: none; background-color: #050608; }}
 .gp.modo-video headerbar {{ background-color: #050608; }}
 .gp.modo-video .barra {{ background-color: alpha(#050608, 0.92); border-top: 1px solid alpha(white, 0.06); padding: 6px 16px; }}
+.gp.modo-video .barra, .gp.modo-video .barra label, .gp.modo-video .barra button.plano {{ color: #EDEDF2; }}
+.gp.modo-video stackswitcher button {{ color: alpha(#EDEDF2, 0.72); }}
+.gp.modo-video stackswitcher button:hover, .gp.modo-video stackswitcher button:checked {{ color: #EDEDF2; }}
+.gp.modo-video .barra button.plano.ativo {{ color: {'#F6B800' if claro else d1}; }}
+.gp button.plano:disabled {{ opacity: 0.35; }}
 .gp .video-titulo {{ font-family: "Inter Display", Inter, sans-serif; font-size: 13pt; font-weight: 700; color: white;
     background-image: linear-gradient(180deg, alpha(black, 0.65), transparent); padding: 14px 20px 28px 20px; }}
 """
@@ -225,7 +230,9 @@ class Motor:
         self.play.set_property("video-sink", sink)
         self.play.set_property("subtitle-font-desc", "Inter Semi-Bold 18")
         self.play.connect("video-changed", lambda *_: GLib.idle_add(self._conferir_video))
+        self.play.connect("text-changed", lambda *_: GLib.idle_add(lambda: (self.ao_mudar("legenda", None), False)[1]))
         self.tem_video = False
+        self.mostrar_legenda = True
         filtro = Gst.parse_bin_from_description(
             f"equalizer-10bands name=eq ! spectrum name=espectro bands={FAIXAS_ESPECTRO} threshold=-70 "
             "interval=33000000 post-messages=true message-magnitude=true", True)
@@ -267,6 +274,7 @@ class Motor:
         self.uri = uri
         self.play.set_property("uri", uri)
         self.play.set_property("suburi", legenda)
+        self._ligar_texto(True)
         if inicio:
             self.play.set_state(Gst.State.PAUSED)
             self.play.get_state(3 * Gst.SECOND)
@@ -280,6 +288,22 @@ class Motor:
             self.tem_video = tem
             self.ao_mudar("video", tem)
         return False
+
+    LEGENDA = 0x4   # GST_PLAY_FLAG_TEXT do playbin
+
+    def tem_legenda(self):
+        return self.play.get_property("n-text") > 0
+
+    def legendas(self, ligar):
+        """Mostra ou esconde as legendas do vídeo na hora, sem parar a reprodução."""
+        self.mostrar_legenda = ligar
+        self._ligar_texto(ligar)
+
+    def _ligar_texto(self, ligar):
+        agora = int(self.play.get_property("flags"))
+        novo = agora | self.LEGENDA if ligar else agora & ~self.LEGENDA
+        if novo != agora:
+            self.play.set_property("flags", novo)
 
     def pausar(self):
         self.play.set_state(Gst.State.PAUSED)
@@ -346,6 +370,7 @@ class Motor:
         elif t == Gst.MessageType.STATE_CHANGED and m.src == self.play:
             _velho, novo, _pend = m.parse_state_changed()
             if novo in (Gst.State.PAUSED, Gst.State.PLAYING):
+                self._ligar_texto(self.mostrar_legenda)
                 self._conferir_video()
             self.ao_mudar("estado", novo)
         elif t == Gst.MessageType.DURATION_CHANGED:
@@ -729,6 +754,7 @@ class Player(Gtk.ApplicationWindow):
         self.aplicar_tema(self.cfg["tema"])
         self.volume.set_value(self.cfg.get("volume", 0.8))
         self.motor.equalizar(self.cfg["eq"], self.cfg.get("eq_ligado", True))
+        self.motor.legendas(self.cfg.get("legendas", True))
         self.visual.escolher(self.cfg.get("visualizador", "aleatorio"))
         self._atualizar_botoes_modo()
         self.mpris = Mpris(self)
@@ -737,7 +763,9 @@ class Player(Gtk.ApplicationWindow):
         GLib.timeout_add(250, self._relogio)
 
         self.show_all()
-        self.pagina_video.hide()          # a aba "Vídeo" só aparece com um vídeo aberto
+        self.motor.tela_video.hide()      # sem vídeo aberto, a aba "Vídeo" mostra o convite para abrir um
+        self._atualizar_botoes_video()
+        self.paginas.connect("notify::visible-child-name", self._aba_trocou)
         ultima = self.cfg.get("ultima_aba", "tocando")
         self.paginas.set_visible_child_name("tocando" if ultima == "video" else ultima)
         self._mostrar_biblioteca()
@@ -891,11 +919,24 @@ class Player(Gtk.ApplicationWindow):
     def _pagina_video(self):
         self.pagina_video = Gtk.Overlay()
         self.caixa_video = Gtk.EventBox()
-        self.caixa_video.get_style_context().add_class("video-fundo")
         self.caixa_video.add(self.motor.tela_video)
         self.caixa_video.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
         self.caixa_video.connect("button-press-event", self._clique_video)
         self.pagina_video.add(self.caixa_video)
+        self.video_vazio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER,
+                                   valign=Gtk.Align.CENTER)
+        icone = Gtk.Image.new_from_icon_name("video-x-generic-symbolic", Gtk.IconSize.DIALOG)
+        icone.set_pixel_size(64)
+        icone.get_style_context().add_class("suave")
+        self.video_vazio.pack_start(icone, False, False, 0)
+        self.video_vazio.pack_start(rotulo("Nenhum vídeo aberto", "titulo", xalign=0.5), False, False, 0)
+        self.video_vazio.pack_start(rotulo("Uma legenda com o mesmo nome do vídeo é carregada sozinha.", "suave",
+                                           xalign=0.5), False, False, 0)
+        b = Gtk.Button(label="Abrir vídeo…", halign=Gtk.Align.CENTER, margin_top=8)
+        b.get_style_context().add_class("principal")
+        b.connect("clicked", lambda *_: self.abrir_video())
+        self.video_vazio.pack_start(b, False, False, 0)
+        self.pagina_video.add_overlay(self.video_vazio)
         self.v_titulo = rotulo("", "video-titulo", elipse=True)
         self.v_titulo.set_valign(Gtk.Align.START)
         self.v_titulo.set_halign(Gtk.Align.FILL)
@@ -909,7 +950,7 @@ class Player(Gtk.ApplicationWindow):
         if velho:
             self.caixa_video.remove(velho)
         self.caixa_video.add(widget)
-        widget.show()
+        widget.set_visible(self.em_video)
 
     def _modo_video(self, ligar):
         """A janela se transforma: player de vídeo (aba Vídeo, tudo escuro, sem capa) ou de música."""
@@ -923,7 +964,9 @@ class Player(Gtk.ApplicationWindow):
         ctx = self.get_style_context()
         if ligar:
             ctx.add_class("modo-video")
-            self.pagina_video.show()
+            self.caixa_video.get_style_context().add_class("video-fundo")
+            self.video_vazio.hide()
+            self.motor.tela_video.show()
             self.paginas.set_visible_child_name("video")
             self.capa_mini.hide()
             self.visual.silenciar()
@@ -937,8 +980,43 @@ class Player(Gtk.ApplicationWindow):
                 self.unfullscreen()
             if self.paginas.get_visible_child_name() == "video":
                 self.paginas.set_visible_child_name("tocando")
-            self.pagina_video.hide()
+            self.motor.tela_video.hide()
+            self.caixa_video.get_style_context().remove_class("video-fundo")
+            self.video_vazio.show()
             self.capa_mini.show()
+            self._mostrar_controles()
+        self._atualizar_botoes_video()
+
+    def _aba_trocou(self, *_):
+        """Com um vídeo aberto, os controles acompanham a pessoa nas outras abas."""
+        if self.em_video:
+            no_video = self.paginas.get_visible_child_name() == "video"
+            ctx = self.get_style_context()
+            (ctx.add_class if no_video else ctx.remove_class)("modo-video")
+            self._controles_sobre_video(no_video)
+            self._mostrar_controles()
+
+    def _atualizar_botoes_video(self):
+        """Legenda e tela cheia: só funcionam com vídeo; a dica diz o motivo quando estão apagados."""
+        tem = self.em_video and self.motor.tem_legenda()
+        ligada = self.cfg.get("legendas", True)
+        ctx = self.b_legenda.get_style_context()
+        (ctx.add_class if tem and ligada else ctx.remove_class)("ativo")
+        self.b_legenda.set_sensitive(tem)
+        self.b_legenda.set_tooltip_text("Legendas: abra um vídeo" if not self.em_video else
+                                        "Este vídeo não tem legenda" if not tem else
+                                        "Desativar legendas (L)" if ligada else "Ativar legendas (L)")
+        self.b_cheia.set_sensitive(self.em_video)
+        self.b_cheia.set_image(Gtk.Image.new_from_icon_name(
+            "view-restore-symbolic" if self.cheia else "view-fullscreen-symbolic", Gtk.IconSize.BUTTON))
+        self.b_cheia.set_tooltip_text("Tela cheia: abra um vídeo" if not self.em_video else
+                                      "Sair da tela cheia (F)" if self.cheia else "Tela cheia (F)")
+
+    def alternar_legendas(self):
+        if self.em_video and self.motor.tem_legenda():
+            self.cfg["legendas"] = not self.cfg.get("legendas", True)
+            self.motor.legendas(self.cfg["legendas"])
+            self._atualizar_botoes_video()
             self._mostrar_controles()
 
     def _controles_sobre_video(self, sobre):
@@ -988,6 +1066,8 @@ class Player(Gtk.ApplicationWindow):
     def alternar_tela_cheia(self):
         if not self.em_video:
             return
+        if not self.cheia:
+            self.paginas.set_visible_child_name("video")
         (self.unfullscreen if self.cheia else self.fullscreen)()
 
     def _conferir_espectro(self):
@@ -1002,6 +1082,7 @@ class Player(Gtk.ApplicationWindow):
         self.barra_titulo.set_visible(not self.cheia)
         self.minimizada = bool(ev.new_window_state & Gdk.WindowState.ICONIFIED)
         self._conferir_espectro()
+        self._atualizar_botoes_video()
         self._mostrar_controles()
         return False
 
@@ -1018,7 +1099,8 @@ class Player(Gtk.ApplicationWindow):
         if self.ocultar_id:
             GLib.source_remove(self.ocultar_id)
             self.ocultar_id = 0
-        if self.em_video:   # vídeo: controles somem sozinhos, na janela e em tela cheia
+        if self.em_video and self.paginas.get_visible_child_name() == "video":
+            # vídeo na tela: controles somem sozinhos, na janela e em tela cheia
             self.ocultar_id = GLib.timeout_add(2500, self._ocultar_controles)
         return False
 
@@ -1241,7 +1323,11 @@ class Player(Gtk.ApplicationWindow):
         b_prox.connect("clicked", lambda *_: self.proxima())
         self.b_repetir = botao_icone("media-playlist-repeat-symbolic", "Repetir")
         self.b_repetir.connect("clicked", lambda *_: self.alternar_repetir())
-        for w in (self.b_aleatorio, b_ant, self.b_tocar, b_prox, self.b_repetir):
+        self.b_legenda = botao_icone("media-view-subtitles-symbolic", "Legendas")
+        self.b_legenda.connect("clicked", lambda *_: self.alternar_legendas())
+        self.b_cheia = botao_icone("view-fullscreen-symbolic", "Tela cheia")
+        self.b_cheia.connect("clicked", lambda *_: self.alternar_tela_cheia())
+        for w in (self.b_legenda, self.b_aleatorio, b_ant, self.b_tocar, b_prox, self.b_repetir, self.b_cheia):
             controles.pack_start(w, False, False, 0)
         centro.pack_start(controles, False, False, 0)
         linha = Gtk.Box(spacing=8)
@@ -1450,6 +1536,8 @@ class Player(Gtk.ApplicationWindow):
             self.proxima(automatica=True)
         elif evento == "video":
             self._modo_video(dado)
+        elif evento == "legenda":
+            self._atualizar_botoes_video()
         elif evento == "saida-video":
             self._trocar_saida_video(dado)
         elif evento == "erro":
@@ -1501,6 +1589,9 @@ class Player(Gtk.ApplicationWindow):
             return True
         if ev.keyval in (Gdk.KEY_f, Gdk.KEY_F, Gdk.KEY_F11) and self.em_video:
             self.alternar_tela_cheia()
+            return True
+        if ev.keyval in (Gdk.KEY_l, Gdk.KEY_L) and self.em_video:
+            self.alternar_legendas()
             return True
         if ev.keyval == Gdk.KEY_Escape and self.cheia:
             self.unfullscreen()
@@ -2080,6 +2171,22 @@ class Player(Gtk.ApplicationWindow):
             self.definir_fila(faixas, 0)
             if not faixas[0].get("video"):
                 self.paginas.set_visible_child_name("tocando")
+
+    def abrir_video(self):
+        d = Gtk.FileChooserNative(title="Abrir vídeo", transient_for=self, action=Gtk.FileChooserAction.OPEN,
+                                  select_multiple=True)
+        filtro = Gtk.FileFilter()
+        filtro.set_name("Vídeos")
+        filtro.add_mime_type("video/*")
+        for ext in sorted(sv.VIDEO_EXT):
+            filtro.add_pattern("*" + ext)
+            filtro.add_pattern("*" + ext.upper())
+        d.add_filter(filtro)
+        pasta = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS)
+        if pasta and os.path.isdir(pasta):
+            d.set_current_folder(pasta)
+        if d.run() == Gtk.ResponseType.ACCEPT:
+            self.abrir_alvos(d.get_filenames())
 
     def abrir_arquivo(self):
         d = Gtk.FileChooserNative(title="Abrir música, vídeo, pasta ou playlist", transient_for=self,

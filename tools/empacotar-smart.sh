@@ -30,7 +30,11 @@ done
 install -d -m755 "$R/usr/lib/systemd/user/graphical-session.target.wants"
 ln -s ../gurim-smart.service "$R/usr/lib/systemd/user/graphical-session.target.wants/gurim-smart.service"
 mkdir -p "$R/DEBIAN"
-echo /etc/ufw/applications.d/gurim-smart > "$R/DEBIAN/conffiles"
+printf '%s\n' /etc/ufw/applications.d/gurim-smart /etc/xdg/autostart/gurim-smart-preferencias.desktop > "$R/DEBIAN/conffiles"
+install -d -m755 "$R/usr/share/doc/gurim-smart"
+gzip -9nc "$P/tools/pacotes/gurim-smart.changelog" > "$R/usr/share/doc/gurim-smart/changelog.gz"
+sed "s/@NOME@/gurim-smart/" "$P/tools/pacotes/padrao.copyright" > "$R/usr/share/doc/gurim-smart/copyright"
+chmod 644 "$R"/usr/share/doc/gurim-smart/*
 cat > "$R/DEBIAN/control" <<CTL
 Package: gurim-smart
 Version: $V

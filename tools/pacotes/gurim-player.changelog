@@ -1,3 +1,13 @@
+gurim-player (1.1.3) stable; urgency=medium
+
+  * Aba Vídeo sempre visível, com botão para abrir um vídeo.
+  * Botão de tela cheia e botão de legenda junto dos controles.
+  * A escolha da legenda fica guardada; a tecla L também liga e desliga.
+  * Os controles continuam na tela ao trocar de aba com um vídeo aberto.
+  * Nomes das abas legíveis com vídeo aberto no tema claro.
+
+ -- Gurim OS <contato@gurimos.cloud>  Thu, 24 Dec 2026 12:00:00 -0300
+
 gurim-player (1.1.2) stable; urgency=medium
 
   * A moldura da janela usa a cor do tema do Player.

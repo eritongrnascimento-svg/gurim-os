@@ -8,15 +8,14 @@ Rotas (todas pareadas, ver gurim_smart_servico):
   GET  /v1/apps                programas abertos que o celular pode encerrar
 
 Regras de segurança:
-- Só um aparelho pareado, com os comandos ligados no Gurim Smart do PC ("comandos": false desliga por aparelho).
+- Só um aparelho pareado, com os comandos ligados explicitamente no Gurim Smart do PC (desligados por padrão).
 - Nada de comando livre: cada id é uma função daqui, sem texto vindo do celular na linha de comando
   (o texto da área de transferência entra pela entrada padrão do wl-copy).
 - Energia (reiniciar, desligar, sair, suspender): aviso no PC com "Cancelar" por ATRASO_ENERGIA segundos.
   Reiniciar e desligar passam pelo Plasma (org.kde.Shutdown): a sessão é salva como no menu.
 - Encerrar app: só processos do próprio usuário, fora da lista do que mantém a sessão de pé.
-- Nada que peça senha de administrador. "Atualizar pacotes" usa a ação system-update do PackageKit (sem senha
-  para o grupo sudo na sessão ativa) e segue as regras do Gurim Update: risco alto só se o celular pedir, nada
-  é removido. Versão nova do sistema (ISO) e apps fora do repositório continuam no Gurim Update do PC.
+- Atualizações não são executadas em segundo plano pelo serviço Smart. O celular pode pedir para abrir o Gurim
+  Update; a instalação continua na interface local, com a autorização de administrador do PC.
 """
 from __future__ import annotations
 
@@ -168,8 +167,6 @@ def _versao_gurim() -> str:
 GURIM_UPDATE = os.environ.get("GURIM_SMART_GURIM_UPDATE", "/usr/bin/gurim-update")
 _atual: dict = {"total": None, "quando": 0.0, "rodando": False, "grupos": [], "remover": [], "erro": None}
 _atual_trava = threading.Lock()
-_tarefa: dict = {"rodando": False, "etapa": "", "pct": None, "resultado": None, "quando": 0.0}
-_tarefa_trava = threading.Lock()
 
 
 def _ajudante(args: list[str], tempo: float, linha=None) -> tuple[int, str]:
@@ -209,7 +206,7 @@ def _guardar_levantamento(lev: dict) -> None:
 def atualizacoes(forcar: bool = False) -> dict:
     """Começa um levantamento em segundo plano (no máximo de hora em hora, ou já se forcar) e diz o que se sabe."""
     with _atual_trava:
-        if not _atual["rodando"] and not _tarefa["rodando"] and os.path.exists(GURIM_UPDATE) \
+        if not _atual["rodando"] and os.path.exists(GURIM_UPDATE) \
                 and (forcar or time.time() - _atual["quando"] > 3600):
             _atual["rodando"] = True
             threading.Thread(target=lambda: _guardar_levantamento(_levantar_lista(listas=forcar)), daemon=True).start()
@@ -219,102 +216,15 @@ def atualizacoes(forcar: bool = False) -> dict:
 def _resumo_atualizacoes() -> dict:
     grupos = [{"nome": g["nome"], "risco": g["risco"], "total": len(g["itens"]),
                "itens": [i[0] for i in g["itens"][:8]]} for g in _atual["grupos"]]
-    t = dict(_tarefa)
     return {"total": _atual["total"], "conferido_em": _atual["quando"] or None, "conferindo": _atual["rodando"],
-            "grupos": grupos, "erro": _atual["erro"],
-            "tarefa": {"rodando": t["rodando"], "etapa": t["etapa"], "pct": t["pct"], "resultado": t["resultado"],
-                       "quando": t["quando"] or None}}
+            "grupos": grupos, "erro": _atual["erro"], "tarefa": {"rodando": False}}
 
 
 def _conferir() -> dict:
     with _atual_trava:
         rodando = _atual["rodando"]
-    if _tarefa["rodando"]:
-        return {"ok": False, "msg": "O computador está atualizando agora. Espere terminar."}
     a = atualizacoes(forcar=not rodando)
     return {"ok": True, "msg": "Procurando atualizações no computador. A resposta aparece aqui.", "atualizacoes": a}
-
-
-APT_FORA = {"flatpak", "gurim"}       # grupos do Gurim Update que não são do APT
-
-
-def _pk_atualizar(nomes: list[str], etapa) -> tuple[bool, str]:
-    cod, saida = _ajudante(["--pk-atualizar", *nomes], 3 * 3600,
-                           lambda l: etapa(None, int(l[4:])) if l.startswith("pct ") and l[4:].isdigit() else None)
-    ultima = (saida.strip().splitlines() or [""])[-1]
-    return cod == 0, "" if cod == 0 else (ultima[5:] if ultima.startswith("erro ") else "o PackageKit não terminou")
-
-
-def _flatpak_atualizar() -> tuple[bool, str]:
-    r = _rodar(["flatpak", "update", "-y", "--noninteractive"], tempo=1800)
-    ok = bool(r) and r.returncode == 0
-    return ok, "" if ok else ((r.stderr.strip().splitlines() or ["falhou"])[-1] if r else "não respondeu")
-
-
-def _atualizar_tudo(com_alto: bool, quem: str) -> None:
-    def etapa(texto, pct=None):
-        with _tarefa_trava:
-            if texto is not None:
-                _tarefa["etapa"] = texto
-            _tarefa["pct"] = pct
-    feitos, ficaram, erros = [], [], []
-    try:
-        etapa("Procurando o que atualizar…")
-        lev = _levantar_lista(listas=True)
-        if lev.get("erro") and not lev.get("grupos"):
-            erros.append(lev["erro"])
-        apt, flatpak = [], False
-        for g in lev.get("grupos", []):
-            if g["id"] == "flatpak":
-                flatpak = True
-            elif g["id"] in APT_FORA:
-                continue
-            elif g["risco"] == "alto" and not com_alto:
-                ficaram.append(f"{g['nome']} ({len(g['itens'])})")
-            else:
-                apt += [i[0] for i in g["itens"]]
-        if apt and lev.get("remover"):
-            ficaram.append("Sistema: o apt removeria " + ", ".join(r[0] for r in lev["remover"][:5]))
-            apt = []
-        if apt:
-            etapa(f"Atualizando {len(apt)} pacote(s) do sistema…", 0)
-            ok, erro = _pk_atualizar(apt, etapa)
-            (feitos if ok else erros).append(f"Sistema: {len(apt)} pacote(s)" if ok else f"Sistema: {erro}")
-        if flatpak and shutil.which("flatpak"):
-            etapa("Atualizando os apps Flatpak…", None)
-            ok, erro = _flatpak_atualizar()
-            (feitos if ok else erros).append("Apps Flatpak" if ok else f"Flatpak: {erro}")
-        etapa("Conferindo o que sobrou…", None)
-        depois = _levantar_lista()
-        _guardar_levantamento(depois)
-        resto = [g for g in depois.get("grupos", []) if g["id"] == "gurim"]
-        if resto:
-            ficaram.append("Apps do Gurim fora do repositório (" + ", ".join(i[0] for i in resto[0]["itens"][:4])
-                           + "): pedem a senha no Gurim Update")
-    except Exception as e:                              # nunca deixa a tarefa presa em "rodando"
-        erros.append(f"Falhou: {e}")
-    if erros:
-        msg = "Não terminou: " + "; ".join(erros)
-    elif feitos:
-        msg = "Atualizado: " + ", ".join(feitos) + "."
-    else:
-        msg = "Nada para atualizar." if not ficaram else "Nada foi atualizado pelo celular."
-    if ficaram:
-        msg += " Ficou para o PC: " + "; ".join(ficaram) + "."
-    with _tarefa_trava:
-        _tarefa.update(rodando=False, etapa="", pct=None, quando=time.time(),
-                       resultado={"ok": not erros, "msg": msg, "feitos": feitos, "ficaram": ficaram, "erros": erros})
-    _avisar("Atualização pelo celular: " + ("concluída" if not erros else "com problemas"), f"A pedido de {quem}. {msg}")
-
-
-def _atualizar(valor, quem: str) -> dict:
-    with _tarefa_trava:
-        if _tarefa["rodando"]:
-            return {"ok": False, "msg": "Já está atualizando. O andamento aparece aqui."}
-        _tarefa.update(rodando=True, etapa="Começando…", pct=None, resultado=None)
-    com_alto = bool(valor.get("alto")) if isinstance(valor, dict) else False
-    threading.Thread(target=_atualizar_tudo, args=(com_alto, quem), daemon=True).start()
-    return {"ok": True, "msg": "Atualizando os pacotes do computador. O andamento aparece aqui.", "acompanhar": True}
 
 
 def estado() -> dict:
@@ -540,8 +450,8 @@ COMANDOS = {
                       lambda v, a, q: _conferir()),
     "abrir_update":  ("sistema", "Abrir o Gurim Update no PC", "download", False, lambda: bool(shutil.which("gurim-update")),
                       lambda v, a, q: _abrir(["gurim-update"], "Gurim Update aberto no computador: confirme lá com a sua senha.")),
-    "atualizar_pacotes": ("sistema", "Atualizar pacotes", "package", True, lambda: os.path.exists(GURIM_UPDATE),
-                      lambda v, a, q: _atualizar(v, q)),
+    "atualizar_pacotes": ("sistema", "Abrir Gurim Update no PC", "package", True, lambda: os.path.exists(GURIM_UPDATE),
+                      lambda v, a, q: _abrir([GURIM_UPDATE], "Gurim Update aberto no computador. Confirme a atualização lá com sua senha.")),
     "abrir_monitor": ("sistema", "Abrir o Gurim Monitor no PC", "chart", False, lambda: bool(shutil.which("gurim-monitor")),
                       lambda v, a, q: _abrir(["gurim-monitor"], "Gurim Monitor aberto no computador.")),
     "suspender":     ("energia", "Suspender", "moon", True, lambda: True, lambda v, a, q: energia("suspender", q)),
@@ -586,35 +496,6 @@ def _modo_levantar(listas: bool) -> None:
                      ensure_ascii=False))
 
 
-def _modo_pk_atualizar(nomes: list[str]) -> int:
-    """Atualiza só estes pacotes pelo PackageKit (system-update). Escreve "pct N" e, no fim, "ok" ou "erro texto"."""
-    import gi
-    gi.require_version("PackageKitGlib", "1.0")
-    from gi.repository import PackageKitGlib as PK
-    c = PK.Client()
-    querer = set(nomes)
-
-    def andamento(prog, tipo, *_):
-        if tipo == PK.ProgressType.PERCENTAGE and 0 <= prog.props.percentage <= 100:
-            print(f"pct {prog.props.percentage}", flush=True)
-    try:
-        sacola = c.get_updates(PK.FilterEnum.NONE, None, lambda *a: None, None).get_package_sack()
-        ids = [p.get_id() for p in sacola.get_array() if p.get_name() in querer]
-        if ids:
-            r = c.update_packages(1 << PK.TransactionFlagEnum.ONLY_TRUSTED, ids, None, andamento, None)
-            erro = r.get_error_code()
-            if erro:
-                print("erro " + erro.get_details().splitlines()[0][:200], flush=True)
-                return 1
-    except Exception as e:
-        print("erro " + str(getattr(e, "message", e)).splitlines()[0][:200], flush=True)
-        return 1
-    print("ok", flush=True)
-    return 0
-
-
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--levantar"]:
         _modo_levantar("--listas" in sys.argv)
-    elif sys.argv[1:2] == ["--pk-atualizar"]:
-        sys.exit(_modo_pk_atualizar(sys.argv[2:]))

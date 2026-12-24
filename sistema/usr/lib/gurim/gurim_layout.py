@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 
 LAYOUTS = {
@@ -106,7 +107,7 @@ def gravar_ilharc(valores):
     """Grava chaves no ilharc (KConfig simples, sem grupo), mantendo as outras; troca o arquivo inteiro."""
     linhas, vistas = [], set()
     if os.path.exists(ILHARC):
-        with open(ILHARC, encoding="utf-8") as f:
+        with open(ILHARC, encoding="utf-8", errors="surrogateescape") as f:
             for linha in f.read().splitlines():
                 chave = linha.split("=", 1)[0].strip()
                 if "=" in linha and chave in valores and not linha.startswith("["):
@@ -120,7 +121,9 @@ def gravar_ilharc(valores):
     linhas[i:i] = novas
     os.makedirs(os.path.dirname(ILHARC), exist_ok=True)
     tmp = ILHARC + ".gurim-tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    if os.path.lexists(tmp):   # sobra de uma troca interrompida, talvez de outro dono
+        os.unlink(tmp)
+    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write("\n".join(linhas) + "\n")
     os.replace(tmp, ILHARC)
 
@@ -142,7 +145,7 @@ def _ilha_guardada(layout):
 def ler_ilharc():
     valores = {}
     try:
-        with open(ILHARC, encoding="utf-8") as f:
+        with open(ILHARC, encoding="utf-8", errors="surrogateescape") as f:
             for linha in f.read().splitlines():
                 if linha.startswith("["):
                     break  # só as chaves sem grupo
@@ -167,7 +170,7 @@ def guardar_ilha(layout):
     os.makedirs(ESTADOS, exist_ok=True)
     tmp = _ilha_guardada(layout) + ".novo"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(valores, f, ensure_ascii=False, indent=1)
+        json.dump(valores, f, indent=1)
     os.replace(tmp, _ilha_guardada(layout))
     return True
 
@@ -183,7 +186,52 @@ def valores_da_ilha(layout):
     return valores
 
 
-def _aplicar_ilha(layout):
+def _ativa(servico):
+    return _cmd("systemctl", "--user", "is-active", servico)[1].strip() == "active"
+
+
+def _ilha_atenta():
+    """A Ilha acompanha o ~/.config (inotify). Sem vagas de vigia ao abrir, ela fica surda e o layout gravado
+    só valeria no próximo login. Na dúvida, True."""
+    pid = _cmd("systemctl", "--user", "show", "ilha.service", "-p", "MainPID", "--value")[1].strip()
+    try:
+        alvo = f"ino:{os.stat(os.path.dirname(ILHARC)).st_ino:x} "
+        pasta = f"/proc/{int(pid)}/fdinfo"
+        for n in os.listdir(pasta):
+            try:
+                with open(os.path.join(pasta, n), encoding="ascii", errors="replace") as f:
+                    if any(l.startswith("inotify ") and alvo in l for l in f):
+                        return True
+            except OSError:
+                continue
+        return False
+    except (OSError, ValueError):
+        return True
+
+
+def _garantir_ilha(reiniciar=False):
+    """Deixa a Ilha no ar, lendo o ajuste novo. Devolve "" ou o motivo de não dar."""
+    servico = "ilha.service"
+    if _cmd("systemctl", "--user", "show", servico, "-p", "LoadState", "--value")[1].strip() == "not-found":
+        return "o serviço da Gurim Shell não está instalado. Reinstale o pacote ilha pelo Gurim Update"
+    if not reiniciar and _ativa(servico) and _ilha_atenta():
+        return ""
+    # parada, desligada, travada por reinícios seguidos ou sem ver os ajustes: começa de novo
+    _cmd("systemctl", "--user", "unmask", servico)
+    _cmd("systemctl", "--user", "reset-failed", servico)
+    _cmd("systemctl", "--user", "restart", servico)
+    seguidas, fim = 0, time.time() + 12
+    while time.time() < fim:   # no ar por 2 s: não abriu e caiu logo em seguida
+        seguidas = seguidas + 1 if _ativa(servico) else 0
+        if seguidas >= 5:
+            return ""
+        time.sleep(0.5)
+    if sessao_x11():
+        return "a Gurim Shell só funciona na sessão Wayland. Escolha o visual padrão do Plasma"
+    return "a Gurim Shell não abriu. Reinicie o computador e tente de novo, ou escolha o visual padrão do Plasma"
+
+
+def _aplicar_ilha(layout, conferir=True):
     if layout not in ILHA_LAYOUT:
         return False, (f"O layout {LAYOUTS[layout][0]} não funciona com a Ilha (o Plank é só da sessão X11). "
                        "Escolha Gurim Mac ou Gurim 11.")
@@ -197,7 +245,13 @@ def _aplicar_ilha(layout):
     _tirar_paineis_do_plasma()
     gravar_ilharc(valores_da_ilha(layout))
     gravar("Layout", "Atual", layout)
+    if atual() != layout:
+        return False, "Não consegui gravar o layout: o arquivo ~/.config/gurimrc não aceita mudanças."
     gravar("Layout", "Aplicado", "true")
+    if conferir:
+        motivo = _garantir_ilha()
+        if motivo:
+            return False, f"O layout ficou gravado, mas {motivo}."
     _reaplicar_botoes(layout)
     plank(False)
     return True, f"Layout {LAYOUTS[layout][0]} aplicado na Ilha."
@@ -246,6 +300,19 @@ INTERVALO_VISUAL = 30   # segundos entre duas trocas de visual
 _TROCA = {"fd": None, "fundo": 0}
 
 
+def _anotar_erro(f, e):
+    import traceback
+    try:
+        os.makedirs(DADOS, exist_ok=True)
+        with open(os.path.join(DADOS, "layout-erros.log"), "a", encoding="utf-8", errors="replace") as r:
+            r.write(time.strftime("%Y-%m-%d %H:%M:%S ") + f.__name__ + "\n" + traceback.format_exc() + "\n")
+    except OSError:
+        pass
+    if isinstance(e, PermissionError) and e.filename:
+        return False, f"Não consegui trocar o layout: sem permissão para gravar em {e.filename}."
+    return False, f"Não consegui trocar o layout: {e}"
+
+
 def _uma_troca_por_vez(f):
     """Só uma troca de layout/visual por vez na sessão (app Layout, Boas-vindas, linha de comando):
     uma segunda chamada no meio devolve aviso em vez de remontar o painel por cima da primeira."""
@@ -261,8 +328,11 @@ def _uma_troca_por_vez(f):
             finally:
                 _TROCA["fundo"] -= 1
         pasta = os.environ.get("XDG_RUNTIME_DIR") or DADOS
-        os.makedirs(pasta, exist_ok=True)
-        fd = open(os.path.join(pasta, "gurim-layout-troca.lock"), "w")
+        try:
+            os.makedirs(pasta, exist_ok=True)
+            fd = open(os.path.join(pasta, "gurim-layout-troca.lock"), "w")
+        except OSError as e:
+            return _anotar_erro(f, e)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -271,6 +341,8 @@ def _uma_troca_por_vez(f):
         _TROCA["fundo"] = 1
         try:
             return f(*a, **k)
+        except Exception as e:  # quem chamou está com o aviso "Aguarde" aberto: sempre recebe resposta
+            return _anotar_erro(f, e)
         finally:
             _TROCA["fundo"] = 0
             fd.close()
@@ -325,12 +397,12 @@ def definir_visual(visual, layout=None, restaurar=False):
         gravar("Ilha", "Ligada", "true")
         _cmd("systemctl", "--user", "unmask", "ilha.service")
         alvo = escolhido or layout
-        ok, msg = _aplicar_ilha(alvo if alvo in ILHA_LAYOUT else "mac")
+        ok, msg = _aplicar_ilha(alvo if alvo in ILHA_LAYOUT else "mac", conferir=False)
         if not ok:
             return ok, msg
-        rc, saida = _cmd("systemctl", "--user", "restart", "ilha.service")
-        if rc != 0:
-            return False, f"A Gurim Shell não iniciou: {saida.strip()}"
+        motivo = _garantir_ilha(reiniciar=True)
+        if motivo:
+            return False, f"O visual moderno não entrou: {motivo}."
         _tecla_windows(True)
         aplicar_decoracao("shell")
         return True, "Visual moderno aplicado: Gurim Shell ligada."
@@ -381,9 +453,14 @@ def script_layout():
 
 def _cmd(*args, entrada=None, timeout=30):
     try:
-        r = subprocess.run(args, capture_output=True, text=True, input=entrada, timeout=timeout)
-        return r.returncode, (r.stdout or "").strip()
-    except (OSError, subprocess.TimeoutExpired) as e:
+        with tempfile.TemporaryFile() as saida:
+            r = subprocess.run(args, stdout=saida, stderr=subprocess.DEVNULL, timeout=timeout,
+                               **({"stdin": subprocess.DEVNULL} if entrada is None else {"input": entrada.encode()}))
+            saida.seek(0)
+            return r.returncode, saida.read().decode("utf-8", "replace").strip()
+    except subprocess.TimeoutExpired:
+        return 1, f"{os.path.basename(args[0])} não respondeu em {timeout} segundos"
+    except OSError as e:
         return 1, str(e)
 
 
@@ -470,24 +547,32 @@ def botoes_gtk(lado):
     for versao in ("gtk-3.0", "gtk-4.0"):
         caminho = os.path.join(CONFIG, versao, "settings.ini")
         try:
-            with open(caminho, encoding="utf-8") as f:
+            with open(caminho, encoding="utf-8", errors="surrogateescape") as f:
                 linhas = f.read().splitlines()
-        except OSError:
+        except FileNotFoundError:
             linhas = ["[Settings]"]
+        except OSError:
+            continue
         linhas = [l for l in linhas if not l.replace(" ", "").startswith("gtk-decoration-layout=")]
         if "[Settings]" not in linhas:
             linhas.insert(0, "[Settings]")
         linhas.insert(linhas.index("[Settings]") + 1, "gtk-decoration-layout=" + valor)
-        os.makedirs(os.path.dirname(caminho), exist_ok=True)
-        with open(caminho, "w", encoding="utf-8") as f:
-            f.write("\n".join(linhas) + "\n")
+        try:
+            os.makedirs(os.path.dirname(caminho), exist_ok=True)
+            with open(caminho, "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.write("\n".join(linhas) + "\n")
+        except OSError:   # arquivo de um tema só de leitura ou de outro dono: fica como está
+            pass
     xs = os.path.join(CONFIG, "xsettingsd", "xsettingsd.conf")
     if os.path.isfile(xs):
-        with open(xs, encoding="utf-8") as f:
-            linhas = [l for l in f.read().splitlines() if not l.startswith("Gtk/DecorationLayout ")]
-        linhas.append('Gtk/DecorationLayout "%s"' % valor)
-        with open(xs, "w", encoding="utf-8") as f:
-            f.write("\n".join(linhas) + "\n")
+        try:
+            with open(xs, encoding="utf-8", errors="surrogateescape") as f:
+                linhas = [l for l in f.read().splitlines() if not l.startswith("Gtk/DecorationLayout ")]
+            linhas.append('Gtk/DecorationLayout "%s"' % valor)
+            with open(xs, "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.write("\n".join(linhas) + "\n")
+        except OSError:
+            return
         _cmd("pkill", "-HUP", "-u", str(os.getuid()), "-x", "xsettingsd")
 
 
@@ -614,7 +699,13 @@ def _reiniciar_plasmashell(antes):
                           capture_output=True).returncode != 0:
             break
         time.sleep(0.2)
-    antes()
+    try:
+        antes()
+    finally:
+        _subir_plasmashell(servico)
+
+
+def _subir_plasmashell(servico):
     if servico:
         _cmd("systemctl", "--user", "reset-failed", "plasma-plasmashell.service")
         _cmd("systemctl", "--user", "start", "plasma-plasmashell.service")
@@ -933,6 +1024,8 @@ def restaurar_estado(layout, origem=None):
             shutil.copytree(os.path.join(origem, "plank"), os.path.join(CONFIG, "plank"))
 
     _reiniciar_plasmashell(copiar)
+    if not _esperar_plasmashell():
+        return False, "Os seus ajustes voltaram, mas o painel do Plasma não abriu. Saia da sessão e entre de novo."
     return True, f"Layout {LAYOUTS[layout][0]} com os seus ajustes."
 
 
@@ -973,13 +1066,16 @@ def aplicar(layout, restaurar=False):
 def _aplicar_padrao(layout):
     gravar("Layout", "Atual", layout)
     if not _esperar_plasmashell():
-        return False, "O painel do Plasma não respondeu. Espere alguns segundos e aplique de novo."
+        _reiniciar_plasmashell(lambda: None)   # travado ou fechado: abre de novo e tenta uma vez
+        if not _esperar_plasmashell():
+            return False, "O painel do Plasma não respondeu. Saia da sessão, entre de novo e aplique o layout."
     # montar os painéis leva alguns segundos com o plasmashell ocupado: prazo folgado
     rc, saida = _cmd(qdbus(), "org.kde.plasmashell", "/PlasmaShell",
                      "org.kde.PlasmaShell.evaluateScript", script_layout(), timeout=120)
     global ULTIMA_SAIDA
     ULTIMA_SAIDA = saida
-    if rc != 0 or "painéis 0" in saida or "gurim: painéis" not in saida:
+    feitos = re.search(r"gurim: pain\S*is (\d+)", saida)   # sem UTF-8 na sessão o "é" chega trocado
+    if rc != 0 or not feitos or feitos.group(1) == "0":
         return False, f"o Plasma não montou o layout: {saida}"
     gravar("Layout", "Aplicado", "true")
     _reaplicar_botoes(layout)
@@ -1088,6 +1184,7 @@ def tem_configuracao_usuario(layout):
         or tem_estado(layout)
 
 
+@_uma_troca_por_vez
 def restaurar_usuario(layout):
     """Botão "Restaurar configuração do usuário": volta a última configuração do usuário nesse
     layout (a de antes do padrão do Gurim, se ele foi aplicado por cima). Devolve (ok, mensagem)."""
@@ -1167,6 +1264,7 @@ def meus_layouts():
     return lista
 
 
+@_uma_troca_por_vez
 def aplicar_meu_layout(slug):
     import json
     pasta = os.path.join(SALVOS, slug)
@@ -1268,6 +1366,9 @@ def perguntar_restaurar(janela, layout):
     return {1: True, 2: False}.get(r)
 
 
+AGUARDE_LONGO = 45   # segundos até o aviso deixar a pessoa fechá-lo
+
+
 def janela_aguarde(janela, titulo, texto=None):
     """Enquanto uma troca de layout ou de visual roda: uma janela por cima do app, que não deixa clicar
     de novo e explica que a barra some por uns segundos. Devolve a janela; quem chamou a fecha
@@ -1304,6 +1405,9 @@ def janela_aguarde(janela, titulo, texto=None):
     tempo = Gtk.Label(label="", xalign=0)
     tempo.get_style_context().add_class("tempo")
     caixa.pack_start(tempo, False, False, 0)
+    fechar = Gtk.Button(label="Fechar este aviso", halign=Gtk.Align.END, no_show_all=True)
+    fechar.connect("clicked", lambda *_a: w.hide())   # quem chamou ainda o destrói quando a troca acabar
+    caixa.pack_start(fechar, False, False, 0)
     for c in (linha, rot, corpo, tempo):
         c.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     w.add(caixa)
@@ -1312,7 +1416,12 @@ def janela_aguarde(janela, titulo, texto=None):
     def tique():
         if not w.get_realized() and w.in_destruction():
             return False
-        tempo.set_text(f"{int(time.time() - inicio)} S")
+        passou = int(time.time() - inicio)
+        tempo.set_text(f"{passou} S")
+        if passou >= AGUARDE_LONGO and not fechar.get_visible():
+            corpo.set_text("Está demorando mais do que o normal. Você pode fechar este aviso e continuar usando o "
+                           "computador: a troca segue e o resultado aparece no aplicativo.")
+            fechar.show()
         return True
     fonte = GLib.timeout_add(1000, tique)
     w.connect("destroy", lambda *_a: GLib.source_remove(fonte))
@@ -1439,7 +1548,7 @@ def botoes_seguem_janela():
         return True
 
 
-def definir_botoes(seguir):
+def definir_botoes_dos_programas(seguir):
     os.makedirs(os.path.dirname(PREF_ICONES), exist_ok=True)
     with open(PREF_ICONES + ".novo", "w", encoding="utf-8") as f:
         json.dump({"controles": "janela" if seguir else "pacote"}, f)

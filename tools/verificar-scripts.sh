@@ -41,5 +41,6 @@ grep -lrI $'\r' hooks config build.sh tools/*.sh sistema apps 2>/dev/null | grep
 for f in $(grep -rlI $'^\xEF\xBB\xBF' hooks config build.sh tools sistema apps 2>/dev/null); do
     echo "FALHA BOM: $f"; falhas=$((falhas + 1))
 done
+python3 -I tools/conferir-nomes-repetidos.py sistema sistema-live apps apps-colaborador || falhas=$((falhas + 1))
 echo "verificação concluída: $falhas falha(s)"
 exit $falhas

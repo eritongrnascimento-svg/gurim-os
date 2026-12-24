@@ -1,3 +1,14 @@
+gurim-comum (1.0.1) stable; urgency=high
+
+  * A troca de layout volta a funcionar: ela parava com erro no fim e o aviso
+    "Aguarde" não fechava.
+  * O lado dos botões das janelas volta a ser aplicado.
+  * Se a Ilha estiver parada, ela volta sozinha ao aplicar um layout.
+  * Quando algo impede a troca, o aplicativo diz o que foi.
+  * O aviso pode ser fechado se a troca demorar.
+
+ -- Gurim OS <contato@gurimos.cloud>  Thu, 24 Dec 2026 12:00:00 -0300
+
 gurim-comum (1.0.0) stable; urgency=medium
 
   * Primeira versão do pacote: aparência comum dos aplicativos do Gurim,
