@@ -35,6 +35,8 @@ for f in "$R"/usr/share/kio/servicemenus/*.desktop; do [[ ! -f $f ]] || chmod 75
 find "$R" -name __pycache__ -type d -prune -exec rm -rf {} +
 find "$R" -path "$R/DEBIAN" -prune -o -type d -exec chmod 755 {} +; find "$R" -path "$R/DEBIAN" -prune -o -type f -exec chmod go-w {} +
 chmod 644 "$doc/copyright" "$doc"/changelog*.gz 2>/dev/null || true
-tam=$(du -sk --exclude=DEBIAN "$R" | cut -f1); sed -i '/^Installed-Size:/d' "$R/DEBIAN/control"; sed -i "/^Architecture:/a Installed-Size: $tam" "$R/DEBIAN/control"
+tam=$(find "$R" -path "$R/DEBIAN" -prune -o -type f -printf '%s\n' | awk '{t += int(($1 + 1023) / 1024)} END {print t + 0}')   # não depende do disco
+sed -i '/^Installed-Size:/d' "$R/DEBIAN/control"; sed -i "/^Architecture:/a Installed-Size: $tam" "$R/DEBIAN/control"
 (cd "$R"; find . -path ./DEBIAN -prune -o -type f -printf '%P\n' | LC_ALL=C sort | grep -vxFf <(sed 's|^/||' DEBIAN/conffiles 2>/dev/null; echo /) | tr '\n' '\0' | xargs -0 md5sum) > "$T/m"; mv "$T/m" "$R/DEBIAN/md5sums"; chmod 644 "$R/DEBIAN/md5sums" "$R/DEBIAN/control"
-SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1797915600} dpkg-deb --root-owner-group -Zxz --build "$R" "$O/${n}_${v}_${a}.deb" >/dev/null; echo "${n}_${v}_${a}.deb"
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1797915600}; find "$R" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +   # mesma fonte, mesmo arquivo
+dpkg-deb --root-owner-group -Zxz --build "$R" "$O/${n}_${v}_${a}.deb" >/dev/null; echo "${n}_${v}_${a}.deb"
