@@ -432,7 +432,7 @@ def interface():
 
         def mudar_botoes(self, seguir):
             import threading
-            threading.Thread(target=lambda: GLib.idle_add(self.estado_icones.set_text, gl.definir_botoes(seguir)[1]),
+            threading.Thread(target=lambda: GLib.idle_add(self.estado_icones.set_text, gl.definir_botoes_dos_programas(seguir)[1]),
                              daemon=True).start()
 
         def mudar_icones(self, ident):
@@ -661,8 +661,11 @@ def interface():
                                        else "Aguarde a troca de visual")
 
             def tarefa():
-                ok, msg = (gl.aplicar(escolhido, restaurar=restaurar) if mesmo
-                           else gl.aplicar_com_visual(visual, escolhido, restaurar=restaurar))
+                try:
+                    _ok, msg = (gl.aplicar(escolhido, restaurar=restaurar) if mesmo
+                                else gl.aplicar_com_visual(visual, escolhido, restaurar=restaurar))
+                except Exception as e:  # o aviso "Aguarde" fecha aconteça o que acontecer
+                    msg = f"Não consegui trocar o layout: {e}"
 
                 def fim():
                     espera.destroy()

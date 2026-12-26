@@ -33,6 +33,7 @@ import secrets
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import threading
 import time
@@ -40,7 +41,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSAO = "1.4.4"
+VERSAO = "1.4.6"
 RECURSOS = ["arquivos", "caixa", "esperar", "comandos", "ia", "webcam"]
 ESPERA_MAX = 55
 _novidade_caixa = threading.Condition()
@@ -73,6 +74,10 @@ def pasta_recebidos() -> Path:
             d = ""
         p = Path(d or os.path.expanduser("~/Downloads")) / "Gurim Smart"
     p.mkdir(parents=True, exist_ok=True)
+    # até a 1.4.5 esta pasta podia nascer trancada (0600): devolve a entrada ao dono, sem mexer no resto
+    modo = p.stat()
+    if modo.st_uid == os.getuid() and stat.S_IMODE(modo.st_mode) == 0o600:
+        os.chmod(p, 0o700)
     return p
 
 
@@ -147,7 +152,7 @@ def aparelhos() -> dict:
 
 
 def ligar_comandos(aparelho: str, sim: bool) -> None:
-    """Liga/desliga o controle do PC por este celular (padrão: ligado)."""
+    """Liga/desliga o controle do PC por este celular (padrão: desligado)."""
     with _trava():
         ap = aparelhos()
         if aparelho in ap:
@@ -156,7 +161,7 @@ def ligar_comandos(aparelho: str, sim: bool) -> None:
 
 
 def ligar_chave(aparelho: str, chave: str, sim: bool) -> None:
-    """Chaves por aparelho: "comandos" (padrão ligado), "ia" e "ia_instrucoes" (padrão desligado)."""
+    """Chaves por aparelho: "comandos", "ia" e "ia_instrucoes" (todas desligadas por padrão)."""
     if chave not in ("comandos", "ia", "ia_instrucoes"):
         raise ValueError(chave)
     with _trava():
@@ -212,7 +217,8 @@ def parear(aparelho: str, nome: str, prova_recebida: str, imp: str) -> dict | No
         (pasta_dados() / "pareamento.json").unlink()
         token = secrets.token_urlsafe(32)
         ap = aparelhos()
-        ap[aparelho] = {"nome": nome[:60] or "Celular", "token": _hash(token), "pareado_em": time.time(), "visto_em": time.time()}
+        ap[aparelho] = {"nome": nome[:60] or "Celular", "token": _hash(token), "pareado_em": time.time(),
+                        "visto_em": time.time(), "comandos": False}
         _gravar_json("aparelhos.json", ap)
     _avisar("Celular pareado", f"{nome or 'Celular'} agora troca arquivos com este computador.")
     return {"token": token}
@@ -412,7 +418,7 @@ class Pedido(BaseHTTPRequestHandler):
         self._erro(404, "Endereço desconhecido.")
 
     def _comandos_ligados(self, ap: str) -> bool:
-        if aparelhos().get(ap, {}).get("comandos", True):
+        if aparelhos().get(ap, {}).get("comandos", False):
             return True
         self._erro(403, "Os comandos pelo celular estão desligados no Gurim Smart do computador.")
         return False

@@ -1,0 +1,17 @@
+gurim-smart (1.4.6) stable; urgency=high
+
+  * License the computer side under GPL-3.0-or-later.
+  * Fix the received files folder being created without access permission,
+    which made the computer refuse files from the phone. Folders already
+    affected are repaired.
+
+ -- Gurim OS <contato@gurimos.cloud>  Thu, 24 Dec 2026 12:50:00 -0300
+
+gurim-smart (1.4.5) stable; urgency=high
+
+  * Remote commands from the phone are off by default and must be enabled
+    for each paired device in Gurim Smart on the computer.
+  * The phone no longer installs updates: it only opens Gurim Update on the
+    computer, which asks for the administrator password.
+
+ -- Gurim OS <contato@gurimos.cloud>  Mon, 21 Dec 2026 23:10:00 -0300

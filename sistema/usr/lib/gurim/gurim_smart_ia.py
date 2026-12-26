@@ -321,11 +321,9 @@ def servir_soquete(parar: threading.Event) -> None:
     except FileNotFoundError:
         pass
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    antes = os.umask(0o177)
-    try:
-        s.bind(str(alvo))
-    finally:
-        os.umask(antes)
+    # sem os.umask: ele vale para o programa inteiro e trancava pastas criadas no mesmo instante.
+    # A pasta do soquete já é só do usuário (0700).
+    s.bind(str(alvo))
     os.chmod(alvo, 0o600)
     s.listen(16)
     s.settimeout(1)
