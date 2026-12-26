@@ -41,10 +41,11 @@ gi.require_version("Gst", "1.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gst, Gtk, Pango  # noqa: E402
 import gurim_aparencia as AP  # noqa: E402  (depois das versões do GTK)
+import gurim_player_midia as midia  # noqa: E402
 
 APP_ID = "io.github.gurim.Player"
 NOME = "Gurim Player"
-VERSAO = "1.1.3"
+VERSAO = "1.1.4"
 
 # Temas: (fundo, fundo2, texto, destaque, destaque2). "gaturamo" é o pássaro do Gurim:
 # azul-marinho profundo com o peito amarelo.
@@ -157,6 +158,7 @@ def css_tema(chave, destaque=None):
 .gp .tocando-agora {{ color: {d1}; font-weight: 700; }}
 .gp .vazio {{ color: alpha({txt}, 0.6); font-size: 11pt; }}
 .gp .eq-banda scale trough {{ min-width: 4px; }}
+.gp .detalhe {{ padding: 12px 14px; }}
 .gp switch:checked {{ background-color: {d1}; }}
 .gp .video-fundo {{ background-color: black; }}
 .gp.modo-video {{ background-image: none; background-color: #050608; }}
@@ -689,6 +691,124 @@ class Mpris:
 
 
 # =========================================================================== janela
+class Detalhes(Gtk.Dialog):
+    """Especificações da mídia, em duas colunas: o arquivo e a reprodução à esquerda, as faixas à direita."""
+
+    def __init__(self, janela):
+        super().__init__(title="Detalhes da mídia", transient_for=janela, modal=False, use_header_bar=True)
+        self.janela, self.segue, self.faixa, self.secoes, self.vez = janela, True, None, [], 0
+        self.set_visual(janela.get_screen().get_system_visual())     # opaco, como o equalizador
+        for c in ("gp", "opaco"):
+            self.get_style_context().add_class(c)
+        self.b_copiar = Gtk.Button(label="Copiar", sensitive=False, valign=Gtk.Align.CENTER)
+        self.b_copiar.get_style_context().add_class("chip")
+        self.b_copiar.connect("clicked", self._copiar)
+        self.get_header_bar().pack_start(self.b_copiar)
+        self.colunas = [Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.START) for _ in range(2)]
+        self.par = Gtk.Box(spacing=14, homogeneous=True, margin=16)
+        for c in self.colunas:
+            self.par.pack_start(c, True, True, 0)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        rol.add(self.par)
+        self.get_content_area().add(rol)
+        self.set_default_size(940, 500)
+        self.connect("key-press-event", lambda _w, ev: ev.keyval in (Gdk.KEY_i, Gdk.KEY_I) and (self.destroy(), True)[1])
+        relogio = GLib.timeout_add(1000, self._agora)
+        self.connect("destroy", lambda *_: GLib.source_remove(relogio))
+        self.agora = None
+        self.show_all()
+
+    def mostrar(self, faixa):
+        if faixa is self.faixa and self.secoes:
+            return
+        self.faixa, self.vez = faixa, self.vez + 1
+        self._desenhar([])
+        if not faixa:
+            self._desenhar([("Nada tocando", [("", "Abra um arquivo para ver os detalhes.")])])
+        elif faixa.get("radio"):
+            r = faixa["radio"]
+            self._desenhar([("Rádio", [(n, v) for n, v in (("Nome", r.get("nome")), ("Serviço", r.get("servico")), ("Endereço", r.get("url"))) if v])])
+        else:
+            vez = self.vez
+            self._desenhar([("Arquivo", [("Nome", os.path.basename(faixa["caminho"])), ("", "Lendo as especificações…")])])
+            em_segundo_plano(midia.analisar, lambda r, e: self._pronto(vez, r, e), faixa["caminho"])
+
+    def _pronto(self, vez, secoes, erro):
+        if vez != self.vez or self.janela.detalhes is not self:      # trocou de faixa ou fechou no meio
+            return
+        if erro:
+            secoes = [("Arquivo", [("Nome", os.path.basename(self.faixa["caminho"])),
+                                   ("Pasta", os.path.dirname(self.faixa["caminho"])),
+                                   ("", "Não consegui ler as especificações deste arquivo.")])]
+        self._desenhar(secoes)
+
+    def _desenhar(self, secoes):
+        self.secoes, self.agora = secoes, None
+        self.b_copiar.set_sensitive(bool(secoes))
+        for c in self.colunas:
+            c.foreach(lambda w: w.destroy())
+        for titulo, linhas in secoes:
+            self._cartao(self.colunas[titulo.split()[0] in ("Vídeo", "Áudio", "Legendas")], titulo, linhas)
+        self._agora()
+
+    def _cartao(self, coluna, titulo, linhas):
+        cartao = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
+        cartao.get_style_context().add_class("card")
+        cartao.get_style_context().add_class("detalhe")
+        cartao.pack_start(rotulo(titulo, "mono"), False, False, 0)
+        grade = Gtk.Grid(row_spacing=5, column_spacing=14)
+        self._linhas(grade, linhas)
+        cartao.pack_start(grade, False, False, 0)
+        coluna.pack_start(cartao, False, False, 0)
+        cartao.show_all()
+        return grade
+
+    @staticmethod
+    def _linhas(grade, linhas):
+        grade.foreach(lambda w: w.destroy())
+        for i, (nome, valor) in enumerate(linhas):
+            n = rotulo(nome, "suave")
+            n.set_valign(Gtk.Align.START)
+            v = rotulo(valor, "", wrap=True)
+            v.set_selectable(True)
+            v.set_can_focus(False)
+            v.set_hexpand(True)
+            v.set_max_width_chars(34)
+            if nome:
+                grade.attach(n, 0, i, 1, 1)
+            grade.attach(v, 1 if nome else 0, i, 1 if nome else 2, 1)
+        grade.show_all()
+
+    def _tocando_agora(self):
+        """Só vale quando a faixa mostrada é a que está aberta no motor."""
+        if not self.faixa or self.faixa is not self.janela.atual() or not self.janela.motor.uri:
+            return []
+        m = self.janela.motor
+        linhas = (midia.fluxo(m.play) if self.faixa.get("radio") else []) + midia.tocando(m.play)
+        if m.tem_video:
+            a = m.tela_video.get_allocation()
+            k = m.tela_video.get_scale_factor()
+            linhas.append(("Área na tela", f"{a.width * k} × {a.height * k}"))
+        return linhas
+
+    def _agora(self):
+        linhas = self._tocando_agora()
+        if self.secoes and linhas and linhas != getattr(self.agora, "linhas", None):
+            if self.agora:
+                self._linhas(self.agora, linhas)
+            else:
+                self.agora = self._cartao(self.colunas[bool(self.faixa.get("radio"))], "Tocando agora", linhas)
+            self.agora.linhas = linhas
+        return True
+
+    def _copiar(self, b):
+        agora = self._tocando_agora()
+        area = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        area.set_text(midia.texto(self.secoes + ([("Tocando agora", agora)] if agora else [])), -1)
+        b.set_label("Copiado")
+        GLib.timeout_add(1500, lambda: (self.janela.detalhes is self and b.set_label("Copiar"), False)[1])
+
+
 class Player(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title=NOME)
@@ -703,6 +823,7 @@ class Player(Gtk.ApplicationWindow):
         self.radio_atual = None
         self.arrastando = False
         self.filtro_bib = None
+        self.detalhes = None
         self.em_video = False          # a janela está no modo player de vídeo
         self.cheia = False
         self.minimizada = False
@@ -1344,6 +1465,10 @@ class Player(Gtk.ApplicationWindow):
         barra.pack_start(centro, True, True, 0)
 
         direita = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        self.b_detalhes = botao_icone("help-about-symbolic", "Detalhes da mídia: abra um arquivo")
+        self.b_detalhes.set_sensitive(False)
+        self.b_detalhes.connect("clicked", lambda *_: self.abrir_detalhes())
+        direita.pack_start(self.b_detalhes, False, False, 0)
         direita.pack_start(Gtk.Image.new_from_icon_name("audio-volume-high-symbolic", Gtk.IconSize.BUTTON), False, False, 0)
         self.volume = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.02)
         self.volume.set_draw_value(False)
@@ -1405,6 +1530,10 @@ class Player(Gtk.ApplicationWindow):
 
     def _mostrar_atual(self):
         f = self.atual()
+        self.b_detalhes.set_sensitive(bool(f))
+        self.b_detalhes.set_tooltip_text("Detalhes da mídia (I)" if f else "Detalhes da mídia: abra um arquivo")
+        if self.detalhes and self.detalhes.segue:
+            self.detalhes.mostrar(f)
         if not f:
             self.l_titulo.set_text("Nada tocando")
             self.l_artista.set_text("Escolha uma música na Biblioteca ou uma rádio")
@@ -1592,6 +1721,9 @@ class Player(Gtk.ApplicationWindow):
             return True
         if ev.keyval in (Gdk.KEY_l, Gdk.KEY_L) and self.em_video:
             self.alternar_legendas()
+            return True
+        if ev.keyval in (Gdk.KEY_i, Gdk.KEY_I) and not ev.state & Gdk.ModifierType.CONTROL_MASK and self.atual():
+            self.abrir_detalhes()
             return True
         if ev.keyval == Gdk.KEY_Escape and self.cheia:
             self.unfullscreen()
@@ -1837,6 +1969,7 @@ class Player(Gtk.ApplicationWindow):
         pl = Gtk.MenuItem(label="Adicionar à playlist")
         pl.set_submenu(sub)
         menu.append(pl)
+        item("Detalhes da mídia…", lambda: self.abrir_detalhes(f))
         item("Abrir a pasta", lambda: Gio.AppInfo.launch_default_for_uri(
             Gio.File.new_for_path(os.path.dirname(f["caminho"])).get_uri(), None))
         menu.show_all()
@@ -2149,6 +2282,18 @@ class Player(Gtk.ApplicationWindow):
         d.connect("delete-event", lambda *_: (sv.gravar_config(self.cfg), False)[1])
         d.set_default_size(560, 330)
         d.show_all()
+
+    def abrir_detalhes(self, faixa=None):
+        """Janela com as especificações: da faixa pedida ou, sem faixa, sempre da que está tocando."""
+        f = faixa or self.atual()
+        if not f:
+            return
+        if not self.detalhes:
+            self.detalhes = Detalhes(self)
+            self.detalhes.connect("destroy", lambda *_: setattr(self, "detalhes", None))
+        self.detalhes.segue = faixa is None
+        self.detalhes.mostrar(f)
+        self.detalhes.present()
 
     # ------------------------------------------------------------ abrir, aviso, sair
     def abrir_alvos(self, alvos):

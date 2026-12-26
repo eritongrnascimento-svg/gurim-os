@@ -9,7 +9,7 @@ S=$P/sistema
 V=$(sed -nE 's/^VERSAO = "([^"]+)"/\1/p' "$S/usr/bin/gurim-player")
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/gurim-player.XXXX"); trap 'rm -rf "$T"' EXIT
 R=$T/gurim-player
-for f in usr/bin/gurim-player:755 usr/lib/gurim/gurim_player_servicos.py:644 \
+for f in usr/bin/gurim-player:755 usr/lib/gurim/gurim_player_servicos.py:644 usr/lib/gurim/gurim_player_midia.py:644 \
          usr/share/applications/io.github.gurim.Player.desktop:644 \
          usr/share/icons/hicolor/scalable/apps/gurim-player.svg:644; do
     install -Dm"${f##*:}" "$S/${f%:*}" "$R/${f%:*}"
