@@ -2,7 +2,7 @@
 # Gera o .deb da Ilha (Gurim Shell) para o gurim-apt, igual ao do hook 70, a partir de
 # ../../Gurim Shell/ilha-gurim. Assim a Ilha se atualiza pelo Gurim Update (que lê o apt).
 # Uso: bash tools/empacotar-ilha.sh [diretório-de-saída]
-# → ilha_<versão>~<REV>_amd64.deb (REV=gurim8 por padrão para o próximo lançamento da Shell)
+# → ilha_<versão>~<REV>_amd64.deb (REV=gurim10 por padrão para o próximo lançamento da Shell)
 # Compila no host: precisa das mesmas dependências de compilação do hook 70.
 set -euo pipefail
 P=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -28,17 +28,17 @@ cp "$I/LICENSE" "$I/README.md" "$D/usr/share/doc/ilha/"
 cp "$I/src/desenho/fontes/LICENSE.txt" "$D/usr/share/doc/ilha/LICENSE-Inter.txt"
 cp "$I/src/icones/fluent/LICENSE" "$D/usr/share/doc/ilha/LICENSE-Fluent.txt"
 
-REV=${REV:-gurim8}
+REV=${REV:-gurim10}
 versao=$(sed -nE 's/^project\(ilha VERSION ([0-9.]+).*/\1/p' "$I/CMakeLists.txt")
 mkdir -p "$D/DEBIAN" "$B/debian"
 cat > "$D/usr/share/doc/ilha/changelog" <<EOF
 ilha (${versao}~${REV}) stable; urgency=medium
 
-  * Menos CPU em segundo plano: a vigia da câmera confere só quem já a usa.
-  * O medidor de som descansa no silêncio e acorda com o som.
-  * Informações do sistema abre o aplicativo do Gurim.
+  * Menu global: mostra os menus do DaVinci Resolve e de outros programas X11.
+  * Menu global: menus longos usam todo o espaço livre; o que não cabe fica no "»".
+  * O programa não guarda mais o caminho da pasta em que foi compilado.
 
- -- Gurim OS <contato@gurimos.cloud>  $(date -R)
+ -- Gurim OS <contato@gurimos.cloud>  $(date -R -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}")
 EOF
 gzip -n -9 "$D/usr/share/doc/ilha/changelog"
 cat > "$D/usr/share/doc/ilha/copyright" <<'EOF'
