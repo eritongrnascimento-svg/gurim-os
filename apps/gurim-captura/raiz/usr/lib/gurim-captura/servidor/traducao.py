@@ -1,7 +1,7 @@
 """Tradução no próprio computador, no estilo do Firefox.
 
 O app lista os idiomas. A rede só entra quando a pessoa pede para baixar um.
-O texto traduzido não sai da máquina. O motor fica num Python 3.10 separado.
+O texto traduzido não sai da máquina. O motor é o gurim-tradutor (Bergamot), que vem no pacote.
 """
 from __future__ import annotations
 
@@ -17,8 +17,7 @@ from pathlib import Path
 
 CDN = "https://firefox-settings-attachments.cdn.mozilla.net/"
 BASE = Path.home() / ".local/share/gurim-captura/traducao"
-PYTHON = BASE / ".venv" / "bin" / "python"
-WORKER = Path(__file__).with_name("traducao_worker.py")
+MOTOR = Path(__file__).resolve().parent.parent / "motor" / "gurim-tradutor"
 CATALOGO = Path(__file__).with_name("catalogo_bergamot.json")
 _CODIGO = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z]+)?$")
 _NOME_ARQUIVO = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -88,6 +87,7 @@ NOMES = {
 
 _trava = threading.Lock()
 _proc: subprocess.Popen | None = None
+_carregados: list[str] = []
 _catalogo: dict | None = None
 
 
@@ -217,11 +217,15 @@ def idiomas_instalados() -> list[tuple[str, str]]:
     return prontos
 
 
-def interpretar_resposta(linha: str) -> str:
-    dados = json.loads(linha)
-    if dados.get("erro"):
-        raise RuntimeError(str(dados["erro"]))
-    return str(dados.get("texto") or "")
+def _ler_resposta(proc: subprocess.Popen) -> str:
+    assert proc.stdout is not None
+    cabeca = proc.stdout.readline().split()
+    if len(cabeca) != 2:
+        raise RuntimeError("O tradutor fechou antes de responder.")
+    corpo = proc.stdout.read(int(cabeca[1])).decode("utf-8", "replace")
+    if cabeca[0] != b"OK":
+        raise RuntimeError(corpo or "O tradutor falhou.")
+    return corpo
 
 
 def _sha256(caminho: Path) -> str:
@@ -304,33 +308,11 @@ def remover_idioma(codigo: str) -> None:
             shutil.rmtree(pasta)
 
 
-def _ambiente() -> dict[str, str]:
-    env = os.environ.copy()
-    env["PYTHONUNBUFFERED"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    return env
-
-
 def _abrir() -> subprocess.Popen:
-    if not PYTHON.is_file():
-        raise RuntimeError("O motor de tradução ainda não está instalado.")
-    proc = subprocess.Popen(
-        [str(PYTHON), str(WORKER)],
-        cwd=str(BASE),
-        env=_ambiente(),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-    )
-    assert proc.stdout is not None
-    linha = proc.stdout.readline()
-    if proc.poll() is not None or not linha:
-        raise RuntimeError("O tradutor não iniciou.")
-    dados = json.loads(linha)
-    if dados.get("erro"):
-        raise RuntimeError(str(dados["erro"]))
+    if not os.access(MOTOR, os.X_OK):
+        raise RuntimeError("O motor de tradução não está instalado.")
+    proc = subprocess.Popen([str(MOTOR)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    _ler_resposta(proc)
     return proc
 
 
@@ -352,29 +334,27 @@ def traduzir(texto: str, de: str, para: str) -> str:
             falta = origem if origem != "en" else destino
             raise RuntimeError(f"Baixe {nome(falta)} em Idiomas antes de traduzir.")
         caminhos.append(str(pasta_par(origem, destino) / "config.yml"))
+    dados = texto.encode("utf-8")
+    if len(dados) > 1 << 20:
+        raise RuntimeError("O texto é grande demais para traduzir de uma vez.")
+    global _carregados
+    if _carregados != caminhos:
+        encerrar()                  # o motor não devolve a memória do modelo antigo: outro par, outro processo
+        _carregados = caminhos
     proc = _motor()
-    assert proc.stdin is not None and proc.stdout is not None
-    pedido = json.dumps({"op": "traduzir", "texto": texto, "modelos": caminhos}, ensure_ascii=False)
+    assert proc.stdin is not None
     with _trava:
-        proc.stdin.write(pedido + "\n")
-        proc.stdin.flush()
-        linha = proc.stdout.readline()
-    if not linha:
-        raise RuntimeError("O tradutor fechou antes de responder.")
-    return interpretar_resposta(linha)
+        try:
+            proc.stdin.write("\n".join([f"{len(caminhos)} {len(dados)}", *caminhos, ""]).encode() + dados)
+            proc.stdin.flush()
+        except OSError:
+            raise RuntimeError("O tradutor fechou antes de responder.") from None
+        return _ler_resposta(proc)
 
 
 def encerrar() -> None:
     global _proc
-    with _trava:
-        proc = _proc
-        _proc = None
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        if proc.stdin is not None:
-            proc.stdin.write(json.dumps({"op": "sair"}) + "\n")
-            proc.stdin.flush()
-            proc.wait(timeout=3)
-    except Exception:
+    proc, _proc = _proc, None       # sem a trava: serve também para parar uma tradução em andamento
+    if proc is not None and proc.poll() is None:
         proc.kill()
+        proc.wait(timeout=3)

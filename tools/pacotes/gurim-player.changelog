@@ -1,3 +1,11 @@
+gurim-player (1.1.4) stable; urgency=medium
+
+  * Botão de detalhes da mídia ao lado do volume, na tecla I e no menu da
+    biblioteca: formato, codec, resolução, quadros, cor e HDR, faixas de áudio
+    e de legenda, capa e se o vídeo usa a placa ou o processador.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 25 Dec 2026 22:30:00 -0300
+
 gurim-player (1.1.3) stable; urgency=medium
 
   * Aba Vídeo sempre visível, com botão para abrir um vídeo.
