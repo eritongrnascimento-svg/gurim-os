@@ -28,6 +28,7 @@ def _parser() -> argparse.ArgumentParser:
     modo.add_argument("-t", "--transientonly", action="store_true", help="janela sob o cursor, sem esperar menu")
     modo.add_argument("-r", "--region", action="store_true", help="captura uma região retangular")
     ap.add_argument("--na-tela", action="store_true", help="abre a tela de seleção")
+    modo.add_argument("--texto", action="store_true", help="marca uma área e copia o texto dela")
     modo.add_argument("-l", "--launchonly", action="store_true", help="só abre")
     ap.add_argument("-R", "--record", choices=("region", "screen", "window", "webcam"), help="grava vídeo")
     ap.add_argument("-b", "--background", action="store_true", help="salva e sai, sem abrir a janela")
@@ -215,10 +216,21 @@ def separar_extras(partes: list[str]) -> tuple[list[str], dict[str, str]]:
     return resto, extras
 
 
+def _copiar_texto(im) -> int:
+    """Lê a área marcada, copia o texto e mostra o que foi lido."""
+    with tempfile.NamedTemporaryFile(prefix="gurim-texto-", suffix=".png", delete=False) as bruto:
+        caminho = Path(bruto.name)
+    try:
+        im.convert("RGBA").save(caminho, "PNG", compress_level=1)
+        return subprocess.run([sys.executable, "-m", "servidor.texto_ui", str(caminho)], cwd=config.RAIZ).returncode
+    finally:
+        caminho.unlink(missing_ok=True)
+
+
 def _na_tela(args: argparse.Namespace) -> int:
     """A tela de seleção escolhe a função e se a foto é copiada ou salva."""
     proc = subprocess.run(
-        [sys.executable, "-m", "servidor.regiao", "escolha"],
+        [sys.executable, "-m", "servidor.regiao", "escolha", *(["texto"] if args.texto else [])],
         cwd=config.RAIZ,
         capture_output=True,
         text=True,
@@ -258,6 +270,8 @@ def _na_tela(args: argparse.Namespace) -> int:
             im = marcas.aplicar_marcas(im, marcas.ler(), (area[0], area[1]), im.width / area[2])
     # O que foi marcado na tela já está na foto: copiar, salvar e exportar saem direto, como no Spectacle.
     # Editar e Salvar como passam pelo editor.
+    if verbo == "texto":
+        return _copiar_texto(im)
     if verbo in ("copiar", "salvar", "exportar", "compartilhar", "imprimir"):
         return _entregar(im, verbo, args)
     return _concluir_foto(im, "salvar_como" if verbo == "salvar_como" else "salvar", args)
@@ -318,7 +332,7 @@ def executar(argv: list[str] | None = None) -> int:
         ident = nucleo.guardar(im)
         abrir_interface(ident)
         return 0
-    if args.na_tela or (modo_de(args) is None and not args.background and not args.launchonly and not args.record):
+    if args.na_tela or args.texto or (modo_de(args) is None and not args.background and not args.launchonly and not args.record):
         return _na_tela(args)
     if args.record:
         mapa = {"region": "regiao", "screen": "tela", "window": "janela", "webcam": "webcam"}
