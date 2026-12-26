@@ -1,3 +1,12 @@
+gurim-gpu (1.0.0+gurim5) stable; urgency=medium
+
+  * FPS no HUD com Steam, Lutris, Heroic e Bottles em Flatpak: o contador não
+    chegava a jogos abertos por eles.
+  * Janelas comuns que desenham em Vulkan (GTK 4 com driver Mesa, de placas AMD
+    e Intel) não são mais confundidas com o jogo.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 26 Dec 2026 20:00:00 -0300
+
 gurim-gpu (1.0.0+gurim4) stable; urgency=medium
 
   * Luz neon dos cartões sem travar e parada quando a janela perde o foco.
