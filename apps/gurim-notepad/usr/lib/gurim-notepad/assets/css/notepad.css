@@ -1,0 +1,103 @@
+/* Gurim NotePad: disposição do Bloco de Notas do Windows 11 (abas, menus, texto na janela toda e
+   barra de status), com as cores do motor do Gurim. */
+html, body.np { height: 100%; }
+body.np { min-height: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden; font-size: 13px; }
+.np [hidden] { display: none !important; }
+.np-bt, .np-status button, #menus > button { background: none; border: 0; border-radius: 4px; color: inherit; font: inherit; cursor: pointer; }
+.np-bt { min-width: 28px; height: 28px; padding: 0 6px; display: inline-grid; place-items: center; }
+.np-bt svg { width: 16px; height: 16px; stroke: currentColor; fill: currentColor; stroke-width: 1.4; }
+.np-bt:hover, .np-status button:hover, #menus > button:hover, #menus > button[aria-expanded="true"] { background: rgb(var(--gw-destaque-rgb, 246 184 0) / .14); }
+
+.np-abas { display: flex; align-items: end; gap: 4px; padding: 5px 8px 0; background: rgb(var(--np-sombra) / .16); }
+html { --np-sombra: 0 0 0; }
+html[data-tema="claro"] { --np-sombra: 12 26 66; }
+html[data-tema="claro"] .np-abas { background: rgb(12 26 66 / .07); }
+#abas { display: flex; gap: 2px; min-width: 0; overflow: hidden; }
+.np-aba { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 74px; max-width: 220px; height: 32px; padding: 0 5px 0 12px; border-radius: 7px 7px 0 0;
+  color: var(--m-soft); cursor: default; user-select: none; -webkit-user-select: none; }
+.np-aba:hover { background: rgb(var(--gw-destaque-rgb, 246 184 0) / .08); }
+.np-aba.on { background: var(--np-folha); color: var(--m-text); box-shadow: inset 0 2px 0 var(--m-accent); }
+.np-aba b { flex: 1; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-aba .np-bt { min-width: 22px; height: 22px; font-size: 15px; padding: 0; }
+.np-aba.mudou:not(:hover) .np-bt { font-size: 0; }
+.np-aba.mudou:not(:hover) .np-bt::after { content: "●"; font-size: 10px; color: var(--m-accent); }
+#btnNovaAba { font-size: 18px; margin-bottom: 2px; }
+
+html { --np-folha: #121e42; }
+html[data-tema="claro"] { --np-folha: #ffffff; }
+html.app-vidro { --np-folha: rgb(255 255 255 / .07); }
+html.app-vidro[data-tema="claro"] { --np-folha: rgb(255 255 255 / .66); }
+.np-barra { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 40px; padding: 0 8px; background: var(--np-folha); border-bottom: 1px solid var(--m-line); }
+#menus { display: flex; gap: 2px; }
+#menus > button { height: 28px; padding: 0 10px; }
+.np-formato, .np .notas-formato { display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; margin: 0; }
+.np-formato i { font-family: Georgia, serif; font-size: 15px; }
+.np-marca { background: #F6B800; color: #0a1430; padding: 0 4px; border-radius: 2px; line-height: 17px; }
+html.motor-novo.notas .np-formato select, html.motor-novo.notas .np-status select { height: 26px; padding: 0 4px; font-size: 12px; width: auto; border-color: transparent; background: transparent; }
+html.motor-novo.notas .np-formato select { border-color: var(--m-line-2); margin-left: 4px; }
+html.motor-novo.notas .np-status select { height: 22px; color: inherit; -webkit-appearance: none; appearance: none; padding: 0 6px; border-radius: 4px; cursor: pointer; }
+.np-status select:hover { background: rgb(var(--gw-destaque-rgb, 246 184 0) / .14) !important; }
+.np select option { background: #121e42; color: #e8ecf6; }
+html[data-tema="claro"] .np select option { background: #fff; color: #0c1a42; }
+.np .np-formato input[type="color"] { width: 26px; height: 22px; padding: 0; border-radius: 4px; margin-left: 4px; }
+
+.np-menu { position: fixed; z-index: 150; min-width: 250px; padding: 5px; border-radius: 8px; background: #18264e; color: #e8ecf6; border: 1px solid rgb(255 255 255 / .16); box-shadow: 0 10px 30px rgb(0 0 0 / .35); }
+html[data-tema="claro"] .np-menu { background: #fff; color: #0c1a42; border-color: rgb(12 26 66 / .18); box-shadow: 0 10px 30px rgb(12 26 66 / .18); }
+.np-menu button { display: grid; grid-template-columns: 18px 1fr auto; gap: 6px; align-items: center; width: 100%; height: 29px; padding: 0 10px 0 6px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.np-menu button:hover:not(:disabled), .np-menu button:focus-visible { background: rgb(var(--gw-destaque-rgb, 246 184 0) / .18); outline: 0; }
+.np-menu button:disabled { opacity: .45; cursor: default; }
+.np-menu kbd { font: 11px "IBM Plex Mono", monospace; opacity: .65; }
+.np-menu hr { border: 0; border-top: 1px solid currentColor; opacity: .13; margin: 4px 6px; }
+
+.np-corpo { flex: 1; min-height: 0; display: flex; background: var(--np-folha); }
+.np-editor { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; }
+.np .notas-texto, .np .codigo-caixa:not([hidden]) { flex: 1; min-width: 0; min-height: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.np .notas-texto { padding: 14px 18px; outline: 0; font-size: calc(15px * var(--np-zoom, 1)); line-height: 1.5; overflow-wrap: anywhere; }
+.np .codigo-realce, .np .codigo-entrada { padding: 14px 18px; font-size: calc(15px * var(--np-zoom, 1)); line-height: 1.5; }
+html[data-tema="claro"] .np .codigo-realce { color: #0c1a42; }
+.np-achar { position: absolute; z-index: 20; top: 8px; right: 18px; display: flex; gap: 2px; align-items: center; padding: 5px; border-radius: 8px; background: #18264e; border: 1px solid rgb(255 255 255 / .16); box-shadow: 0 6px 20px rgb(0 0 0 / .3); }
+html[data-tema="claro"] .np-achar { background: #fff; border-color: rgb(12 26 66 / .18); box-shadow: 0 6px 20px rgb(12 26 66 / .16); }
+.np-achar input { width: 230px; height: 28px; padding: 0 8px; }
+.np-larga { padding: 0 10px; }
+
+.np-lateral { width: 250px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--m-line); }
+.np-lateral section { padding: 12px; min-height: 0; display: flex; flex-direction: column; flex: 0 1 auto; }
+#notasPainel { flex: 1 1 0; }
+#funcoesCaixa { max-height: 50%; overflow: auto; }
+html.motor-novo .np-lateral h2 { font-size: 13px; margin: 0 0 8px; }
+.np-lateral input { height: 28px; padding: 0 8px; }
+.np-lateral .notas-item { padding: 6px 8px; border: 0; border-radius: 5px; }
+.np-lateral .notas-item:hover, .np-lateral .notas-item.on { background: rgb(var(--gw-destaque-rgb, 246 184 0) / .12); color: inherit; }
+.np-lateral .notas-item small { font-size: 10.5px; text-transform: none; letter-spacing: 0; }
+.np-lateral .notas-arquivos { flex: 1; }
+html.motor-novo .np-lateral .vazio { padding: 8px 4px; text-align: left; background: none; border: 0; color: var(--m-soft); }
+.np-pasta { margin: 8px 0 0; font-size: 11px; color: var(--m-soft); word-break: break-word; }
+
+.np-status { display: flex; align-items: center; gap: 16px; height: 28px; padding: 0 14px; font-size: 12px; color: var(--m-soft); border-top: 1px solid var(--m-line); background: rgb(var(--np-sombra) / .05); white-space: nowrap; }
+.np-status button { height: 22px; padding: 0 6px; }
+.np-status select { color: inherit; max-width: 130px; }
+.np-vao { flex: 1; }
+#stEstado { overflow: hidden; text-overflow: ellipsis; }
+
+/* poucos pixels: a barra de formato encolhe antes de quebrar */
+@media (max-width: 760px) { .np-formato select, .np .np-formato #tamanhoFonte { display: none; } #stTotal { display: none; } }
+html.motor-novo .np .modal-corpo .btn { font-size: 13px; }
+html.app-gurim.motor-novo .btn.btn-primary { background: var(--gw-destaque); color: var(--gw-sobre-destaque); }
+@media print {
+  .np-abas, .np-barra, .np-status, .np-lateral, .np-achar, .toasts, .np-menu { display: none !important; }
+  html, body.np { height: auto; overflow: visible; background: #fff !important; }
+  .np-corpo, .np-editor { display: block; background: #fff; }
+  .np .notas-texto { color: #000; overflow: visible; }
+}
+.np-seta { fill: none !important; }
+
+/* arquivo de código: a barra troca a formatação pelas ferramentas de código */
+.np-codigo { display: none; align-items: center; gap: 2px; margin-left: auto; }
+.em-codigo .np-codigo { display: flex; }
+.em-codigo .np-formato { display: none !important; }
+.np-codigo .so-linguagem { display: none; }
+.com-linguagem .np-codigo .so-linguagem { display: inline-flex; align-items: center; }
+#btnFuncoes[aria-pressed="true"] { background: rgb(var(--gw-destaque-rgb, 246 184 0) / .18); }
+.np-ling { display: inline-flex; align-items: center; margin: 0; font: inherit; color: inherit; cursor: pointer; }
+.np-menu.duas { columns: 2; column-gap: 4px; }
+.np-menu.duas button { break-inside: avoid; }

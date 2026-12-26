@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+# O início automático das adesivas agora vem do Gurim Notes.
+dpkg-maintscript-helper rm_conffile /etc/xdg/autostart/io.github.gurim.Bloco-adesivas.desktop 0.3.0~ gurim-bloco -- "$@"
+exit 0

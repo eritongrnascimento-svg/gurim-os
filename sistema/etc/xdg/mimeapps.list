@@ -1,14 +1,14 @@
 [Default Applications]
 inode/directory=org.kde.dolphin.desktop
 application/x-gnome-saved-search=org.kde.dolphin.desktop
-text/plain=io.github.gurim.Bloco.desktop
-text/x-log=io.github.gurim.Bloco.desktop
-text/markdown=io.github.gurim.Bloco.desktop
-text/x-python=io.github.gurim.Bloco.desktop
-text/x-shellscript=io.github.gurim.Bloco.desktop
-application/x-shellscript=io.github.gurim.Bloco.desktop
-application/json=io.github.gurim.Bloco.desktop
-application/xml=io.github.gurim.Bloco.desktop
+text/plain=io.github.gurim.NotePad.desktop
+text/x-log=io.github.gurim.NotePad.desktop
+text/markdown=io.github.gurim.NotePad.desktop
+text/x-python=io.github.gurim.NotePad.desktop
+text/x-shellscript=io.github.gurim.NotePad.desktop
+application/x-shellscript=io.github.gurim.NotePad.desktop
+application/json=io.github.gurim.NotePad.desktop
+application/xml=io.github.gurim.NotePad.desktop
 application/pdf=io.github.gurim.PDF.desktop
 application/x-pdf=io.github.gurim.PDF.desktop
 application/epub+zip=io.github.gurim.Leitor.desktop;org.kde.okular.desktop;

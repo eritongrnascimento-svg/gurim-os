@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Gurim Notes
+GenericName=Notas adesivas
+Comment=Notas adesivas na área de trabalho, com prazo e aviso
+Exec=gurim-notes
+Icon=gurim-notes
+Terminal=false
+StartupWMClass=io.github.gurim.Notes
+StartupNotify=true
+Categories=Utility;
+Keywords=nota;adesiva;lembrete;post-it;prazo;gurim;
+Actions=nova;
+
+[Desktop Action nova]
+Name=Nova nota
+Exec=gurim-notes --nova

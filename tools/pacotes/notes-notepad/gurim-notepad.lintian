@@ -1,0 +1,6 @@
+# Bibliotecas Python de terceiros do ambiente próprio do NotePad, mantidas como vieram.
+gurim-notepad: embedded-library *site-packages/yaml/*
+gurim-notepad: unstripped-binary-or-object *site-packages/*
+# Lançadores de duas linguagens gerados pelo pip: são Python válido e o NotePad não os usa.
+gurim-notepad: shell-script-fails-syntax-check *.venv/bin/*
+gurim-notepad: executable-not-elf-or-script *

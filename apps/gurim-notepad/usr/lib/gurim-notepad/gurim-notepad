@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Gurim NotePad: editor de texto do Gurim OS. A janela é do sistema; a página só fala com 127.0.0.1."""
+import ctypes
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent
+sys.path.insert(0, str(RAIZ))
+from servidor import VERSAO, config  # noqa: E402  (só biblioteca padrão)
+
+PYTHON = os.environ.get("GURIM_NOTEPAD_PYTHON") or str(RAIZ / ".venv" / "bin" / "python")
+URL = f"http://127.0.0.1:{config.porta()}/"
+APP_ID = "io.github.gurim.NotePad"
+NOME = "Gurim NotePad"
+FINS = {"lf": "\n", "crlf": "\r\n", "cr": "\r"}
+COMANDOS = {"Undo", "Redo", "Cut", "Copy", "Paste", "SelectAll"}
+
+
+def no_ar():
+    try:
+        with urllib.request.urlopen(URL + "api/saude", timeout=0.5) as r:
+            return json.load(r).get("versao")
+    except (OSError, ValueError):
+        return None
+
+
+def sair_com_a_janela():
+    """No filho: quando a janela termina, mesmo por falha, o núcleo encerra o servidor (PR_SET_PDEATHSIG)."""
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)
+
+
+def garantir_servidor():
+    if no_ar():
+        return
+    log = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "gurim-notepad.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("wb") as saida:
+        subprocess.Popen([PYTHON, str(RAIZ / "iniciar_servidor.py")], cwd=Path.home(), stdout=saida,
+                         stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=sair_com_a_janela)
+    for _ in range(60):
+        if no_ar():
+            return
+        time.sleep(0.15)
+    raise RuntimeError(f"O {NOME} não subiu. Veja {log}")
+
+
+def abrir_janela(arquivos=()):
+    # Sem estas duas, o WebKit deste sistema derruba o processo Python.
+    os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
+    os.environ["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
+    import gi
+
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import Gio, GLib, Gtk, WebKit2
+
+    import arquivo_disco as AD
+    import gurim_janela_web as JW
+
+    GLib.set_prgname(APP_ID)      # no Wayland é por ele que o sistema acha o nome e o ícone
+    GLib.set_application_name(NOME)
+
+    class App(Gtk.Application):
+        def __init__(self):
+            super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+            self.janela = self.vista = self.barra = None
+            self.pronta = False
+            self.fila = []      # arquivos a abrir assim que a página carregar
+            self.disco = {}     # id -> Arquivo (a página conhece só o id)
+
+        def do_open(self, arquivos, _quantos, _dica):
+            self.fila += [a.get_path() for a in arquivos if a.get_path()]
+            self.do_activate()
+            self.mostrar_fila()
+
+        def mostrar_fila(self):
+            while self.pronta and self.fila:
+                try:
+                    arq = AD.Arquivo(self.fila.pop(0))
+                except AD.Erro as e:
+                    self.na_pagina("gurimAviso", str(e))
+                    continue
+                self.disco[arq.id] = arq
+                self.na_pagina("gurimAbrirDisco", {
+                    "id": arq.id, "nome": arq.nome, "texto": arq.texto, "pasta": str(arq.caminho.parent),
+                    "eol": "crlf" if arq.fim == "\r\n" else "lf", "codificacao": rotulo(arq)})
+
+        def na_pagina(self, funcao, dados):
+            js = f"window.{funcao} && window.{funcao}({json.dumps(dados)});"
+            self.vista.evaluate_javascript(js, -1, None, None, None, None, None)
+
+        def ao_recado(self, _conteudo, resultado):
+            try:
+                r = json.loads(resultado.get_js_value().to_string())
+                acao = r["acao"]
+            except (ValueError, KeyError, TypeError):
+                return
+            if acao == "pronta":
+                self.pronta = True
+                self.na_pagina("gurimAmbiente", {"notes": shutil.which("gurim-notes") is not None})
+                self.mostrar_fila()
+            elif acao == "escolher":
+                GLib.idle_add(self.escolher)
+            elif acao == "largar":
+                self.disco.pop(r.get("id"), None)
+            elif acao == "editar" and r.get("comando") in COMANDOS:
+                self.vista.execute_editing_command(r["comando"])
+            elif acao in ("salvar", "destino", "notes"):
+                # fora do sinal do WebKit: os diálogos rodam o próprio laço
+                GLib.idle_add(self.responder, acao, r)
+
+        def responder(self, acao, r):
+            try:
+                resposta = {"salvar": self.salvar, "destino": self.destino, "notes": self.para_notes}[acao](r)
+            except AD.Mudou as e:
+                resposta = {"mudou": True, "erro": str(e)}
+            except (AD.Erro, OSError, subprocess.SubprocessError) as e:
+                resposta = {"erro": str(e)}
+            self.na_pagina("gurimResposta", {**resposta, "pedido": r.get("pedido")})
+            return False
+
+        def salvar(self, r):
+            arq = self.disco.get(r.get("id"))
+            if arq is None:
+                return {"erro": "Este arquivo não está mais aberto."}
+            antes = arq.fim
+            arq.fim = FINS.get(r.get("eol"), arq.fim)
+            try:
+                arq.salvar(str(r.get("texto", "")), bool(r.get("forcar")))
+            except AD.Erro:
+                arq.fim = antes
+                raise
+            return {"ok": True, "codificacao": rotulo(arq)}
+
+        def destino(self, r):
+            """Salvar como: na pasta de notas quem grava é o servidor; fora dela, esta janela."""
+            notas = config.pasta_notas()
+            sugestao = Path(str(r.get("sugestao") or "Sem título.txt")).name
+            d = Gtk.FileChooserNative(title="Salvar como", transient_for=self.janela, action=Gtk.FileChooserAction.SAVE,
+                                      accept_label="Salvar", cancel_label="Cancelar")
+            d.set_do_overwrite_confirmation(True)
+            pasta = str(r.get("pasta") or "")
+            d.set_current_folder(pasta if os.path.isdir(pasta) else str(notas))
+            d.set_current_name(sugestao)
+            escolha = d.get_filename() if d.run() == Gtk.ResponseType.ACCEPT else None
+            d.destroy()
+            if not escolha:
+                return {"cancelou": True}
+            caminho = Path(escolha)
+            if not caminho.suffix:      # sem extensão, vale a sugerida; a confirmação do diálogo foi para o outro nome
+                caminho = caminho.with_name(caminho.name + (Path(sugestao).suffix or ".txt"))
+                if caminho.exists() and not self.substituir(caminho.name):
+                    return {"cancelou": True}
+            if caminho.is_dir():
+                return {"erro": "Já existe uma pasta com esse nome."}
+            if caminho.parent.resolve() == notas and caminho.suffix.lower() in config.EXTENSOES and not caminho.is_symlink():
+                return {"nota": True, "nome": caminho.name}
+            arq = AD.Arquivo.novo(caminho)
+            self.disco[arq.id] = arq
+            return {"id": arq.id, "nome": arq.nome, "pasta": str(arq.caminho.parent)}
+
+        def substituir(self, nome):
+            return perguntar(self.janela, f"“{nome}” já existe. Substituir?", "O conteúdo atual se perde.",
+                             "Cancelar", "Substituir")
+
+        def para_notes(self, r):
+            exe = shutil.which("gurim-notes")
+            if exe is None:
+                return {"erro": "Instale o Gurim Notes para usar notas adesivas."}
+            p = subprocess.run([exe, "--nova"], input=str(r.get("texto", "")), text=True, timeout=10,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {"ok": True} if p.returncode == 0 else {"erro": "O Gurim Notes não criou a nota."}
+
+        def escolher(self):
+            d = Gtk.FileChooserNative(title="Abrir texto", transient_for=self.janela, select_multiple=True,
+                                      action=Gtk.FileChooserAction.OPEN, accept_label="Abrir", cancel_label="Cancelar")
+            d.set_current_folder(str(config.pasta_notas()))
+            if d.run() == Gtk.ResponseType.ACCEPT:
+                self.fila += d.get_filenames()
+            d.destroy()
+            self.mostrar_fila()
+            return False
+
+        def do_activate(self):
+            if self.janela is not None:
+                self.janela.present()
+                return
+            try:
+                garantir_servidor()
+            except (OSError, RuntimeError) as e:
+                d = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE, text=f"Não abri o {NOME}", secondary_text=str(e))
+                d.run()
+                d.destroy()
+                return
+            j = self.janela = Gtk.ApplicationWindow(application=self, title=NOME, icon_name="gurim-notepad")
+            j.set_default_size(1060, 640)
+            j.set_app_paintable(True)
+            j.connect("delete-event", self.ao_fechar)
+            WebKit2.WebContext.get_default().connect("download-started", lambda _c, d: d.connect("decide-destination", self.exportar))
+            v = self.vista = WebKit2.WebView()
+            s = v.get_settings()
+            s.set_enable_developer_extras(False)
+            s.set_enable_back_forward_navigation_gestures(False)
+            s.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
+            v.connect("decide-policy", self.ao_decidir)
+            v.connect("notify::title", self.ao_titulo)
+            v.connect("context-menu", lambda _v, menu, *_: limpar_menu(menu))
+            ponte = JW.montar(j, v, {
+                "nome": NOME, "icone": "gurim-notepad", "versao": VERSAO, "classe": "gnotepad",
+                "resumo": "Texto e código em abas, com localizar, ferramentas de edição e tradução.",
+                "creditos": [("Desenvolvedor principal", "Aryeh Yilut (Marcelo)"),
+                             ("Cooperação e revisão", "Ériton Nascimento")],
+                "licenca": "GPL-3.0"})
+            self.barra = getattr(ponte, "barra", None)
+            c = v.get_user_content_manager()
+            c.connect("script-message-received::gurimDisco", self.ao_recado)
+            c.register_script_message_handler("gurimDisco")
+            v.load_uri(URL)
+            j.show_all()
+            j.present()
+
+        def ao_titulo(self, *_):
+            t = self.vista.get_title() if self.vista else None
+            if t:
+                self.janela.set_title(t)
+                if self.barra is not None:
+                    self.barra.set_title(t)
+
+        def ao_fechar(self, *_):
+            # a página põe "•" no título enquanto alguma aba tem texto por salvar
+            if self.vista is not None and (self.vista.get_title() or "").startswith("•"):
+                if not perguntar(self.janela, "Há texto sem salvar.", "Se fechar agora, as alterações se perdem.",
+                                 "Voltar e salvar", "Fechar sem salvar"):
+                    return True
+            return False
+
+        def exportar(self, download, nome):
+            d = Gtk.FileChooserNative(title="Exportar cópia", transient_for=self.janela, action=Gtk.FileChooserAction.SAVE,
+                                      accept_label="Salvar", cancel_label="Cancelar")
+            d.set_current_name(nome or "nota.txt")
+            d.set_do_overwrite_confirmation(True)
+            if d.run() == Gtk.ResponseType.ACCEPT:
+                download.set_allow_overwrite(True)
+                download.set_destination(Path(d.get_filename()).as_uri())
+            else:
+                download.cancel()
+            d.destroy()
+            return True
+
+        def ao_decidir(self, _vista, decisao, tipo):
+            T = WebKit2.PolicyDecisionType
+            if tipo in (T.NAVIGATION_ACTION, T.NEW_WINDOW_ACTION):
+                uri = decisao.get_navigation_action().get_request().get_uri() or ""
+                if tipo == T.NEW_WINDOW_ACTION or not uri.startswith((URL, "blob:" + URL)):
+                    decisao.ignore()
+                    return True
+            decisao.use()
+            return True
+
+    def rotulo(arq):
+        return {"utf-8": "UTF-8", "utf-8-sig": "UTF-8 com BOM", "utf-16": "UTF-16",
+                "cp1252": "Windows-1252", "latin-1": "Latin-1"}.get(arq.codificacao, arq.codificacao)
+
+    def limpar_menu(menu):
+        """No menu do botão direito ficam só os itens de edição (nada de voltar ou recarregar a página)."""
+        A = WebKit2.ContextMenuAction
+        fora = {A.GO_BACK, A.GO_FORWARD, A.STOP, A.RELOAD, A.INSPECT_ELEMENT, A.OPEN_LINK, A.OPEN_LINK_IN_NEW_WINDOW, A.DOWNLOAD_LINK_TO_DISK}
+        for item in menu.get_items():
+            if item.get_stock_action() in fora:
+                menu.remove(item)
+        return menu.get_n_items() == 0
+
+    def perguntar(janela, titulo, texto, nao, sim):
+        d = Gtk.MessageDialog(transient_for=janela, modal=True, message_type=Gtk.MessageType.WARNING, text=titulo, secondary_text=texto)
+        d.add_button(nao, Gtk.ResponseType.CANCEL)
+        d.add_button(sim, Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.CANCEL)
+        r = d.run()
+        d.destroy()
+        return r == Gtk.ResponseType.OK
+
+    App().run([NOME, *arquivos])
+
+
+if __name__ == "__main__":
+    try:
+        abrir_janela([a for a in sys.argv[1:] if not a.startswith("--")])
+    except Exception as exc:
+        subprocess.run(["notify-send", "-a", NOME, f"Não abri o {NOME}", str(exc)], check=False)
+        raise

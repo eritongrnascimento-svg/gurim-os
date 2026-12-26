@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Notas do Gurim Notes
+Comment=Volta com as notas que estavam na área de trabalho
+Exec=gurim-notes --restaurar
+Icon=gurim-notes
+NoDisplay=true
+OnlyShowIn=KDE;
+X-KDE-autostart-phase=2

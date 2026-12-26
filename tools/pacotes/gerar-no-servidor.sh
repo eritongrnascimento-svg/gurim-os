@@ -11,7 +11,7 @@ python)
   bash tools/empacotar-comum.sh; find . -name 'gurim-*.deb' -newer $K/acabar.sh -not -name 'gurim-gpu*' -exec cp {} $B/bruto/ \;
   fim $B/bruto/gurim-{comum,agenda,calculadora,certificados,player,fotos,leitor,pendrive}_*.deb ;;
 colab)
-  cd $P/apps-colaborador; bash empacotar.sh gurim-bloco gurim-captura >$B/log/colab.log 2>&1 || tail $B/log/colab.log; fim pacotes/*.deb ;;
+  cd $P/apps-colaborador; bash empacotar.sh gurim-captura >$B/log/colab.log 2>&1 || tail $B/log/colab.log; fim pacotes/*.deb ;;
 nativos)
   cat > $B/bin/pkg-config <<C
 #!/bin/bash

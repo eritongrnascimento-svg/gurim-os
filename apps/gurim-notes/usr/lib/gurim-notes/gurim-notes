@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Gurim Notes: notas adesivas na área de trabalho, com prazo.
+
+  gurim-notes                    abre a janela com todas as notas
+  gurim-notes --nova             cria uma nota com o texto da entrada padrão (vazia num terminal)
+  gurim-notes --restaurar        no login, volta com as notas que estavam na tela
+  gurim-notes --adesiva ID       uso interno: a janela de uma nota
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+def main(args):
+    if args[:1] == ["--adesiva"] and len(args) == 2:
+        import notes_adesiva
+        notes_adesiva.abrir(args[1])
+    elif args == ["--nova"]:
+        import notes_comum
+        import notes_dados
+        texto = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read(notes_dados.LIMITE * 4).strip()
+        notes_comum.mostrar(notes_dados.criar(texto)["id"])
+    elif args == ["--restaurar"]:
+        import notes_comum
+        import notes_dados
+        for nota in notes_dados.ler():
+            if nota.get("na_mesa") and not notes_dados.viva(nota):
+                notes_comum.mostrar(str(nota["id"]))
+    elif not args:
+        import notes_janela
+        notes_janela.abrir()
+    else:
+        print(__doc__)
+        return 0 if args[0] in ("-h", "--help") else 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

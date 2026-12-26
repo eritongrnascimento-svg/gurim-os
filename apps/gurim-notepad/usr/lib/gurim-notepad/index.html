@@ -1,0 +1,90 @@
+<!doctype html>
+<html class="motor-novo notas" lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gurim NotePad</title>
+  <link rel="icon" href="/assets/img/gurim-notepad.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/css/base.css">
+  <link rel="stylesheet" href="/assets/css/motor.css">
+  <link rel="stylesheet" href="/assets/css/notas.css">
+  <link rel="stylesheet" href="/assets/css/notepad.css">
+  <script src="/assets/js/tema.js"></script>
+</head>
+<body class="np">
+<div class="np-abas">
+  <div id="abas" role="tablist" aria-label="Arquivos abertos"></div>
+  <button type="button" class="np-bt" id="btnNovaAba" title="Nova aba (Ctrl+N)" aria-label="Nova aba">+</button>
+</div>
+<div class="np-barra">
+  <nav id="menus" role="menubar" aria-label="Menu"></nav>
+  <div class="np-codigo" role="toolbar" aria-label="Código">
+    <button type="button" class="np-bt np-larga so-linguagem" id="btnComentar" title="Comentar a linha ou a seleção">Comentar</button>
+    <button type="button" class="np-bt np-larga so-linguagem" id="btnCompletar" title="Completar a palavra">Completar</button>
+    <button type="button" class="np-bt np-larga" id="btnSubstituir" title="Localizar e substituir (Ctrl+H)">Substituir</button>
+    <button type="button" class="np-bt np-larga" id="btnIr" title="Ir para a linha (Ctrl+G)">Ir para…</button>
+    <button type="button" class="np-bt np-larga so-linguagem" id="btnFuncoes" title="Mostrar as funções do arquivo" aria-pressed="false">Funções</button>
+  </div>
+  <div class="notas-formato np-formato" role="toolbar" aria-label="Formatação">
+    <button type="button" class="np-bt formato-rico" id="btnTopico" title="Título">T</button>
+    <button type="button" class="np-bt formato-rico" id="btnParagrafo" title="Parágrafo comum">¶</button>
+    <button type="button" class="np-bt formato-rico" id="btnLista" title="Lista"><svg viewBox="0 0 16 16"><path d="M6 4h8M6 8h8M6 12h8"/><circle cx="2.5" cy="4" r="1"/><circle cx="2.5" cy="8" r="1"/><circle cx="2.5" cy="12" r="1"/></svg></button>
+    <button type="button" class="np-bt formato-rico" id="btnNegrito" title="Negrito (Ctrl+B)"><b>N</b></button>
+    <button type="button" class="np-bt formato-rico" id="btnItalico" title="Itálico (Ctrl+I)"><i>I</i></button>
+    <button type="button" class="np-bt formato-rico" id="btnMarca" title="Marca-texto"><span class="np-marca">A</span></button>
+    <input class="formato-rico" id="corTexto" type="color" value="#3b6fe0" title="Cor do texto" aria-label="Cor do texto">
+    <select class="formato-rico" id="fonte" title="Fonte" aria-label="Fonte">
+      <option value="IBM Plex Mono, monospace">Mono</option>
+      <option value="Archivo, sans-serif">Archivo</option>
+      <option value="serif">Serifada</option>
+    </select>
+    <select class="formato-rico" id="tamanhoFonte" title="Tamanho" aria-label="Tamanho">
+      <option value="2">14</option><option value="4" selected>18</option><option value="5">24</option><option value="6">32</option>
+    </select>
+  </div>
+</div>
+<main id="conteudo" class="np-corpo">
+  <aside id="lateral" class="np-lateral" hidden>
+    <section id="notasPainel">
+      <h2>Notas salvas</h2>
+      <input id="busca" type="search" placeholder="Filtrar pelo nome" autocomplete="off" aria-label="Filtrar pelo nome">
+      <div id="lista" class="notas-arquivos" role="listbox" aria-label="Notas salvas"></div>
+      <p id="pasta" class="np-pasta"></p>
+    </section>
+    <section id="funcoesCaixa"><div id="funcoesPainel" hidden>
+      <h2>Funções</h2>
+      <div id="funcoes" role="listbox" aria-label="Funções"></div>
+    </div></section>
+  </aside>
+  <section class="np-editor">
+    <form id="achar" class="np-achar" hidden>
+      <input id="buscaTexto" type="search" placeholder="Localizar" autocomplete="off" aria-label="Localizar">
+      <button type="button" class="np-bt" id="acharAntes" title="Anterior (Shift+F3)" aria-label="Anterior"><svg class="np-seta" viewBox="0 0 16 16"><path d="M8 13V3M4 7l4-4 4 4"/></svg></button>
+      <button type="submit" class="np-bt" title="Próxima (F3)" aria-label="Próxima"><svg class="np-seta" viewBox="0 0 16 16"><path d="M8 3v10M4 9l4 4 4-4"/></svg></button>
+      <button type="button" class="np-bt np-larga" id="acharMais">Mais opções</button>
+      <button type="button" class="np-bt" id="acharFechar" title="Fechar (Esc)" aria-label="Fechar">×</button>
+    </form>
+    <div id="texto" class="notas-texto" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Texto" spellcheck="true"></div>
+    <div id="codigoCaixa" class="codigo-caixa" hidden>
+      <pre id="codigoRealce" class="codigo-realce" aria-hidden="true"></pre>
+      <textarea id="codigo" class="codigo-entrada" spellcheck="false" autocomplete="off" aria-label="Código"></textarea>
+      <ul id="codigoSugestoes" class="codigo-sugestoes" role="listbox" aria-label="Sugestões" hidden></ul>
+      <p id="codigoDica" class="codigo-dica" hidden></p>
+    </div>
+  </section>
+</main>
+<footer class="np-status" id="barraStatus">
+  <span id="stEstado" role="status">Novo</span>
+  <span id="stPos"></span>
+  <span id="stTotal"></span>
+  <span class="np-vao"></span>
+  <label class="np-ling" title="Linguagem de programação deste arquivo">Linguagem: <select id="linguagem" aria-label="Linguagem"></select> ▾</label>
+  <button type="button" id="stZoom" title="Voltar a 100%">100%</button>
+  <button type="button" id="stEol" title="Trocar o fim de linha"></button>
+  <span id="stCod">UTF-8</span>
+</footer>
+<input id="nome" type="hidden">
+<input id="arquivoLocal" type="file" hidden>
+<script type="module" src="/assets/js/notepad.js"></script>
+</body>
+</html>

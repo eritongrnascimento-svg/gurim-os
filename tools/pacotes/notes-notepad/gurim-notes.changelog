@@ -1,0 +1,7 @@
+gurim-notes (1.0.0) stable; urgency=medium
+
+  * Primeira versão: as notas adesivas do Bloco de Notas viraram aplicativo
+    próprio, com todas as notas numa janela, busca e prazo.
+  * Várias notas abertas não apagam mais o que a outra gravou.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 26 Dec 2026 13:00:00 -0300

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Comando antigo do Bloco de Notas: as notas adesivas agora são do Gurim Notes; o editor, do Gurim NotePad.
+case "$1" in
+  --restaurar-adesivas|--adesiva)
+    command -v gurim-notes >/dev/null 2>&1 || exit 0
+    [ "$1" = --adesiva ] || set -- --restaurar
+    exec gurim-notes "$@" ;;
+esac
+exec gurim-notepad "$@"

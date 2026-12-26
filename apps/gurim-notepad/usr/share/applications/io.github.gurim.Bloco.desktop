@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Gurim NotePad
+Comment=Atalho do antigo Bloco de Notas: mantém os arquivos associados e os atalhos fixados
+Exec=gurim-notepad %F
+Icon=gurim-notepad
+Terminal=false
+NoDisplay=true
+StartupWMClass=io.github.gurim.NotePad
+StartupNotify=true
