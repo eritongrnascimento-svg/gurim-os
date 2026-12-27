@@ -217,20 +217,21 @@
     {
       "id": "jogos",
       "titulo": "Jogos",
-      "subtitulo": "O Gurim OS foi feito para jogar. Escolha só a Steam ou o pacote completo.",
-      "exclusivo": true,
+      "subtitulo": "O Gurim OS foi feito para jogar. Escolha a Steam ou o pacote completo e, se quiser, o Gurim Teclado.",
       "itens": [
         {
           "id": "steam",
           "nome": "Só a Steam",
-          "desc": "A Steam com Proton para rodar jogos do Windows",
+          "desc": "Do repositório do Ubuntu, com Proton para rodar jogos do Windows",
           "icones": [
             "steam",
-            "com.valvesoftware.Steam"
+            "com.valvesoftware.Steam",
+            "applications-games"
           ],
-          "flatpak": [
-            "com.valvesoftware.Steam"
-          ]
+          "apt": [
+            "steam-installer"
+          ],
+          "grupo": "steam"
         },
         {
           "id": "pacote-gamer",
@@ -241,26 +242,32 @@
             "steam"
           ],
           "flatpak": [
-            "com.valvesoftware.Steam",
             "net.lutris.Lutris",
             "com.heroicgameslauncher.hgl",
             "net.davidotek.pupgui2"
           ],
           "apt": [
+            "steam-installer",
             "mangohud",
             "gamemode"
-          ]
+          ],
+          "grupo": "steam"
         },
         {
-          "id": "teclado-luz",
-          "nome": "Luz do teclado sempre acesa",
-          "desc": "Para teclados gamer cuja luz apaga sozinha (luz no Scroll Lock). Muda depois no Gurim Teclado",
+          "id": "gurim-teclado",
+          "nome": "Gurim Teclado",
+          "desc": "Mantém acesa a luz do teclado gamer que apaga sozinha. Dá para mudar depois no app",
           "icones": [
+            "gurim-teclado",
             "input-keyboard"
           ],
-          "especial": "teclado-luz"
+          "especial": "teclado-luz",
+          "apt": [
+            "gurim-teclado"
+          ]
         }
-      ]
+      ],
+      "aviso": "A Steam vem do repositório do Ubuntu. O modo jogo já vem pronto no Gurim Jogos: máximo de desempenho com um jogo aberto e modo econômico ao sair."
     },
     {
       "id": "midia",
@@ -383,6 +390,81 @@
           ],
           "flatpak": [
             "io.github.celluloid_player.Celluloid"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gurim",
+      "titulo": "Apps do Gurim",
+      "subtitulo": "Feitos pela equipe do Gurim OS. Não vêm instalados: escolha os que quiser.",
+      "itens": [
+        {
+          "id": "gurim-files",
+          "nome": "Gurim Files",
+          "desc": "Gerenciador de arquivos novo, em teste. O Dolphin continua instalado",
+          "icones": [
+            "gurim-files",
+            "system-file-manager"
+          ],
+          "instalado": "gurim-files",
+          "apt": [
+            "gurim-files"
+          ],
+          "selo": "BETA"
+        },
+        {
+          "id": "gurim-notes",
+          "nome": "Gurim Notes",
+          "desc": "Notas adesivas na área de trabalho",
+          "icones": [
+            "gurim-notes",
+            "application-x-executable"
+          ],
+          "instalado": "gurim-notes",
+          "apt": [
+            "gurim-notes"
+          ],
+          "ocultar": true
+        },
+        {
+          "id": "gurim-notepad",
+          "nome": "Gurim NotePad",
+          "desc": "Editor de texto com abas e linguagens de programação",
+          "icones": [
+            "gurim-notepad",
+            "application-x-executable"
+          ],
+          "instalado": "gurim-notepad",
+          "apt": [
+            "gurim-notepad"
+          ],
+          "ocultar": true
+        },
+        {
+          "id": "gurim-converter",
+          "nome": "Gurim Converter",
+          "desc": "Prepara vídeos para o DaVinci Resolve",
+          "icones": [
+            "gurim-converter",
+            "application-x-executable"
+          ],
+          "instalado": "gurim-converter",
+          "apt": [
+            "gurim-converter"
+          ]
+        },
+        {
+          "id": "gurim-davinci",
+          "nome": "Gurim DaVinci",
+          "desc": "Ajuda a instalar o DaVinci Resolve. Você baixa o programa no site da Blackmagic",
+          "icones": [
+            "gurim-davinci",
+            "application-x-executable"
+          ],
+          "instalado": "gurim-davinci",
+          "apt": [
+            "gurim-davinci"
           ]
         }
       ]

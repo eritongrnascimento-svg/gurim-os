@@ -29,6 +29,7 @@ import gurim_aparencia as AP  # noqa: E402
 
 ITENS = "/usr/share/gurim/welcome/itens.json"
 AJUDANTE = "/usr/libexec/gurim-welcome-instalar"
+ICONES = "/usr/share/gurim/welcome/icones"
 LOGO = "/usr/share/icons/hicolor/256x256/apps/gurim-logo.png"
 FUNDO = "/usr/share/backgrounds/gurim/gaturamo.png"
 CONFIG = os.path.join(GLib.get_user_config_dir(), "gurim")
@@ -153,6 +154,12 @@ def icone_de(nomes, tamanho=48):
             img = Gtk.Image.new_from_icon_name(n, Gtk.IconSize.DIALOG)
             img.set_pixel_size(tamanho)
             return img
+        # apps do Gurim que ainda não estão instalados: o ícone vem junto com esta tela
+        arquivo = os.path.join(ICONES, n + ".svg")
+        if os.path.exists(arquivo):
+            img = Gtk.Image.new_from_gicon(Gio.FileIcon.new(Gio.File.new_for_path(arquivo)), Gtk.IconSize.DIALOG)
+            img.set_pixel_size(tamanho)
+            return img
     img = Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG)
     img.set_pixel_size(tamanho)
     return img
@@ -170,14 +177,23 @@ def rotulo(texto, classe=None, xalign=0.0, wrap=True, markup=False):
     return l
 
 
+def tem_pacote(pacote):
+    return subprocess.run(["dpkg-query", "-W", "-f=${Status}", pacote], capture_output=True,
+                          text=True).stdout.startswith("install ok installed")
+
+
 def instalado(item):
-    pacote = item.get("instalado")
-    if pacote:
-        return subprocess.run(["dpkg-query", "-W", "-f=${Status}", pacote], capture_output=True,
-                              text=True).stdout.startswith("install ok")
+    if item.get("especial") == "teclado-luz":       # liga um ajuste: dá para escolher mesmo com o app instalado
+        return False
+    if item.get("instalado"):
+        return tem_pacote(item["instalado"])
     if item.get("especial") == "chrome":
         return shutil.which("google-chrome") is not None
-    fps = item.get("flatpak") or []
+    fps, apt = item.get("flatpak") or [], item.get("apt") or []
+    if apt and not all(map(tem_pacote, apt)):
+        return False
+    if apt and not fps:
+        return True
     if fps and shutil.which("flatpak"):
         lista = subprocess.run(["flatpak", "list", "--app", "--columns=application"],
                                capture_output=True, text=True).stdout.split()
@@ -252,6 +268,8 @@ class Cartao(Gtk.EventBox):
         topo.pack_start(rotulo(item["nome"], "gw-cartao-nome", wrap=False), False, False, 0)
         if item.get("especial") == "chrome":
             topo.pack_start(rotulo("PADRÃO", "gw-selo", wrap=False), False, False, 0)
+        if item.get("selo"):
+            topo.pack_start(rotulo(item["selo"], "gw-selo", wrap=False), False, False, 0)
         if self.ja_instalado:
             topo.pack_start(rotulo("INSTALADO", "gw-selo", wrap=False), False, False, 0)
         textos.pack_start(topo, False, False, 0)
@@ -609,15 +627,14 @@ class Welcome(Gtk.ApplicationWindow):
                             valign=Gtk.Align.START)
         grupo = []
         for item in cat["itens"]:
-            c = Cartao(item, lambda cartao, g=grupo, ex=cat.get("exclusivo"): self.mudou(cartao, g, ex))
+            if item.get("ocultar") and instalado(item):
+                continue
+            c = Cartao(item, lambda cartao, g=grupo: self.mudou(cartao, g))
             grupo.append(c)
             self.cartoes[item["id"]] = c
             grade.add(c)
         caixa.pack_start(grade, False, False, 0)
         texto_dica = cat.get("aviso")
-        if cat["id"] == "jogos":
-            texto_dica = ("O modo jogo do Gurim já vem pronto no app Gurim Jogos: ele pede o máximo de "
-                          "desempenho enquanto um jogo está aberto e devolve o modo econômico ao sair.")
         if texto_dica:
             dica = rotulo(texto_dica, "gw-subtitulo")
             dica.set_margin_top(18)
@@ -625,10 +642,12 @@ class Welcome(Gtk.ApplicationWindow):
         rol.add(caixa)
         return rol
 
-    def mudou(self, cartao, grupo, exclusivo):
-        if exclusivo and cartao.marcado:
+    def mudou(self, cartao, grupo):
+        """Itens com o mesmo "grupo" se excluem (só a Steam ou o pacote com ela); os outros somam."""
+        meu = cartao.item.get("grupo")
+        if meu and cartao.marcado:
             for outro in grupo:
-                if outro is not cartao and outro.marcado:
+                if outro is not cartao and outro.marcado and outro.item.get("grupo") == meu:
                     outro.marcado = False
                     outro.atualizar()
         self.atualizar_contador()

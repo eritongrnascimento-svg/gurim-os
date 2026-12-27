@@ -27,8 +27,12 @@ for id in "$@"; do [[ " ${ids[*]} " == *" $id "* ]] || ids+=("$id"); done
 
 atualizado=0
 instalar_apt() {
+    # A Steam do Ubuntu usa bibliotecas de 32 bits
+    if [[ " $* " == *" steam-installer "* ]]; then
+        if ! dpkg --print-foreign-architectures | grep -qx i386; then dpkg --add-architecture i386; atualizado=0; fi
+    fi
     (( atualizado )) || { apt-get update -q > /var/log/gurim-welcome-apt.log 2>&1; atualizado=1; }
-    apt-get install -y -q "$@" >> /var/log/gurim-welcome-apt.log 2>&1
+    apt-get install -y -q --no-remove "$@" >> /var/log/gurim-welcome-apt.log 2>&1
 }
 
 instalar_chrome() {
@@ -51,12 +55,18 @@ for id in "${ids[@]}"; do
     erro=""
     if [[ $especial == chrome ]]; then
         instalar_chrome || erro="não foi possível baixar ou instalar o Chrome"
-    elif [[ $especial == teclado-luz ]]; then
-        /usr/libexec/gurim-teclado-aplicar sempre notebook-nao >/dev/null || erro="não foi possível ligar a luz do teclado"
     fi
     if [[ -z $erro && -n $apt_pkgs ]]; then
         # shellcheck disable=SC2086
         instalar_apt $apt_pkgs || erro="falha no apt (detalhes em /var/log/gurim-welcome-apt.log)"
+    fi
+    if [[ -z $erro && $especial == teclado-luz ]]; then
+        /usr/libexec/gurim-teclado-aplicar sempre notebook-nao >/dev/null || erro="não foi possível ligar a luz do teclado"
+    fi
+    # Placa NVIDIA: a Steam precisa do driver também em 32 bits. Sem ele a Steam fica instalada
+    if [[ -z $erro && " $apt_pkgs " == *" steam-installer "* ]]; then
+        nv=$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' 'libnvidia-gl-*' 2>/dev/null | awk '$2 == "installed" {print $1 ":i386"; exit}')
+        [[ -z $nv ]] || instalar_apt "$nv" || true
     fi
     if [[ -z $erro && -n $fp_pkgs ]]; then
         flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo

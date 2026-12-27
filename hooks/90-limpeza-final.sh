@@ -13,6 +13,7 @@ if dpkg-query -W -f='${db:Status-Status} ${Package}\n' 2>/dev/null | awk '$1=="i
         | grep -qE '^(nvidia-(driver|utils)-[0-9]|libnvidia-gl-|linux-modules-nvidia-)'; then
     echo "ERRO: driver NVIDIA continua instalado na imagem"; exit 1
 fi
+dpkg --print-foreign-architectures | grep -qx i386 || { echo "ERRO: a arquitetura i386 não ficou ligada"; exit 1; }
 apt-get clean
 # Índices do apt saem; o catálogo AppStream (dep11: nomes, descrições, ícones)
 # fica, para a Gurim Store já abrir com os apps na sessão live.

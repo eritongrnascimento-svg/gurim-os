@@ -17,6 +17,8 @@ Package: *
 Pin: origin eritongrnascimento-svg.github.io
 Pin-Priority: 1
 PIN
+# 32 bits ligado de fábrica: a Steam do Ubuntu e o Wine precisam. Só a arquitetura; nenhum pacote i386 vai na imagem
+dpkg --add-architecture i386
 apt-get update -q > /tmp/gurim/apt-update.log 2>&1 \
     || { tail -20 /tmp/gurim/apt-update.log; exit 1; }
 # Atualiza a base primeiro (sem remover nada): pacotes -dev instalados depois puxavam só parte
