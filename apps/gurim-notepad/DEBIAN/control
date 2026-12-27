@@ -1,5 +1,5 @@
 Package: gurim-notepad
-Version: 1.0.1
+Version: 1.0.2
 Section: editors
 Priority: optional
 Architecture: amd64
@@ -12,4 +12,4 @@ Homepage: https://gurimos.cloud
 Description: Editor de texto do Gurim OS
  Edita texto e código em abas, com formatação, localizar e substituir e
  tradução entre português e inglês neste computador. O servidor escuta só em
- 127.0.0.1 e nada é enviado para fora.
+ 127.0.0.1, atende só a própria janela e nada é enviado para fora.

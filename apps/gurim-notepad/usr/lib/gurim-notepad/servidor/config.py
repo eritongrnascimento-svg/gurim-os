@@ -1,4 +1,4 @@
-"""Pasta das notas, porta e tipos de arquivo. Só biblioteca padrão: a janela (GTK) também lê daqui."""
+"""Pasta das notas e tipos de arquivo. Só biblioteca padrão: a janela (GTK) também lê daqui."""
 from __future__ import annotations
 
 import os
@@ -12,11 +12,6 @@ EXTENSOES = {
     ".sh", ".bash", ".sql", ".c", ".h", ".cpp", ".hpp", ".cc", ".java", ".go",
     ".rs", ".php", ".rb", ".lua", ".yml", ".yaml", ".toml", ".ini",
 }
-
-
-def porta() -> int:
-    """Uma por usuário: dois usuários com a sessão aberta não dividem o mesmo servidor."""
-    return int(os.environ.get("PORTA") or 18772 + os.getuid() % 1000)
 
 
 def pasta_notas() -> Path:

@@ -1,3 +1,10 @@
+gurim-bloco (0.3.1) stable; urgency=high
+
+  * Segurança: a atualização encerra o servidor local que as versões 0.2
+    deixavam aberto. Com a janela antiga aberta, espera ela fechar.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 26 Dec 2026 22:16:16 -0300
+
 gurim-bloco (0.3.0) stable; urgency=medium
 
   * Pacote de transição para o Gurim NotePad e o Gurim Notes.

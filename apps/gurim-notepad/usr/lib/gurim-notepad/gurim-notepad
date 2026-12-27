@@ -1,54 +1,35 @@
 #!/usr/bin/env python3
-"""Gurim NotePad: editor de texto do Gurim OS. A janela é do sistema; a página só fala com 127.0.0.1."""
-import ctypes
+"""Gurim NotePad: editor de texto do Gurim OS. A janela é do sistema; a página só fala com o servidor desta janela."""
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
-import time
-import urllib.request
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent
 sys.path.insert(0, str(RAIZ))
 from servidor import VERSAO, config  # noqa: E402  (só biblioteca padrão)
+from servidor_privado import Servidor  # noqa: E402
 
 PYTHON = os.environ.get("GURIM_NOTEPAD_PYTHON") or str(RAIZ / ".venv" / "bin" / "python")
-URL = f"http://127.0.0.1:{config.porta()}/"
 APP_ID = "io.github.gurim.NotePad"
 NOME = "Gurim NotePad"
 FINS = {"lf": "\n", "crlf": "\r\n", "cr": "\r"}
 COMANDOS = {"Undo", "Redo", "Cut", "Copy", "Paste", "SelectAll"}
 
 
-def no_ar():
-    try:
-        with urllib.request.urlopen(URL + "api/saude", timeout=0.5) as r:
-            return json.load(r).get("versao")
-    except (OSError, ValueError):
-        return None
-
-
-def sair_com_a_janela():
-    """No filho: quando a janela termina, mesmo por falha, o núcleo encerra o servidor (PR_SET_PDEATHSIG)."""
-    ctypes.CDLL(None).prctl(1, signal.SIGTERM)
-
-
-def garantir_servidor():
-    if no_ar():
-        return
+def ligar_servidor():
+    """Um servidor só desta janela, que termina com ela, mesmo por falha."""
     log = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "gurim-notepad.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("wb") as saida:
-        subprocess.Popen([PYTHON, str(RAIZ / "iniciar_servidor.py")], cwd=Path.home(), stdout=saida,
-                         stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=sair_com_a_janela)
-    for _ in range(60):
-        if no_ar():
-            return
-        time.sleep(0.15)
-    raise RuntimeError(f"O {NOME} não subiu. Veja {log}")
+        s = Servidor([PYTHON, str(RAIZ / "iniciar_servidor.py")], Path.home(), saida)
+    try:
+        s.esperar()
+    except RuntimeError as e:
+        raise RuntimeError(f"{e} Veja {log}") from None
+    return s
 
 
 def abrir_janela(arquivos=()):
@@ -71,7 +52,7 @@ def abrir_janela(arquivos=()):
     class App(Gtk.Application):
         def __init__(self):
             super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
-            self.janela = self.vista = self.barra = None
+            self.janela = self.vista = self.barra = self.servidor = None
             self.pronta = False
             self.fila = []      # arquivos a abrir assim que a página carregar
             self.disco = {}     # id -> Arquivo (a página conhece só o id)
@@ -194,7 +175,7 @@ def abrir_janela(arquivos=()):
                 self.janela.present()
                 return
             try:
-                garantir_servidor()
+                self.servidor = ligar_servidor()
             except (OSError, RuntimeError) as e:
                 d = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE, text=f"Não abri o {NOME}", secondary_text=str(e))
                 d.run()
@@ -223,7 +204,7 @@ def abrir_janela(arquivos=()):
             c = v.get_user_content_manager()
             c.connect("script-message-received::gurimDisco", self.ao_recado)
             c.register_script_message_handler("gurimDisco")
-            v.load_uri(URL)
+            v.load_uri(self.servidor.entrada())
             j.show_all()
             j.present()
 
@@ -259,7 +240,8 @@ def abrir_janela(arquivos=()):
             T = WebKit2.PolicyDecisionType
             if tipo in (T.NAVIGATION_ACTION, T.NEW_WINDOW_ACTION):
                 uri = decisao.get_navigation_action().get_request().get_uri() or ""
-                if tipo == T.NEW_WINDOW_ACTION or not uri.startswith((URL, "blob:" + URL)):
+                base = self.servidor.base
+                if tipo == T.NEW_WINDOW_ACTION or not uri.startswith((base, "blob:" + base)):
                     decisao.ignore()
                     return True
             decisao.use()
