@@ -1,3 +1,11 @@
+gurim-comum (1.0.3) stable; urgency=medium
+
+  * A troca entre tema claro e escuro, e da cor de destaque, vale logo em
+    seguida. Antes, o Gurim esperava quase dois segundos para começar.
+  * Trocar o pacote de ícones não reinicia mais a Ilha.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sun, 27 Dec 2026 12:30:00 -0300
+
 gurim-comum (1.0.2) stable; urgency=medium
 
   * Pacote protegido: o APT não o remove mais, porque todos os aplicativos do

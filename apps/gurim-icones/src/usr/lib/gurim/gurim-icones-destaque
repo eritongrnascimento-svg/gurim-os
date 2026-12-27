@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -202,7 +203,7 @@ def _gravar_png(pb, caminho):
     with open(caminho, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n"
                 + bloco(b"IHDR", struct.pack(">IIBBBBB", larg, alt, 8, 6 if canais == 4 else 2, 0, 0, 0))
-                + bloco(b"IDAT", zlib.compress(linhas, 6)) + bloco(b"IEND", b""))
+                + bloco(b"IDAT", zlib.compress(linhas, 1)) + bloco(b"IEND", b""))
 
 
 def _pintar_svg(svg, acento, tinta, vidro_claro):
@@ -222,6 +223,45 @@ def _carimbo(pasta):
         return os.stat(pasta).st_mtime_ns
     except OSError:
         return 0
+
+
+def _em_paralelo(tarefa, itens):
+    """tarefa(lista) em um processo por núcleo; a parte que falhar é refeita uma vez. Nada roda neste
+    processo: o leitor de imagens do sistema cria threads, e dividir depois disso travaria os filhos."""
+    n = os.cpu_count() or 1
+    partes = [p for p in (itens[i::n] for i in range(n)) if p]
+    for _vez in range(2):
+        filhos = []
+        for parte in partes:
+            pid = os.fork()
+            if not pid:
+                codigo = 1
+                try:
+                    signal.alarm(30)     # preso, o filho sai sozinho
+                    tarefa(parte)
+                    codigo = 0
+                finally:
+                    os._exit(codigo)
+            filhos.append((pid, parte))
+        partes = [parte for pid, parte in filhos if os.waitpid(pid, 0)[1]]
+        if not partes:
+            return
+    raise RuntimeError(f"{sum(map(len, partes))} ícones sem PNG")
+
+
+def _gerar_pngs(pasta, nomes):
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+    maior = TAMANHOS_APPS[-1]
+    for nome in nomes:
+        prontos = {maior: GdkPixbuf.Pixbuf.new_from_file_at_size(
+            os.path.join(pasta, "scalable", nome), maior, maior)}
+        for tamanho in reversed(TAMANHOS_APPS):
+            if tamanho not in prontos:
+                de = min((n for n in prontos if n >= tamanho * 2), default=maior)
+                prontos[tamanho] = prontos[de].scale_simple(tamanho, tamanho, GdkPixbuf.InterpType.BILINEAR)
+            _gravar_png(prontos[tamanho], os.path.join(pasta, f"{tamanho}x{tamanho}", nome[:-4] + ".png"))
 
 
 def aplicar_icones(acento, esquema_claro, seguir=True):
@@ -259,6 +299,18 @@ def aplicar_icones(acento, esquema_claro, seguir=True):
             anterior = ""
         if anterior == texto_marca:
             continue
+        a, n = anterior.split("|"), texto_marca.split("|")
+        if len(a) == len(n) and a[:2] + a[3:] == n[:2] + n[3:]:
+            # só a janela passou de clara a escura (ou o contrário): os desenhos são os mesmos
+            for arquivo, corpo in (("index.theme", None), (MARCA_APPS, texto_marca)):
+                if corpo is None:
+                    with open(os.path.join(SISTEMA, tema, "index.theme"), encoding="utf-8") as f:
+                        corpo = _indice(f.read(), seguir, herda if seguir else None)
+                with open(os.path.join(destino, arquivo + ".novo"), "w", encoding="utf-8") as f:
+                    f.write(corpo)
+                os.replace(os.path.join(destino, arquivo + ".novo"), os.path.join(destino, arquivo))
+            mudou = True
+            continue
         tmp = destino + ".novo"
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(os.path.join(tmp, "apps/scalable"))
@@ -283,20 +335,9 @@ def aplicar_icones(acento, esquema_claro, seguir=True):
                     f.write(svg if novo is None else novo)
                 feitos.add(nome)
         try:
-            import gi
-            gi.require_version("GdkPixbuf", "2.0")
-            from gi.repository import GdkPixbuf
             for tamanho in TAMANHOS_APPS:
                 os.makedirs(os.path.join(tmp, "apps", f"{tamanho}x{tamanho}"), exist_ok=True)
-            for nome in sorted(feitos):
-                grande = GdkPixbuf.Pixbuf.new_from_file_at_size(
-                    os.path.join(tmp, "apps/scalable", nome), 512, 512)
-                prontos = {512: grande}
-                for tamanho in reversed(TAMANHOS_APPS):
-                    de = min((n for n in prontos if n >= tamanho * 2), default=512)
-                    prontos[tamanho] = prontos[de].scale_simple(tamanho, tamanho, GdkPixbuf.InterpType.BILINEAR)
-                    _gravar_png(prontos[tamanho], os.path.join(
-                        tmp, "apps", f"{tamanho}x{tamanho}", nome[:-4] + ".png"))
+            _em_paralelo(lambda nomes: _gerar_pngs(os.path.join(tmp, "apps"), nomes), sorted(feitos))
         except Exception as exc:
             print(f"Gurim: não gerei PNGs dinâmicos de {tema}: {exc}", file=sys.stderr)
         with open(os.path.join(tmp, MARCA_APPS), "w", encoding="utf-8") as f:
@@ -460,8 +501,9 @@ def aplicar(acento):
         # atalhos (folder-download.svg -> ...) que apontam para uma pasta recolorida
         for nome in os.listdir(dir_origem):
             caminho = os.path.join(dir_origem, nome)
-            if os.path.islink(caminho) and os.path.basename(os.path.realpath(caminho)) in feitos:
-                os.symlink(os.path.basename(os.path.realpath(caminho)), os.path.join(tmp, PASTA, nome))
+            alvo = os.path.basename(os.path.realpath(caminho)) if os.path.islink(caminho) else ""
+            if alvo in feitos:
+                os.symlink(alvo, os.path.join(tmp, PASTA, nome))
         with open(os.path.join(tmp, MARCA), "w") as f:
             f.write(marca_txt)
         shutil.rmtree(destino, ignore_errors=True)
@@ -501,8 +543,23 @@ def main():
     seguir, esquema_claro = seguir_janela(), claro()
     mudou = aplicar_controles(_sistema_de_icones(), esquema_claro, seguir)
     if acento:
-        mudou = aplicar(acento) or mudou
-        mudou = aplicar_icones(destaque_vivo(acento), esquema_claro, seguir) or mudou
+        # as pastas em outro processo, ao mesmo tempo que os ícones dos aplicativos
+        sys.stdout.flush()
+        sys.stderr.flush()
+        pastas = os.fork()
+        if not pastas:
+            codigo = 1
+            try:
+                codigo = 10 if aplicar(acento) else 0
+            finally:
+                os._exit(codigo)
+        try:
+            mudou = aplicar_icones(destaque_vivo(acento), esquema_claro, seguir) or mudou
+        finally:
+            codigo = os.waitstatus_to_exitcode(os.waitpid(pastas, 0)[1])
+        if codigo not in (0, 10):
+            mudou = aplicar(acento) or mudou
+        mudou = mudou or codigo == 10
     if mudou:
         avisar()
 

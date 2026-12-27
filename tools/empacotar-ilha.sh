@@ -2,7 +2,7 @@
 # Gera o .deb da Ilha (Gurim Shell) para o gurim-apt, igual ao do hook 70, a partir de
 # ../../Gurim Shell/ilha-gurim. Assim a Ilha se atualiza pelo Gurim Update (que lê o apt).
 # Uso: bash tools/empacotar-ilha.sh [diretório-de-saída]
-# → ilha_<versão>~<REV>_amd64.deb (REV=gurim11 por padrão para o próximo lançamento da Shell)
+# → ilha_<versão>~<REV>_amd64.deb (REV=gurim12 por padrão para o próximo lançamento da Shell)
 # Compila no host: precisa das mesmas dependências de compilação do hook 70.
 set -euo pipefail
 P=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -28,14 +28,15 @@ cp "$I/LICENSE" "$I/README.md" "$D/usr/share/doc/ilha/"
 cp "$I/src/desenho/fontes/LICENSE.txt" "$D/usr/share/doc/ilha/LICENSE-Inter.txt"
 cp "$I/src/icones/fluent/LICENSE" "$D/usr/share/doc/ilha/LICENSE-Fluent.txt"
 
-REV=${REV:-gurim11}
+REV=${REV:-gurim12}
 versao=$(sed -nE 's/^project\(ilha VERSION ([0-9.]+).*/\1/p' "$I/CMakeLists.txt")
 mkdir -p "$D/DEBIAN" "$B/debian"
 cat > "$D/usr/share/doc/ilha/changelog" <<EOF
 ilha (${versao}~${REV}) stable; urgency=medium
 
-  * Os ícones dos aplicativos acompanham a cor de destaque na hora, sem a Dock
-    recomeçar.
+  * O vidro da Ilha e dos painéis fica claro no tema claro. Antes, o estilo
+    "Vidro da Ilha" e as cores do app da frente ficavam sempre escuros.
+  * A troca de tema e de ícones acontece mais rápido.
 
  -- Gurim OS <contato@gurimos.cloud>  $(date -R -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}")
 EOF
