@@ -4,11 +4,14 @@ Igual à dos outros apps do Gurim: barra, menu (Aparência da janela, Sobre) e o
 que também vale para a página (gurim_janela_web.py). A janela só abre o endereço local da Captura:
 qualquer outro link é recusado.
 
-    python -m servidor.janela http://127.0.0.1:8765/[?quadro=ID]
+    python -m servidor.janela [ID do quadro]
+
+A janela liga o próprio servidor, numa porta sorteada, e só ela tem a chave dele (servidor_privado.py).
 """
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -19,7 +22,7 @@ APP_ID = "io.github.gurim.Captura"
 NOME = "Gurim Captura"
 
 
-def abrir(url: str) -> int:
+def abrir(quadro: str = "") -> int:
     # Sem estas duas, o WebKit deste sistema derruba o processo Python (o mesmo do Bloco).
     os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
     os.environ["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
@@ -31,8 +34,8 @@ def abrir(url: str) -> int:
 
     sys.path.insert(0, str(RAIZ))
     import gurim_janela_web as JW
+    from servidor_privado import Servidor
 
-    base = url.split("?", 1)[0]
     GLib.set_prgname("gurim-captura")
     Gtk.Window.set_default_icon_name("gurim-captura")
 
@@ -41,15 +44,26 @@ def abrir(url: str) -> int:
             super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
             self.janela = None
             self.vista = None
+            self.servidor = None
 
         def do_command_line(self, linha):
-            pedido = (linha.get_arguments() or [None, None])[1:] or [url]
-            self.mostrar(pedido[0] or url)
+            pedido = (linha.get_arguments() or [""])[1:]
+            self.mostrar(pedido[0] if pedido else "")
             return 0
 
-        def mostrar(self, endereco):
-            if not endereco.startswith(base):
-                endereco = url
+        def mostrar(self, ident):
+            parametros = {"quadro": ident} if re.fullmatch(r"[0-9a-f]{16}", ident) else {}
+            if self.servidor is None or self.servidor.processo.poll() is not None:
+                self.servidor = Servidor([sys.executable, str(RAIZ / "iniciar_servidor.py")], RAIZ)
+                try:
+                    self.servidor.esperar()
+                except RuntimeError as erro:
+                    d = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE,
+                                          text=f"Não abri o {NOME}", secondary_text=str(erro))
+                    d.run()
+                    d.destroy()
+                    return
+            endereco = self.servidor.entrada(**parametros)
             if self.janela is not None:
                 self.vista.load_uri(endereco)
                 self.janela.present()
@@ -79,7 +93,7 @@ def abrir(url: str) -> int:
             if tipo in (WebKit2.PolicyDecisionType.NAVIGATION_ACTION, WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION):
                 acao = decisao.get_navigation_action()
                 uri = acao.get_request().get_uri() if acao is not None else ""
-                if tipo == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION or not uri.startswith(base):
+                if tipo == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION or not uri.startswith(self.servidor.base):
                     decisao.ignore()
                 else:
                     decisao.use()
@@ -116,8 +130,8 @@ def abrir(url: str) -> int:
             d.destroy()
             return True
 
-    return App().run([sys.argv[0], url])
+    return App().run([sys.argv[0], *([quadro] if quadro else [])])
 
 
 if __name__ == "__main__":
-    raise SystemExit(abrir(sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765/"))
+    raise SystemExit(abrir(sys.argv[1] if len(sys.argv) > 1 else ""))

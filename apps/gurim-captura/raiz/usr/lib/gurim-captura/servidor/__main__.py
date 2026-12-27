@@ -1,14 +1,15 @@
-"""Inicia o servidor:  python -m servidor   (dentro da pasta do site)  ou  python iniciar_servidor.py
+"""O servidor da janela do Gurim Captura. Quem o abre é servidor/janela.py, com uma chave própria (servidor_privado.py)."""
+import time
 
-Variáveis (servidor/.env): HOST (padrão 127.0.0.1), PORTA (padrão 8765), SITE_URL, SITE_DADOS.
-"""
-import uvicorn
+from servidor_privado import servir
 
-from . import config
+from . import config, gravacao
 from .app import criar_app
 
 if __name__ == "__main__":
     config.carregar_env()
-    # Só este computador. Sem proxy: um cabeçalho forjado não muda o endereço de quem chama.
-    uvicorn.run(criar_app(), host=config.get("HOST", "127.0.0.1"), port=int(config.get("PORTA", "8765")),
-                proxy_headers=False)
+    gravacao._garantir_sinal()        # Print Screen para a gravação por este sinal; só a linha principal pode ligá-lo
+    servir(criar_app)
+    # A janela fechou. Uma gravação em andamento termina normalmente, pelo Esc, pelo Print Screen ou pelo fim dela.
+    while gravacao.estado()["gravando"] or gravacao.em_andamento():
+        time.sleep(0.4)

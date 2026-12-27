@@ -10,9 +10,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
-import webbrowser
 from pathlib import Path
 
 from . import config, imagem, nucleo
@@ -400,45 +397,10 @@ def instalar_menu() -> None:
     icone.write_bytes((config.RAIZ / "assets/img/gurim-captura.svg").read_bytes())
 
 
-def porta() -> int:
-    config.carregar_env()
-    return int(config.get("PORTA", "8765"))
-
-
-def no_ar() -> bool:
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{porta()}/api/saude", timeout=0.4) as resp:
-            return resp.status == 200
-    except (urllib.error.URLError, TimeoutError, OSError):
-        return False
-
-
 def abrir_interface(quadro: str | None) -> None:
-    if not no_ar():
-        subprocess.Popen(
-            [sys.executable, str(config.RAIZ / "iniciar_servidor.py")],
-            cwd=config.RAIZ,
-            start_new_session=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        for _ in range(50):
-            if no_ar():
-                break
-            time.sleep(0.1)
-    url = f"http://127.0.0.1:{porta()}/"
-    if quadro:
-        url += f"?quadro={quadro}"
-    # Numa janela do Gurim, como os outros apps (servidor/janela.py). Sem WebKit, o navegador.
-    try:
-        import gi
-
-        gi.require_version("WebKit2", "4.1")
-    except (ImportError, ValueError):
-        webbrowser.open(url)
-        return
+    """Abre a janela do Gurim (servidor/janela.py). Ela mesma liga o servidor, que só atende a ela."""
     subprocess.Popen(
-        [sys.executable, "-m", "servidor.janela", url],
+        [sys.executable, "-m", "servidor.janela", *([quadro] if quadro else [])],
         cwd=config.RAIZ,
         start_new_session=True,
         stdout=subprocess.DEVNULL,

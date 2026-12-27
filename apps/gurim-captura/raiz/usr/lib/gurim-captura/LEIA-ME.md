@@ -1,4 +1,4 @@
-# Gurim Captura 1.3.0
+# Gurim Captura 1.3.1
 
 Captura de tela do Gurim OS. Tira foto, grava vídeo em MP4, anota a imagem, lê o texto da foto e traduz esse texto no próprio computador.
 
@@ -41,7 +41,7 @@ O ambiente Python que vai dentro do pacote é compilado para a 3.14, por isso o 
 
 Pelo menu, pelo comando `gurim-captura`, ou pela tecla Print Screen. Os três abrem a faixa de seleção no topo da tela. Não abrem o navegador.
 
-A página em `http://127.0.0.1:8765/` só aparece com `-l` ou `-E` em alguns fluxos antigos. O caminho normal da foto é a faixa, o editor e, no fim, salvar, copiar ou exportar.
+A janela com a página do programa só aparece com `-l` ou `-E` em alguns fluxos antigos. Ela liga um servidor próprio, numa porta sorteada, que só atende a ela e termina junto com ela. O caminho normal da foto é a faixa, o editor e, no fim, salvar, copiar ou exportar.
 
 ## Tirar uma foto
 
