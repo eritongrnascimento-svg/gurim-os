@@ -37,6 +37,8 @@ C
   printf '#!/bin/bash\necho "shlibs:Depends=%s"\n' "$(sed 's/, qml6-module-qtquick,.*//' $B/ilha7.depends)" > $B/bi/dpkg-shlibdeps; chmod +x $B/bi/*
   cd $P; PATH=$B/bi:$PATH bash tools/empacotar-ilha.sh $B/bruto > $B/log/ilha.log 2>&1 || tail -20 $B/log/ilha.log; cp $B/bruto/ilha_*.deb $B/final/ ;;
 gpu)
+  # o Qt grava esta data dentro do programa (ícones embutidos): tem de ser a do changelog, como no acabar.sh
+  export SOURCE_DATE_EPOCH=$(date -d "$(sed -n 's/^ -- .*>  //p' $K/gurim-gpu.changelog | head -1)" +%s)
   cd $B; export PATH=$R/usr/bin:$R/usr/lib/qt6/bin:$PATH
   LD_LIBRARY_PATH=$L CMAKE_ROOT=$(ls -d $R/usr/share/cmake-*|head -1) bash -c 'cmake -G Ninja -S gpu -B gb -DCMAKE_BUILD_TYPE=Release -DGPUPRO_GURIM=ON -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_SKIP_RPATH=ON -DCMAKE_PREFIX_PATH='$R'/usr -DCMAKE_FIND_ROOT_PATH='$R' -DCMAKE_LIBRARY_PATH='$L' -DCMAKE_INCLUDE_PATH='$R'/usr/include -DVulkan_INCLUDE_DIR='$R'/usr/include -DVulkan_LIBRARY='$L'/libvulkan.so "-DCMAKE_CXX_FLAGS=-isystem '$R'/usr/include -isystem '$R'/usr/include/x86_64-linux-gnu -ffile-prefix-map='$B'=." "-DCMAKE_EXE_LINKER_FLAGS=-L'$L' -Wl,-rpath-link,'$L'" && nice ninja -C gb -j 6' > log/gpu.log 2>&1 || tail log/gpu.log
   /bin/bash $K/empacotar-gpu.sh gpu gb bruto $P/pacotes-prontos/gurim-gpu_1.0.0+gurim3_amd64.deb; fim bruto/gurim-gpu_*.deb ;;
