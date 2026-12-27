@@ -1,6 +1,6 @@
 # O Livro do Gurim
 
-**Registro histórico e técnico do Gurim OS, da 0.1-alfa à 0.5.5, com a preparação da 0.5.6 (dezembro de 2026)**
+**Registro histórico e técnico do Gurim OS, da 0.1-alfa à 0.5.6 "Bem Te Vi" (dezembro de 2026)**
 
 > Este documento reúne a história, a arquitetura, os aplicativos e as lições do Gurim OS. Ele foi montado a
 > partir do `CHANGELOG.md`, das notas de trabalho, dos planos em `docs/`, dos hooks de build, do histórico do
@@ -290,8 +290,43 @@ dividem viraram um pacote próprio, o **gurim-comum**. Antes elas vinham soltas 
 A forma de trabalhar também mudou: nada mais é compilado no computador do autor, só no servidor. E as próximas
 versões ganharam nomes de aves que o gaturamo imita. A primeira será a **0.5.6, "Bem Te Vi"**.
 
-Em 22 de dezembro tudo isso estava preparado e com o código enviado para revisão, mas **ainda não liberado**: faltavam
-os testes completos em máquina virtual.
+Na tarde de 22 de dezembro os dezoito pacotes foram liberados. Horas depois saiu a **0.5.6**, a primeira ISO gerada
+no servidor do projeto.
+
+### 22 a 25 de dezembro: a Bem Te Vi vira a base
+
+A 0.5.6 entrou primeiro no canal recente, à noite do dia 22, e no dia 25 passou a ser também a **estável**. Desde então
+ela é a única base do projeto: tudo o que vem depois parte dela.
+
+Os dias seguintes foram de retoques que só aparecem com o uso. O atualizador deixou de travar quando um serviço demorava
+a responder. A loja aprendeu uma regra nova: **remover um aplicativo do Gurim nunca leva outro junto**. E o Gurim Smart
+passou a vir com o controle do computador pelo celular desligado, para cada pessoa ligar se quiser.
+
+No Natal chegaram dois programas para quem edita vídeo: o **Gurim DaVinci**, que cuida da instalação do DaVinci Resolve a
+partir do arquivo oficial, e o **Gurim Converter**, que prepara os vídeos para ele. O dia terminou com a **Captura** lendo
+o texto de uma imagem e traduzindo, tudo dentro do próprio computador.
+
+### 26 de dezembro: dividir para simplificar
+
+O Bloco de Notas fazia coisas demais numa janela só, e a decisão foi dividi-lo em dois. O **Gurim NotePad** ficou com os
+textos e os códigos, em abas. O **Gurim Notes** ficou com as notas adesivas. As notas de quem já usava foram mantidas.
+
+No mesmo dia apareceu a primeira versão de testes do **Gurim Files**, um gerenciador de arquivos próprio, escrito do zero
+e sem depender do KDE. Ele é opcional: o Dolphin continua instalado e continua sendo o padrão.
+
+E um relato de quem usa placa AMD levou a uma causa inesperada. O contador de quadros não aparecia nos jogos, mas o motivo
+encontrado não era a placa: era o jeito como a Steam estava instalada. Em Flatpak, ela roda isolada e não enxergava a
+peça que faz a contagem.
+
+### 27 de dezembro: revisar o que já estava no ar
+
+A auditoria olhou os aplicativos já publicados e achou o que corrigir na Captura, no NotePad, no antigo Bloco e no Gurim
+GPU. As correções saíram na mesma madrugada, com o código aberto e um **aviso público** que explica o problema em palavras
+simples e diz o que fazer.
+
+Faltava ainda uma promessa: os ícones do Gurim deviam acompanhar a **cor de destaque**, e não acompanhavam. Dois programas
+do próprio Gurim disputavam a mesma pasta, e só dez dos cinquenta e cinco ícones estavam preparados para mudar. A correção
+veio com um cuidado a mais: a Dock mostra a cor nova sem reiniciar.
 
 ### O que essa história ensina
 
@@ -387,8 +422,8 @@ de três semanas, num ritmo de uma build nova a cada um ou dois dias.
 | 0.5.2-beta2 | Beta One Recovery 2 | 13/12 | 0.5.2-beta1 | Só mídia OTA, sem ISO nova |
 | 0.5.3-beta2 | Gurim OS Beta Two | 13–14/12 | 0.5.2-beta1 | Store 0.7.6, Update novo, Effects, sem NVIDIA na imagem |
 | **0.5.4** | **Gurim OS Release BR** | 18/12 | 0.5.3-beta2 | **Primeira estável**: Ilha 0.3.0, Bloco, Captura, Câmera, Certificados, sem programas repetidos |
-| **0.5.5** | Gurim OS Release BR | 19/12 | 0.5.4 | ISO corrigida (permissões, Update 1.5.5); atual nos canais recente e estável |
-| 0.5.6 | Gurim OS Release BR Bem Te Vi | em preparação | 0.5.5 | Update com snapshots, tema comum, `gurim-comum`, Informações do sistema |
+| 0.5.5 | Gurim OS Release BR | 19/12 | 0.5.4 | ISO corrigida (permissões, Update 1.5.5) |
+| **0.5.6** | **Gurim OS Release BR Bem Te Vi** | 22/12 | 0.5.5 | Update com snapshots, tema comum, `gurim-comum`, Informações do sistema; **recente e estável desde 25/12** |
 
 > **Sobre a numeração.** A regra combinada era: o terceiro número conta as atualizações, e ao passar de 9 vira
 > `0.4.0`. Na prática, a numeração saltou da 0.3.3-alfa para a **0.5.0-beta1** com a entrada da Ilha e o
@@ -535,9 +570,9 @@ Sem reconstruir a ISO, o repositório APT recebeu:
 - **Gurim Update 1.5.6** (avisa quando a atualização das listas falha) e **Gurim Store 0.7.9** (capturas renovadas).
 - **Ilha 0.3.0~gurim7** e **Gurim Captura 1.0.9** (gravação em H.264/AAC pela placa de vídeo, com x264 de reserva).
 
-### Patch da 0.5.5 (preparado em 22/12, ainda não liberado)
+### Patch da 0.5.5 (liberado em 22/12)
 
-Dezoito pacotes que chegam pelo Gurim Update a quem já usa a 0.5.5, sem ISO nova. A simulação sobre a lista de pacotes
+Dezoito pacotes que chegaram pelo Gurim Update a quem já usa a 0.5.5, sem ISO nova. A simulação sobre a lista de pacotes
 da 0.5.5 mostrou 16 atualizações, 2 pacotes novos, nenhuma remoção e nenhum conflito de arquivos.
 
 | Pacote | Versão | O que muda |
@@ -554,12 +589,34 @@ da 0.5.5 mostrou 16 atualizações, 2 pacotes novos, nenhuma remoção e nenhum 
 | gurim-monitor | 1.1.0 | Moldura comum |
 | Bloco, Calculadora, Certificados, Emojis, Fotos, Leitor, Pendrive e Player | 0.2.5, 1.2.2, 1.0.2, 1.0.4, 1.1.4, 1.0.1, 1.0.1 e 1.1.2 | Aparência comum e janelas em paisagem; o Bloco não busca mais letras na internet |
 
-### 0.5.6 — Release BR Bem Te Vi (em preparação)
+### 0.5.6 — Release BR Bem Te Vi (recente e estável)
 
-- Partirá da 0.5.5 e levará os pacotes do patch já instalados. O `kinfocenter` sai, substituído pelo **Informações do
-  sistema** do Gurim.
+- Publicada em 22/12 no canal **recente** e, em 25/12, também no **estável**. É a base única do projeto desde então.
+- Leva os pacotes do patch já instalados. O `kinfocenter` saiu, substituído pelo **Informações do sistema** do Gurim.
+- Primeira ISO gerada no servidor do projeto, testada em máquina virtual e assinada.
 - O codinome abre uma série: aves que o gaturamo imita.
-- Será a primeira ISO gerada no servidor do projeto. Ainda não foi compilada.
+- A imagem recusa a troca de versão feita por um Gurim Update anterior à 1.6.0, que não levava todas as configurações.
+
+### Depois da 0.5.6 — pelo APT (22 a 27/12)
+
+Estes pacotes chegam pelo Gurim Update e ainda não fazem parte da imagem da 0.5.6.
+
+| Data | Pacote | O que muda |
+|---|---|---|
+| 24/12 | Update 1.6.2 | Não trava esperando um serviço ou um Flatpak parado e mostra o andamento |
+| 24/12 | Smart 1.4.6 | Controle pelo celular desligado até a pessoa ligar; o celular não instala mais atualizações |
+| 24/12 | gurim-comum 1.0.2 e Store 0.8.2 | A base dos aplicativos fica protegida; remover um app não leva outro |
+| 24/12 | Player 1.1.3 | Botões de legenda e de tela cheia |
+| 25/12 | DaVinci 1.0.0 (novo) | Instala, atualiza e remove o DaVinci Resolve a partir do pacote oficial |
+| 25/12 | Converter 1.0.0 e 1.0.1 (novo) | Prepara vídeos para o DaVinci Resolve; janela em paisagem |
+| 25/12 | Captura 1.1.0 e Player 1.1.4 | Leitura de texto, corretor e tradução local; detalhes da mídia |
+| 26/12 | Update 1.6.3, Ilha 0.3.0~gurim10 e Effects 0.2.6 | LibreOffice integrado ao KDE; menus longos; o motor de áudio volta sozinho |
+| 26/12 | Captura 1.3.0 | "Copiar texto" logo na abertura (Meta+Shift+T); emojis reconhecidos |
+| 26/12 | NotePad 1.0.1 e Notes 1.0.0 (novos) | O Bloco de Notas dividido em dois |
+| 26/12 | GPU 1.0.0+gurim5 | Contador de FPS com Steam, Lutris, Heroic e Bottles em Flatpak |
+| 26/12 | Files 0.1.0 beta 2 (novo, opcional) | Gerenciador de arquivos próprio |
+| 27/12 | Captura 1.3.1, NotePad 1.0.2, Bloco 0.3.1 e GPU 1.0.0+gurim6 | Correções de segurança, com aviso público |
+| 27/12 | Ícones 1.0.4 e Ilha 0.3.0~gurim11 | Ícones do Gurim na cor de destaque; a Dock acompanha sem reiniciar |
 
 ### 20 de dezembro: auditoria dividida em fases
 
@@ -705,7 +762,7 @@ Update isso pode vir pela internet, do servidor de atualização do projeto.
 - O servidor tem um painel administrativo privado, acessível apenas por túnel, e um monitor defensivo
   (logins, mudanças de configuração, validade do HTTPS, picos de tráfego).
 
-Estado em 22/12/2026: a **0.5.5** é a versão recente e a estável. Desde a 0.5.4, a publicação usa um servidor principal
+Estado em 27/12/2026: a **0.5.6** é a versão recente e a estável. Desde a 0.5.4, a publicação usa um servidor principal
 novo, com o mesmo endereço público; o anterior ficou como redundância.
 
 ### 5.3 Atualizar sem formatar
@@ -720,7 +777,7 @@ novo, com o mesmo endereço público; o anterior ficou como redundância.
 - Arquivos pessoais, contas e apps são mantidos. Pacotes que o Gurim retirou de propósito não voltam (lista
   `pacotes-retirados`). Programas instalados por `.deb` externo são refeitos a partir do sistema antigo e
   reinstalados (1.3.4).
-- **Configurações** (preparado para a 1.6.0): tudo o que a pessoa criou ou mudou em `/etc` acompanha a troca, e não só
+- **Configurações** (desde a 1.6.0): tudo o que a pessoa criou ou mudou em `/etc` acompanha a troca, e não só
   uma lista fixa de pastas. Vêm também tarefas agendadas, bancos de dados e pastas criadas na raiz do disco.
 - **Queda no meio**: uma troca interrompida pode ser repetida e continua com as configurações originais.
 - Pelo **pendrive** não existe cópia completa do sistema anterior, e o Update avisa isso antes de começar.
@@ -732,10 +789,16 @@ significam **não publicar**.
 
 - **Duas chaves separadas**: uma assina o repositório APT, a outra assina as ISOs e o OTA. As chaves privadas ficam com
   o responsável, que digita a senha a cada assinatura.
-- **GitHub**: nos seis repositórios, o ramo principal só aceita commits assinados e não pode ser apagado nem reescrito.
+- **GitHub**: nos repositórios do projeto, o ramo principal só aceita commits assinados e não pode ser apagado nem reescrito.
   A busca por segredos, o bloqueio de envio de segredos e o canal privado para relatar falhas estão ligados.
 - **Correspondência**: o código publicado precisa ser o mesmo que gerou o pacote.
 - **Etapas separadas**: enviar o código para revisão não libera nada; liberar exige autorização própria.
+- **Mesmo pacote, duas vezes**: o pacote é gerado em duas pastas diferentes, a partir do código público, e os dois
+  arquivos precisam sair idênticos.
+- **Revisão**: a equipe tem um auditor, que revisa as mudanças antes de elas entrarem no ramo principal.
+- **Avisos**: uma falha corrigida ganha um aviso público no GitHub, com as versões afetadas e o que fazer.
+- **Suspender uma versão**: se um defeito grave se confirmar, a oferta para com uma lista assinada sem aquela versão.
+  Nenhum arquivo é apagado, para não cortar quem já está atualizando.
 - **Depois de publicar**: baixar pelo endereço público, sem cache, e conferir assinaturas e somas.
 
 ---
@@ -768,9 +831,12 @@ O coração da manutenção do sistema. É **a única ferramenta de atualizaçã
 | 1.4.3 | Apps do Gurim só pelo repositório assinado; janela em paisagem. Foi na ISO 0.5.4 |
 | 1.4.4 | Conserta a janela de senha da 0.5.4 e corrige as permissões também durante a troca de versão |
 | 1.5.5 | Atualiza a si mesmo antes dos outros programas e para se isso falhar. Foi na ISO 0.5.5 |
-| 1.5.6 | Avisa quando a atualização das listas falha, mesmo que o sistema não acuse erro. É a versão publicada em 22/12 |
+| 1.5.6 | Avisa quando a atualização das listas falha, mesmo que o sistema não acuse erro. |
 | 1.5.7 | Não publicada; entrou na 1.6.0. A troca de versão leva todas as configurações, mantém os programas instalados e traz de volta o que ficou na cópia antiga |
-| 1.6.0 | Preparada, ainda não liberada. Conserta falhas comuns e tenta de novo, confere os discos, mostra "O que vai mudar" e cria **snapshots** |
+| 1.6.0 | Conserta falhas comuns e tenta de novo, confere os discos, mostra "O que vai mudar" e cria **snapshots** |
+| 1.6.1 | Troca de versão mais rápida, com todos os núcleos do processador. Foi na ISO 0.5.6 |
+| 1.6.2 | Não trava mais esperando um serviço ou um Flatpak parado; mostra o andamento dos Flatpaks |
+| 1.6.3 | Instala a integração com o KDE em quem já tem o LibreOffice. É a versão publicada em 27/12 |
 
 **Snapshots (1.6.0).** São cópias do sistema feitas pelo próprio Update; a pasta pessoal não entra. Em **Btrfs** são
 instantâneos e vêm ligados antes de cada atualização. Em **EXT4** são cópias de alguns minutos, automáticas só se a
@@ -824,7 +890,8 @@ Processamento de áudio do microfone e da saída, sem internet. Substituiu o Eas
   60 ms para 670 ms em duas horas): um vigia mede o atraso por correlação e recria o filtro numa pausa.
   Microfone virtual estéreo, folga de −6 dB antes da IA (estalos por saturação interna), menu na bandeja.
 - 0.2.2: ao ligar o computador, abre só na bandeja, sem a janela saltar na tela.
-- 0.2.4 (preparada): menos eco e menos ruído ambiente na voz, com menor uso do processador.
+- 0.2.4: menos eco e menos ruído ambiente na voz, com menor uso do processador.
+- 0.2.6: corrige o microfone que ficava mudo e religa o motor de áudio sozinho.
 
 ### Gurim Jogos
 
@@ -891,7 +958,7 @@ formata em FAT32, exFAT, NTFS ou ext4.
 
 Agenda com cronômetro. A 1.0.1 corrigiu o cronômetro (o clique em INICIAR não ligava a atualização da tela).
 
-1.1.0 (preparada): mostra os compromissos do **Google Agenda**, só para leitura e com avisos. Funciona com o endereço
+1.1.0: mostra os compromissos do **Google Agenda**, só para leitura e com avisos. Funciona com o endereço
 secreto iCal que o próprio Google fornece. Os dados ficam no computador, legíveis só pelo dono, e fora do backup.
 
 ### Gurim Emojis
@@ -908,18 +975,36 @@ ajudante em C pela interface de entrada falsa do KWin, e a área de transferênc
 - **Monitor** 1.0 e **otimizador de memória**: perfis Rigoroso, Recomendado e Completo; nunca mexe no essencial nem durante jogo em tela cheia; encerra com educação (SIGTERM, espera, depois força).
 - **Leitor de livros** 1.0, com uma Bíblia em licença livre e "versículo do dia".
 
-### Gurim Bloco de Notas, Captura e Câmera
+### Gurim NotePad, Notes, Captura e Câmera
 
 Aplicativos de um colaborador, Aryeh Yilut (Marcelo), revisados por segurança e adaptados ao visual do Gurim.
 
-- **Bloco de Notas** 0.2.4: notas, notas adesivas e editor de código. Abre e salva arquivos do disco mantendo a
-  codificação e o fim de linha, e é o padrão para arquivos de texto.
-- **Captura** 1.0.7: captura de tela com marcação ao vivo (seta, caixa, caneta, borrar, texto e números), no lugar
-  do Spectacle.
-- **Câmera** 1.0.8: foto, vídeo e ajustes da webcam, câmera virtual para outros programas e o celular como webcam,
+- **NotePad** e **Notes**: até 26/12 eram um só, o Bloco de Notas. O **NotePad** é o editor de textos e códigos, com abas
+  e o menu Linguagem. Mantém a codificação e o fim de linha dos arquivos e é o padrão para texto. O **Notes** cuida das
+  notas adesivas na tela. O pacote `gurim-bloco` ficou só para levar quem já usava aos dois.
+- **Captura**: tela com marcação ao vivo (seta, caixa, caneta, borrar, texto e números), no lugar do Spectacle. Grava
+  vídeo, tem painel de configurações e, desde a 1.1.0, **lê o texto da imagem**, corrige e traduz sem enviar nada pela
+  internet. O atalho Meta+Shift+T copia o texto direto.
+- **Câmera**: foto, vídeo e ajustes da webcam, câmera virtual para outros programas e o celular como webcam,
   junto com o Gurim Smart.
-- **Preparados em 22/12**: Captura 1.0.10, com painel de configurações (formatos, resolução, quadros por segundo, som,
-  pastas) e webcam; Bloco 0.2.5, que abre sem contato com a internet.
+- **Licença**: GPL-3.0, com o código em `apps/`, no repositório gurim-os.
+
+### Gurim DaVinci e Gurim Converter
+
+Para quem edita vídeo, desde 25/12. Os dois têm repositório próprio e licença GPL-3.0.
+
+- **DaVinci**: instala, atualiza e remove o DaVinci Resolve. O programa da Blackmagic **não vem no pacote**: a pessoa
+  baixa no site oficial e aceita a licença por conta própria.
+- **Converter**: prepara os vídeos para o DaVinci Resolve no Linux, com predefinições de resolução e quadros.
+
+### Gurim Files (beta)
+
+Gerenciador de arquivos próprio, em Rust e GTK 4, sem depender do KDE. Tem dois modos, Tradicional e Colunas, com abas,
+tela dividida, visão rápida, etiquetas e busca. Cada cópia é gravada com nome temporário, lida de volta e comparada com
+o original antes de valer; ao mover, o original só sai depois disso.
+
+É uma versão de testes, opcional e fora da ISO. O Dolphin segue instalado e padrão. Falta testar com pendrive e celular
+reais.
 
 ### Gurim Certificados
 
@@ -930,7 +1015,8 @@ cadeia simulados; ainda falta o teste com um token físico.
 
 Ponte entre o PC e o app Android Gurim Smart pela rede local: troca de arquivos, descoberta por UDP, HTTPS com
 certificado próprio e pareamento por código; depois comandos (mídia, volume, área de transferência, energia
-com tempo para cancelar). Não depende do KDE Connect.
+com tempo para cancelar). Não depende do KDE Connect. Desde a 1.4.6, os comandos vêm desligados e são liberados no PC,
+para cada celular.
 
 ### Gurim-GPU (antes GPU PRO)
 
@@ -938,8 +1024,12 @@ Monitor e ajustes da placa de vídeo, de um projeto anterior do autor. No Gurim 
 logo e tema cobalto e amarelo; ganhou a opção "Sincronização da captura de tela". O `gurim-gpu` também detecta
 a placa e instala o driver certo.
 
-1.0.0+gurim4 (preparada): os cartões com luz neon travavam. Com 32 cartões, cada quadro caiu de 40 para 6,5 ms, e a
+1.0.0+gurim4: os cartões com luz neon travavam. Com 32 cartões, cada quadro caiu de 40 para 6,5 ms, e a
 animação para quando a janela perde o foco. As cores seguem o destaque do sistema.
+
+1.0.0+gurim5: o contador de FPS passa a funcionar com jogos da Steam, Lutris, Heroic e Bottles em Flatpak. A gurim6
+corrige a segurança dessa parte. Falta confirmar em uma placa AMD real; jogos de 32 bits e OpenGL nativo dentro do
+Flatpak seguem sem o contador.
 
 ### Gurim Layout e Gurim Tema
 
@@ -947,14 +1037,14 @@ animação para quando a janela perde o foco. As cores seguem o destaque do sist
   layout"; perfis de desempenho; monitores sumidos voltam ao principal; widget de GPU que acompanha a placa
   certa. Com a Ilha, os layouts gravam as opções dela em vez de montar painéis.
 - `gurim-tema`: escuro, claro ou automático; acabamentos vidro, fosco e opaco.
-- Preparado em 22/12: janelas de cor uniforme com cantos redondos em todos os aplicativos, e a opção **Vidro da Ilha**
+- Desde 22/12: janelas de cor uniforme com cantos redondos em todos os aplicativos, e a opção **Vidro da Ilha**
   (desfoque real) no Layout.
 
 ### Pacote gurim-comum e Informações do sistema
 
-O **gurim-comum** 1.0.0 (preparado) reúne o que os aplicativos dividem: motor visual, aparência, desfoque, Layout e
+O **gurim-comum** reúne o que os aplicativos dividem: motor visual, aparência, desfoque, Layout e
 Informações do sistema. Essas partes vinham soltas na ISO e só mudavam com uma versão nova do sistema; agora se
-atualizam pelo APT, e os aplicativos dependem delas.
+atualizam pelo APT, e os aplicativos dependem delas. Desde a 1.0.2 o pacote é protegido contra remoção.
 
 O **Informações do sistema** ocupa o lugar do centro de informações do Plasma. Mostra os dados do computador e do
 Gurim e gera um relatório para pedir ajuda.
@@ -1000,8 +1090,14 @@ atualizações instaladas pelo próprio painel; nome do app ao passar o mouse e 
 ordenada por qualidade; texto que acompanha o papel de parede, com teste automático de contraste; ícones da área
 de trabalho fora da faixa ocupada pela Ilha e pela Dock.
 
-**0.3.0~gurim8** (preparada em 22/12): a vigia da câmera confere só quem já a usa, e o medidor de som descansa no
+**0.3.0~gurim8** (22/12): a vigia da câmera confere só quem já a usa, e o medidor de som descansa no
 silêncio e acorda com o som. Nenhum efeito ou animação saiu.
+
+**0.3.0~gurim10** (26/12): o menu global mostra os menus do DaVinci Resolve e de outros programas X11. Os menus longos usam
+o espaço livre da barra, e o que não cabe vai para o botão "»".
+
+**0.3.0~gurim11** (27/12): quando os ícones mudam de cor, a Ilha pede de novo só as imagens dos aplicativos que estão na
+tela. Antes, ela precisava reiniciar.
 
 ---
 
@@ -1018,7 +1114,9 @@ silêncio e acorda com o som. Nenhum efeito ou animação saiu.
 - **Ícones**: até a 0.5.3, MacTahoe sem a maçã como padrão. Na 0.5.4 o padrão é o **Gurim Ícones Claro**; a versão
   escura (quadrado azul-marinho, símbolo amarelo) segue como opção. Atenção: a pasta `Gurim` em `/usr/share/icons` é o **cursor**; o tema de ícones é `Gurim-Icones`.
 - **Contraste**: setas e botões seguem o esquema de cores da janela, e não o pacote de ícones. Trocar os ícones não muda
-  outros elementos dos aplicativos (Gurim Ícones 1.0.3, preparado).
+  outros elementos dos aplicativos (Gurim Ícones 1.0.3).
+- **Cor de destaque nos ícones** (Gurim Ícones 1.0.4): o amarelo dos ícones do Gurim vira a cor de destaque escolhida, com
+  a luz ajustada para continuar legível no vidro claro e no escuro. O gaturamo e os logos de marca guardam as cores.
 - **Codinomes**: a partir da 0.5.6, cada versão leva o nome de uma ave que o gaturamo imita. A primeira é "Bem Te Vi".
 - **Cursor**: Bibata Modern recolorido.
 - **Apps**: visual "motor vidro fino", o mesmo da loja, dos apps e do site.
@@ -1147,14 +1245,37 @@ fundo) passaram a ser tratadas separadamente, sem matar processos nem limitar n�
 - **Sintoma**: na máquina virtual, o primeiro snapshot era criado e o segundo não.
 - **Causa**: no modo de ensaio, o rsync 3.5 acusa erro ao combinar cópia por links (`--link-dest`) com atributos
   estendidos (`-X`). A falha estava no ensaio que vem antes da cópia, e não na cópia.
-- **Correção**: o ensaio deixou de levar `-X`, e o erro mostrado passou a trazer a causa. Provado numa árvore pequena; a
-  repetição na máquina virtual estava na fila em 22/12.
+- **Correção**: o ensaio deixou de levar `-X`, e o erro mostrado passou a trazer a causa. Provado numa árvore pequena e
+  liberado no Gurim Update 1.6.0.
 
 ### 9.17 Dois pacotes com o mesmo arquivo
 
 - **Sintoma**: a simulação mostrou que a Store e o pacote de ícones traziam o mesmo desenho, no mesmo lugar. Instalados
   juntos, o segundo falharia.
 - **Correção**: o arquivo ficou só na Store. A procura por arquivos repetidos entrou na simulação dos pacotes.
+
+### 9.18 O contador de FPS que sumia no Flatpak
+
+- **Sintoma**: em um computador com placa AMD, o contador do Gurim GPU não mostrava os quadros por segundo dos jogos.
+- **Causa**: os lançadores em Flatpak rodam isolados e não carregavam a peça que faz a contagem. É assim que as
+  Boas-vindas da 0.5.6 instalam alguns deles.
+- **Correção**: o Gurim GPU leva a peça para dentro da pasta de cada lançador. A gurim6 passou a recusar atalhos (links)
+  nessas pastas.
+
+### 9.19 Aplicativos que atendiam qualquer um dentro do computador
+
+- **Sintoma**: nenhum visível. A auditoria achou lendo o código.
+- **Causa**: a Captura, o NotePad e o antigo Bloco conversavam com a própria janela por uma porta interna, sem conferir
+  quem estava do outro lado. Outra conta do mesmo computador podia usá-la.
+- **Correção**: a porta muda a cada abertura, exige uma chave própria e fecha junto com a janela.
+
+### 9.20 Os ícones que não mudavam de cor
+
+- **Sintoma**: a cor de destaque mudava, e os ícones do Gurim continuavam amarelos.
+- **Causa**: dois programas do Gurim gravavam na mesma pasta. O primeiro a criá-la bloqueava o outro. Além disso, só 10 de
+  55 ícones estavam marcados para mudar, e a Dock guardava a imagem antiga.
+- **Correção**: cada programa tem a sua pasta, os ícones próprios foram marcados e a Ilha passou a escutar o aviso do KDE.
+  A conta de contraste também mudou: ela aceitava símbolo preto sobre vidro escuro.
 
 ---
 
@@ -1212,6 +1333,11 @@ fundo) passaram a ser tratadas separadamente, sem matar processos nem limitar n�
   outro `Exec` causaram defeitos que pareciam do sistema.
 - **Gerador sobrescreve edição manual.** Uma opção da Ilha sumiu porque foi posta num arquivo gerado; hoje ela
   fica nas regras do gerador.
+- **A suspeita óbvia nem sempre é a causa.** O contador de FPS "da placa AMD" era do Flatpak.
+- **Um aplicativo não pode levar outro junto.** Bloquear a remoção vale mais do que avisar.
+- **Dois programas, uma pasta, um dono.** Quando dois escrevem no mesmo lugar, um dia um deles perde.
+- **Conferir o que o usuário vê.** O pacote de ícones passou nos testes por dias, mas ninguém tinha olhado a Dock mudar.
+- **Testar com o que vai ao ar.** O pacote assinado precisa ser o mesmo que passou na máquina virtual.
 - **Um bug de cima pode ser de baixo.** O pisca do OBS era do KWin, o atraso do microfone era uma fila do
   plugin e, em parte, um Easy Effects ligado em série.
 
@@ -1219,11 +1345,11 @@ fundo) passaram a ser tratadas separadamente, sem matar processos nem limitar n�
 
 ## Capítulo 12 — Pendências e próximos passos
 
-- **Gurim Update 1.6.1**: cópia do sistema com todos os núcleos do processador e reinstalação dos programas em
-  conjunto, em teste. O patch da 0.5.5 já está publicado desde 22/12/2026.
-- **0.5.6 "Bem Te Vi"**: lançador isolado, build no servidor, teste, assinatura e publicação no OTA; o site por último.
-- **Licenças**: definir a do Gurim Smart. O Bloco de Notas, a Captura e a Câmera passaram a ser GPL-3.0, com o código
-  em `apps/`, no repositório gurim-os.
+- **Próxima ISO**: Boas-vindas com a Steam do Ubuntu, o Gurim Teclado e uma página com os aplicativos do Gurim que não vêm
+  instalados. Leva também os pacotes publicados depois da 0.5.6.
+- **Gurim Files**: sair da fase beta e decidir se substitui o Dolphin.
+- **Contador de FPS**: confirmar em uma placa AMD real; 32 bits e OpenGL dentro do Flatpak.
+- **Repositório de aplicativos**: passou de 1 GB, o limite recomendado pelo serviço que o hospeda. Precisa de outro lugar.
 - **Google Agenda**: o botão "Entrar com o Google" depende de um cadastro do projeto no Google.
 - **Revisão de segurança dos aplicativos**: comparar a fonte, o pacote e os arquivos instalados de cada um.
 - **Gurim Certificados** com token físico e **câmera do celular** com mais aparelhos.
@@ -1231,7 +1357,7 @@ fundo) passaram a ser tratadas separadamente, sem matar processos nem limitar n�
 - **Gurim Recovery 0.3.4** e o modo recuperação do atualizador.
 - **Perfil Gaming**: validar com jogos reais (Steam, Proton, Lutris, Heroic) e OBS; suspensão, encerramento e
   adiamento de tarefas seguem bloqueados de propósito.
-- **Ilha**: testes visuais desatualizados.
+- **Ilha**: 18 testes automáticos desatualizados, os mesmos desde antes da gurim8.
 - **GurimZap** de volta; **Gurim Gravador**.
 - Tema "Liquid Glass" próprio, sem depender do desfoque em tempo real.
 - Decidir o `gwenview` (sai se o Fotos ficar completo) e acessibilidade (Orca, Onboard).
@@ -1341,4 +1467,4 @@ atualizado. A conferência é sempre a mesma:
 4. Rodar a varredura de dados sensíveis antes de publicar.
 5. Atualizar a linha "Última revisão" abaixo.
 
-**Última revisão:** 22/12/2026, com a 0.5.5, o patch preparado, a 0.5.6 "Bem Te Vi" em preparação e a segurança da publicação. O que está marcado como "preparado" ainda não foi liberado: rever esses trechos depois da publicação. A auditoria Fase 2 continua pendente.
+**Última revisão:** 27/12/2026, com a 0.5.6 "Bem Te Vi" como base, recente e estável, e os pacotes publicados até 27/12. A auditoria Fase 2 continua pendente.
