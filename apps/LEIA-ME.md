@@ -11,6 +11,9 @@ Desenvolvimento principal de Aryeh Yilut (Marcelo), com cooperação e revisão 
 Em cada pasta, `raiz/` são os arquivos instalados, `DEBIAN/` é o controle do pacote e `bibliotecas.lock` lista as
 bibliotecas Python do PyPI, com a versão e o SHA-256 de cada uma.
 
+A Captura também compila o tradutor de `gurim-captura/motor` (código do Bergamot, MPL-2.0, com o commit fixado);
+isso pede `git`, `g++`, `cmake`, `ninja`, `libpcre2-dev` e `zlib1g-dev`.
+
 Para gerar os pacotes (precisa de `python3`, `dpkg-deb`, `strip` e internet; não precisa de root):
 
 ```bash

@@ -1,4 +1,4 @@
-# Gurim Captura v 1.0.1
+# Gurim Captura 1.1.0
 
 Captura de tela do Gurim OS. Tira foto, grava vídeo em MP4, anota a imagem, lê o texto da foto e traduz esse texto no próprio computador.
 
@@ -88,33 +88,29 @@ A janela **Anotar captura** abre maximizada. As ferramentas são Seta, Retângul
 
 **Ler texto** lê a foto inteira. O atalho é `Ctrl+T`.
 
-O texto aparece no quadro **Texto da captura**, com a confiança média quando o leitor informa uma. **Copiar texto** manda o original para a área de transferência. Nada disso é enviado para fora.
+O texto aparece no quadro **Texto da captura**, com a certeza média da leitura. **Copiar texto** manda o original para a área de transferência. Nada disso é enviado para fora.
 
 Cancelar, Esc ou fechar a janela imprime `cancel` e não regrava o PNG. Copiar, Salvar e Exportar gravam o PNG anotado e seguem a ação. `Ctrl+Shift+S` abre **Salvar como** e deixa a janela aberta. `Ctrl+N` descarta esta captura e volta para a faixa, para tirar outra.
 
 ## Ler texto
 
-O leitor é o PP-OCRv6 tiny, em português, do pacote que já está em:
+O leitor é o Tesseract do sistema. Os pacotes de português e inglês vêm como dependência; outro idioma entra com o pacote `tesseract-ocr-…` dele e aparece na lista **Ler em**. Em **Automático**, o programa lê com os idiomas instalados, reconhece qual é e lê de novo só com ele. Nada é enviado para fora.
 
-`~/Documentos/Gurim OS - APPs/01 - Gurim Camera/PACOTES_CAMERA/ocr_paddle`
+A janela mostra a foto ao lado do texto. O texto pode ser editado.
 
-Ele roda num Python 3.12 separado, com os modelos locais `PP-OCRv6_tiny_det` e `PP-OCRv6_tiny_rec`. O Gurim Captura não coloca o Paddle dentro do próprio ambiente e não abre o serviço na porta 8010. Não há consulta de rede se o modelo local existir. A primeira leitura de uma janela demora mais, porque o processo sobe nessa hora. Ele permanece até a janela de anotação fechar.
-
-Se a pasta ou o ambiente do leitor não existir, o botão explica que o leitor não está instalado.
+**Corrigir sozinho** usa os dicionários do Hunspell. Só troca uma palavra quando o leitor confundiu letras parecidas (`0` e `o`, `rn` e `m`) e existe uma única palavra certa possível. A troca fica sublinhada em verde e pode voltar. O resto fica sublinhado em amarelo, com sugestões ao clicar. Letra muito pequena ainda pode sair com erro: confira.
 
 ## Traduzir
 
-No quadro do texto lido há **De**, **Para**, **Traduzir** e **Idiomas**.
+Marque **Traduzir para** e escolha o idioma. A tradução acompanha o que for editado no texto.
 
-**Idiomas** lista os pares publicados pelo Firefox Translations. Cada idioma é um pacote nos dois sentidos com o inglês. O português desta máquina já pode estar baixado. Os outros só entram com **Baixar**. **Remover** apaga aquele idioma deste computador.
+Na primeira vez aparece **Baixar**, com o tamanho. São os modelos publicados pelo Firefox Translations. A rede é usada só nesse momento, e cada arquivo é conferido pelo SHA-256 do catálogo; um arquivo diferente é descartado. **Idiomas…** lista, baixa e remove idiomas.
 
-A rede é usada só durante o download. Cada arquivo é conferido pelo SHA-256 antes de ficar na pasta. Um arquivo diferente do catálogo é descartado.
+O inglês não é um pacote: ele é a ponte. Inglês e português traduzem direto. Português e espanhol passam pelos dois modelos do inglês, e os dois idiomas precisam estar baixados.
 
-O inglês não é um pacote: ele é a ponte. Inglês e português traduzem direto. Português e espanhol passam pelos dois modelos do inglês, e os dois idiomas precisam estar baixados. A primeira tradução da janela carrega o modelo e demora um pouco. As seguintes, na mesma janela, saem mais rápido.
+Os modelos ficam em `~/.local/share/gurim-captura/traducao/modelos`. O motor é o Bergamot, em `/usr/lib/gurim-captura/motor/gurim-tradutor`, e fecha junto com a janela. A tradução é automática: confira antes de usar.
 
-Os arquivos ficam em `~/.local/share/gurim-captura/traducao/modelos`. O motor é o Bergamot 0.4.5, num Python 3.10 em `~/.local/share/gurim-captura/traducao/.venv`. Esse ambiente não faz parte do `.deb`. Sem ele, **Traduzir** avisa que o motor não está instalado. A lista de idiomas continua aparecendo, porque o catálogo viaja com o programa.
-
-**Copiar tradução** copia o quadro de baixo.
+**Copiar tradução** copia a coluna da direita.
 
 ## Gravar vídeo
 
@@ -122,7 +118,7 @@ Os arquivos ficam em `~/.local/share/gurim-captura/traducao/modelos`. O motor é
 
 A escolha do mouse e do microfone fica salva. Ela passa a valer na próxima foto, nos atalhos que fotografam direto e em **Configurações** (`Ctrl+,`). O áudio dos aplicativos vale só para essa gravação.
 
-A gravação usa o portal de tela do KDE e o PipeWire. Na primeira vez o sistema pede permissão. Gravar janela pede uma janela. Se o portal devolver um monitor no lugar da janela, o programa recusa essa sessão e pede de novo, para não gravar a tela inteira no lugar da janela.
+A gravação usa o portal de tela do KDE e o PipeWire. Quando há um encoder H.264 compatível, tenta primeiro a aceleração por hardware (NVIDIA, VA-API, Intel Quick Sync ou V4L2); se o driver não inicializar, tenta o encoder x264 por CPU. O pacote recomenda os plugins GStreamer adicionais, sem tornar a aceleração obrigatória. Na primeira vez o sistema pede permissão. Gravar janela pede uma janela. Se o portal devolver um monitor no lugar da janela, o programa recusa essa sessão e pede de novo, para não gravar a tela inteira no lugar da janela.
 
 Não há faixa “gravando” desenhada em cima do vídeo. O aviso fica no ícone de bandeja, com o símbolo de gravação. Clicar nesse ícone não para a gravação.
 
@@ -220,7 +216,7 @@ gurim-captura -E ARQUIVO   abre a página local com essa imagem
 | `~/Imagens/Gurim Captura` | fotos |
 | `~/Vídeos/Gurim Captura` | vídeos |
 | `~/.local/share/gurim-captura/dados` | ajustes e tokens do pacote instalado |
-| `~/.local/share/gurim-captura/traducao` | motor e idiomas da tradução |
+| `~/.local/share/gurim-captura/traducao` | idiomas da tradução |
 | `~/.local/lib/gurim-captura/gurim-captura-kwin` | programa que pede a imagem ao KWin |
 | `~/.local/share/applications/io.github.gurim.Captura.desktop` | atalho do menu deste usuário |
 | `/usr/lib/gurim-captura` | programa instalado pelo `.deb` |
@@ -232,7 +228,7 @@ O código instalado fica em `/usr/lib/gurim-captura`. O ícone fica em `/usr/sha
 
 ## O que o programa não faz sozinho
 
-Não publica a captura num servidor. Não baixa todos os idiomas de uma vez. Não inclui o Paddle nem o Bergamot dentro do pacote, de propósito: os dois juntos passam de 1 GB e a captura precisa continuar leve. Não restaura o Spectacle. O atalho do Spectacle, se existir neste computador, aponta para o Gurim Captura.
+Não publica a captura num servidor. Não baixa todos os idiomas de uma vez. Não restaura o Spectacle. O atalho do Spectacle, se existir neste computador, aponta para o Gurim Captura.
 
 ## Gerar o pacote de novo
 
@@ -252,8 +248,8 @@ A foto da janela falha na primeira vez: o KWin autoriza o programa auxiliar `gur
 
 A gravação não acha áudio ou imagem: confira o portal de tela do KDE, PipeWire, os plugins GStreamer `good` e `pipewire`, e o pacote `ffmpeg`. O FFmpeg precisa ter ao menos o encoder `libx264`; os encoders de hardware dependem dos drivers e bibliotecas correspondentes.
 
-**Ler texto** avisa que o leitor não está instalado: a pasta `ocr_paddle` e o ambiente Python 3.12 dela precisam continuar no lugar citado acima.
+**Ler texto** avisa que o leitor não está instalado: instale `tesseract-ocr`.
 
-**Traduzir** avisa que o motor não está instalado: falta o Python 3.10 em `~/.local/share/gurim-captura/traducao/.venv`, com o pacote `bergamot` 0.4.5. Baixar um idioma não substitui esse motor.
+**A tradução** avisa que o motor não está instalado: reinstale o pacote `gurim-captura`.
 
 O menu ainda abre a pasta de desenvolvimento: apague `~/.local/share/applications/io.github.gurim.Captura.desktop` e abra `gurim-captura` uma vez. O programa regrava o atalho com o comando do pacote.

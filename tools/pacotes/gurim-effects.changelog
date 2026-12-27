@@ -1,3 +1,17 @@
+gurim-effects (0.2.6-1) stable; urgency=medium
+
+  * Se o motor de áudio travar sem fechar, ele é encerrado e volta sozinho.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 25 Dec 2026 23:00:00 -0300
+
+gurim-effects (0.2.5-1) stable; urgency=medium
+
+  * Corrige o microfone que ficava mudo com o processador cheio.
+  * A redução de ruído ganha prioridade de áudio e atrasa menos a voz.
+  * Se o motor de áudio cair, os efeitos voltam sozinhos.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 25 Dec 2026 21:00:00 -0300
+
 gurim-effects (0.2.4-1) stable; urgency=medium
 
   * Inicia só na bandeja.

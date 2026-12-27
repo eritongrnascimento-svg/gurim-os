@@ -55,6 +55,8 @@ def empacotar(nome, saida):
         shutil.copytree(app / "DEBIAN", r / "DEBIAN")
         if (app / "bibliotecas.lock").exists():
             ambiente(app, r / "usr/lib" / nome)
+        if (app / "motor/compilar.sh").exists():   # programa compilado do código fixado no próprio roteiro
+            subprocess.run(["bash", str(app / "motor/compilar.sh"), str(r / "usr/lib" / nome / "motor")], check=True)
         doc = r / "usr/share/doc" / nome
         (doc / "changelog.gz").write_bytes(gzip.compress((app / "changelog").read_bytes(), 9, mtime=0))
         control = r / "DEBIAN/control"
