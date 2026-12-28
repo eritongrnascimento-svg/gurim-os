@@ -97,6 +97,8 @@ def _perguntar_audio(modo: str = "tela") -> dict[str, bool] | None:
     )
     linhas = [linha.strip() for linha in (proc.stdout or "").splitlines() if linha.strip()]
     escolha = interpretar_escolha(linhas[-1] if linhas else "cancel")
+    if proc.returncode not in (0, 2):  # 2 é cancelar; o resto é a pergunta que não abriu
+        raise RuntimeError("A janela de opções da gravação não abriu.")
     if proc.returncode != 0 or escolha is None:
         return None
     try:
@@ -113,7 +115,12 @@ def _perguntar_audio(modo: str = "tela") -> dict[str, bool] | None:
 def _esperar_gravacao(modo: str, ponteiro: bool, rect, silencioso: bool) -> int:
     from . import gravacao
 
-    escolha = _perguntar_audio(modo)
+    try:
+        escolha = _perguntar_audio(modo)
+    except RuntimeError as erro:
+        _notificar("Gurim Captura", str(erro), silencioso)
+        print(erro, file=sys.stderr)
+        return 1
     if escolha is None:
         return 0
     gravacao.comecar(modo, escolha["ponteiro"], escolha["microfone"], rect, escolha["aplicativos"],

@@ -227,17 +227,20 @@ def _pipeline_pipewire(fd: int, no: int, raw_fd: int, corte, largura: int, altur
 
     Gst.init(None)
     pipe = Gst.Pipeline.new("gurim-gravacao")
+    # o relógio do PipeWire segue quem manda os quadros e pode correr ou parar com a tela; o do sistema, não
+    pipe.use_clock(Gst.SystemClock.obtain())
     src = Gst.ElementFactory.make("pipewiresrc", "src")
+    fila = Gst.ElementFactory.make("queue", "fila")
     conv = Gst.ElementFactory.make("videoconvert", "conv")
     crop = Gst.ElementFactory.make("videocrop", "crop")
     rate = Gst.ElementFactory.make("videorate", "vrate")
     escala = Gst.ElementFactory.make("videoscale", "escala")
     caps = Gst.ElementFactory.make("capsfilter", "vcaps")
     sink = Gst.ElementFactory.make("fdsink", "raw")
-    pecas = [src, conv, crop, rate, escala, caps, sink]
+    pecas = [src, fila, conv, crop, rate, escala, caps, sink]
     if any(p is None for p in pecas):
         faltam = [nome for nome, peca in zip(
-            ("pipewiresrc", "videoconvert", "videocrop", "videorate", "videoscale", "capsfilter", "fdsink"), pecas)
+            ("pipewiresrc", "queue", "videoconvert", "videocrop", "videorate", "videoscale", "capsfilter", "fdsink"), pecas)
                   if peca is None]
         raise RuntimeError("Faltam componentes de captura PipeWire: " + ", ".join(faltam) + ".")
     src.set_property("fd", fd)
@@ -248,6 +251,12 @@ def _pipeline_pipewire(fd: int, no: int, raw_fd: int, corte, largura: int, altur
     if src.find_property("keepalive-time"):
         # tela parada não gera quadros: repetir o último mantém o vídeo junto do som e da webcam
         src.set_property("keepalive-time", 200)
+    # O FFmpeg leva um instante para começar a ler. Sem a fila a captura espera por ele, gasta os quadros do portal
+    # do wlroots e trava de vez. Aqui sai o quadro velho; o videorate repete o anterior e o tempo do vídeo fica certo.
+    fila.set_property("leaky", 2)
+    fila.set_property("max-size-buffers", 4)
+    fila.set_property("max-size-bytes", 0)
+    fila.set_property("max-size-time", 0)
     if corte:
         crop.set_property("left", corte[0])
         crop.set_property("top", corte[1])
@@ -294,6 +303,59 @@ def _fechar_sessao(bus, sessao: str) -> None:
         ).Close()
     except Exception:
         pass
+
+
+def _remoto(portal, sessao) -> int:
+    fd_obj = portal.OpenPipeWireRemote(sessao, {})
+    return fd_obj.take() if hasattr(fd_obj, "take") else int(fd_obj)
+
+
+def _chegam_quadros(pipe, Gst, prazo: float = 1.5) -> bool:
+    """Liga a captura e espera o segundo quadro. Com a tela parada ele também vem: o keepalive repete o primeiro."""
+    chegou = threading.Event()
+    vistos = []
+
+    def olhar(_pad, _info):
+        vistos.append(1)
+        if len(vistos) < 2:
+            return Gst.PadProbeReturn.OK
+        chegou.set()
+        return Gst.PadProbeReturn.REMOVE
+
+    pipe.get_by_name("src").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, olhar)
+    pipe.set_state(Gst.State.PLAYING)
+    return chegou.wait(prazo)
+
+
+def _tamanho_do_fluxo(fd: int, no: int) -> tuple[int, int] | None:
+    """Largura e altura do primeiro quadro, numa conexão só para isso."""
+    import gi
+
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+
+    Gst.init(None)
+    pipe = None
+    try:
+        pipe = Gst.parse_launch("pipewiresrc name=src always-copy=true ! video/x-raw ! fakesink name=fim sync=false")
+        src = pipe.get_by_name("src")
+        src.set_property("fd", fd)
+        src.set_property("path", str(no))
+        pipe.set_state(Gst.State.PAUSED)
+        if pipe.get_state(8 * Gst.SECOND)[0] == Gst.StateChangeReturn.FAILURE:
+            return None
+        caps = pipe.get_by_name("fim").get_static_pad("sink").get_current_caps()
+        if not caps:
+            return None
+        quadro = caps.get_structure(0)
+        return quadro.get_value("width"), quadro.get_value("height")
+    finally:
+        if pipe is not None:
+            pipe.set_state(Gst.State.NULL)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def _abrir_portal(tipos: int, ponteiro: bool, retentar: bool = True):
@@ -386,10 +448,10 @@ def _abrir_portal(tipos: int, ponteiro: bool, retentar: bool = True):
         _guardar_token(novo, chave_token)
     no = _numero(primeiro[0])
     props = _props_fluxo(primeiro)
-    fd_obj = portal.OpenPipeWireRemote(sessao, {})
-    fd = fd_obj.take() if hasattr(fd_obj, "take") else int(fd_obj)
+    # "size" é opcional no portal: o KDE manda, o wlroots não manda para janelas
+    tamanho = _par(props.get("size")) or _tamanho_do_fluxo(_remoto(portal, sessao), no)
     _loop_glib = None
-    return fd, no, _par(props.get("position")), _par(props.get("size")), bus, portal, sessao
+    return _remoto(portal, sessao), no, _par(props.get("position")), tamanho, bus, portal, sessao
 
 
 def _avisar(titulo: str, corpo: str) -> None:
@@ -529,8 +591,16 @@ def iniciar(modo: str, ponteiro: bool, microfone: bool, rect, aplicativos: bool 
         leitor_ffmpeg = threading.Thread(target=_ler_erro_ffmpeg, args=(ffmpeg, linhas_ffmpeg), daemon=True)
         leitor_ffmpeg.start()
         if not so_webcam:
-            pipe, Gst = _pipeline_pipewire(fd, no, raw_fd, corte, largura, altura, pref["video_fps"])
-            pipe.set_state(Gst.State.PLAYING)
+            # No portal do wlroots a ligação às vezes para no primeiro quadro. Religar resolve, e ainda não há vídeo gravado:
+            # o videorate só solta o primeiro quadro quando chega o segundo.
+            for vez in range(4):
+                pipe, Gst = _pipeline_pipewire(fd, no, raw_fd, corte, largura, altura, pref["video_fps"])
+                if _chegam_quadros(pipe, Gst) or vez == 3 or _pedido.is_set():
+                    break
+                pipe.set_state(Gst.State.NULL)
+                os.close(fd)
+                fd = None
+                fd = _remoto(_portal, sessao)
             estado_pipeline = pipe.get_state(8 * Gst.SECOND)
             msg_erro = pipe.get_bus().timed_pop_filtered(0, Gst.MessageType.ERROR)
             if estado_pipeline[0] == Gst.StateChangeReturn.FAILURE or msg_erro:
@@ -638,8 +708,11 @@ def comecar(modo: str, ponteiro: bool, microfone: bool, rect, aplicativos: bool 
     def trabalho():
         try:
             iniciar(modo, ponteiro, microfone, rect, aplicativos, com_webcam)
-        except Exception:
-            pass
+        except Exception as erro:
+            # iniciar() já avisa; isto cobre o que falha antes de ela começar, para não ficar "gravando" para sempre
+            with _trava:
+                if _estado["gravando"]:
+                    _estado.update(gravando=False, erro=str(erro) or "A gravação falhou.")
 
     with _trava:
         if _estado["gravando"]:

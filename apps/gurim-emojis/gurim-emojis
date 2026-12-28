@@ -37,7 +37,7 @@ try:
 except Exception:  # fora do Gurim OS
     AP = None
 
-VERSAO = "1.0.4"
+VERSAO = "1.0.5"
 APP_ID = "io.github.gurim.Emojis"
 COLAR = "/usr/libexec/gurim-colar"
 AMARELO, COBALTO = "#F6B800", "#1F3F8F"
@@ -106,7 +106,8 @@ def _wl_paste(primaria=False):
         return None
 
 
-TERMINAIS = {"konsole", "org.kde.konsole", "yakuake", "org.kde.yakuake", "kitty", "alacritty", "foot", "xterm",
+TERMINAIS = {"io.github.gurim.terminal", "gurim-terminal",
+             "konsole", "org.kde.konsole", "yakuake", "org.kde.yakuake", "kitty", "alacritty", "foot", "xterm",
              "uxterm", "wezterm", "org.wezfurlong.wezterm", "gnome-terminal-server", "org.gnome.terminal",
              "org.gnome.ptyxis", "ptyxis", "tilix", "terminator", "xfce4-terminal", "qterminal", "lxterminal",
              "cool-retro-term", "ghostty", "com.mitchellh.ghostty", "blackbox", "com.raggesilver.blackbox"}
