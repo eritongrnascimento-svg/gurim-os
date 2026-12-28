@@ -1,3 +1,9 @@
+gurim-camera (1.0.10) stable; urgency=medium
+
+  * O aviso de "nenhuma câmera" não some mais no tema claro.
+
+ -- Gurim OS <contato@gurimos.cloud>  Mon, 28 Dec 2026 06:00:00 -0300
+
 gurim-camera (1.0.9) stable; urgency=medium
 
   * Release the source code under the GNU GPL, version 3 or later, at
