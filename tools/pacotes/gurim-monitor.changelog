@@ -1,3 +1,10 @@
+gurim-monitor (1.1.1) stable; urgency=medium
+
+  * Ajusta o tamanho inicial da janela à área disponível no monitor.
+  * Permite rolar o conteúdo em telas pequenas.
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 29 Dec 2026 17:12:01 +0000
+
 gurim-monitor (1.1.0) stable; urgency=medium
 
   * Atualiza o Gurim Monitor com a moldura comum dos aplicativos do Gurim.

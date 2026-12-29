@@ -33,7 +33,7 @@ from gurim_monitor_otimizador import PaginaOtimizador  # noqa: E402
 from gurim_monitor_servicos import PaginaServicos  # noqa: E402
 from gurim_monitor_ui import CSS, aviso, botao, card, chip, classe, confirmar, rotulo  # noqa: E402
 
-VERSAO = "1.1.0"
+VERSAO = "1.1.1"
 NOME = "Monitor"
 APP_ID = "io.github.gurim.Monitor"
 PAGINAS = [("geral", "Visão geral"), ("apps", "Aplicativos"), ("processos", "Processos"),
@@ -820,7 +820,14 @@ class PaginaSobre(Gtk.Box):
 class Janela(Gtk.ApplicationWindow):
     def __init__(self, app, pagina="geral"):
         super().__init__(application=app, title=NOME)
-        self.set_default_size(1120, 760)
+        display = self.get_display()
+        monitor = display.get_primary_monitor() or display.get_monitor(0)
+        if monitor:
+            util = monitor.get_workarea()
+            self.set_default_size(min(1120, max(320, util.width - 32)),
+                                  min(760, max(240, util.height - 64)))
+        else:
+            self.set_default_size(1120, 760)
         self.set_icon_name("gurim-monitor")
         classe(self, "gmon")
         M.aplicar(self, CSS)
@@ -837,7 +844,11 @@ class Janela(Gtk.ApplicationWindow):
         AP.preparar(self, barra, "gmon", menus="motor")
         principal = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=14, margin_top=4,
                             margin_end=4)
-        AP.adicionar(self, principal)
+        rolagem = Gtk.ScrolledWindow()
+        rolagem.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        rolagem.add(principal)
+        AP.adicionar(self, rolagem)
+        rolagem.show()
         abas = classe(Gtk.Box(), "gm-abas")
         self.abas = {}
         for chave, nome in PAGINAS:
