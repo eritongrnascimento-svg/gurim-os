@@ -395,6 +395,7 @@ function abrir() {
 
 // ── localizar ──
 function mostrarBusca() {
+  guardarFaixa();
   const trecho = trechoSelecionado();
   if (trecho && trecho.length < 200 && !trecho.includes('\n')) $('buscaTexto').value = trecho;
   $('achar').hidden = false;
@@ -405,14 +406,24 @@ function esconderBusca() { $('achar').hidden = true; focarEditor(); }
 async function achar(tras) {
   const q = $('buscaTexto').value;
   if (!q) { mostrarBusca(); return; }
-  if (emCodigo() && !tras) { if (!proximaNoCodigo(q)) toast('Não encontrei esse trecho.', 'erro'); agendar(); return; }
-  if (emCodigo()) { await acoes.buscaRapida(q, tras); return; }
-  texto.focus();
-  const sel = window.getSelection();
-  const por = (noFim) => { const r = document.createRange(); r.selectNodeContents(texto); r.collapse(!noFim); sel.removeAllRanges(); sel.addRange(r); };
-  const acertou = () => window.find(q, false, tras, false) && sel.rangeCount && texto.contains(sel.anchorNode) && !sel.isCollapsed;
-  if (!sel.rangeCount || !texto.contains(sel.anchorNode)) por(tras);
-  if (!acertou()) { por(tras); if (!acertou()) toast('Não encontrei esse trecho.', 'erro'); }
+  // O WebKit pode buscar no campo da própria barra. Use o editor como escopo.
+  if (!emCodigo() && faixa && texto.contains(faixa.commonAncestorContainer)) {
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(faixa);
+  }
+  await acoes.buscaRapida(q, tras);
+  if (!emCodigo()) {
+    guardarFaixa();
+    const sel = window.getSelection();
+    if (sel.rangeCount && !sel.isCollapsed) {
+      const r = sel.getRangeAt(0).getBoundingClientRect();
+      const limite = texto.getBoundingClientRect();
+      if (r.top < limite.top || r.bottom > limite.bottom) {
+        texto.scrollTop += r.top - limite.top - limite.height / 2;
+      }
+    }
+  }
   agendar();
 }
 
