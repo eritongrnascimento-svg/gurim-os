@@ -51,6 +51,14 @@ def canto_oposto(nome: str, rect: tuple) -> tuple[float, float]:
     return {"nw": (xb, yb), "ne": (xa, yb), "sw": (xb, ya), "se": (xa, ya)}[nome]
 
 
+def deslocar(rect, dx, dy, largura, altura):
+    """Desloca a seleção inteira sem redimensionar nem ultrapassar a tela."""
+    xa, ya, xb, yb = caixa_de(rect)
+    dx = max(-xa, min(round(dx), largura - xb))
+    dy = max(-ya, min(round(dy), altura - yb))
+    return xa + dx, ya + dy, xb + dx, yb + dy
+
+
 def mover_canto(fixo: tuple[float, float], x: float, y: float, limite_w: int, limite_h: int) -> tuple[int, int, int, int]:
     """O canto oposto fica parado. O outro segue o ponteiro, com pelo menos 8 px."""
     fx, fy = fixo
@@ -217,6 +225,7 @@ def main() -> int:
             self.ox, self.oy = geo.x, geo.y
             self.largura, self.altura = geo.width, geo.height
             self.set_size_request(self.largura, self.altura)
+            self.deslocamento = None
             self.arrasta = False
             self.alca: str | None = None
             self.caixa = None
@@ -537,6 +546,11 @@ def main() -> int:
                     estado["traco"] = base
                 self._propagar()
                 return True
+            if ev.button == 1 and retangulo and estado["ferramenta"] == "selecao" \
+                    and self._dentro(ev.x, ev.y, retangulo):
+                self.deslocamento = (retangulo, ev.x, ev.y)
+                self._cursor("mover")
+                return True
             self.arrasta = True
             self.x0 = self.x1 = ev.x
             self.y0 = self.y1 = ev.y
@@ -556,6 +570,10 @@ def main() -> int:
                     traco["pts"][-1] = ponto
                 self._propagar()
                 return True
+            if self.deslocamento:
+                base, x0, y0 = self.deslocamento
+                self._guardar_caixa(deslocar(base, ev.x - x0, ev.y - y0, self.largura, self.altura))
+                return True
             self.lupa = bool(ev.state & Gdk.ModifierType.SHIFT_MASK) and bool(self.arrasta or self.alca)
             if self.alca:
                 if self.alca in ("n", "s", "e", "w"):
@@ -568,7 +586,10 @@ def main() -> int:
                 self._propagar()
                 return True
             base = self.caixa or self._area_salva()
-            self._cursor(alca_sob(ev.x, ev.y, base) if base else None)
+            cursor = alca_sob(ev.x, ev.y, base) if base else None
+            if not cursor and base and self._dentro(ev.x, ev.y, base) and estado["ferramenta"] == "selecao":
+                cursor = "mover"
+            self._cursor(cursor)
             if not self.arrasta:
                 return False
             self.x1, self.y1 = ev.x, ev.y
@@ -576,6 +597,10 @@ def main() -> int:
             return True
 
         def solta(self, _w, ev):
+            if self.deslocamento and ev.button == 1:
+                self.move(_w, ev)
+                self.deslocamento = None
+                return True
             traco = estado.get("traco")
             if traco is not None:
                 estado["traco"] = None
@@ -671,6 +696,7 @@ def main() -> int:
             if janela is None:
                 return
             tipo = {
+                "mover": Gdk.CursorType.FLEUR,
                 "nw": Gdk.CursorType.TOP_LEFT_CORNER,
                 "ne": Gdk.CursorType.TOP_RIGHT_CORNER,
                 "sw": Gdk.CursorType.BOTTOM_LEFT_CORNER,
@@ -919,7 +945,7 @@ def main() -> int:
                 cr.set_source_rgba(1, 1, 1, 0.95)
                 cr.select_font_face("sans-serif")
                 cr.set_font_size(18)
-                texto = "Clique para capturar. Esc cancela." if modo == "clique" else "Arraste a área. Enter ou duplo clique captura. Esc cancela. Setas movem. Shift, enquanto arrasta, mostra a lupa."
+                texto = "Clique para capturar. Esc cancela." if modo == "clique" else "Arraste a área. Arraste pelo interior para mover. Enter ou duplo clique captura. Esc cancela. Setas movem. Shift, enquanto arrasta, mostra a lupa."
                 cr.move_to(24, 36)
                 cr.show_text(texto)
             retangulo = self._retangulo()
