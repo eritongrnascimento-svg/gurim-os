@@ -4,10 +4,15 @@
 As bibliotecas Python vêm do PyPI, na versão e com o SHA-256 de bibliotecas.lock. Sem root.
 Rodar duas vezes gera arquivos idênticos.   Uso: empacotar-apps.py SAIDA [gurim-bloco gurim-captura gurim-camera]
 """
-import gzip, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, urllib.request, zipfile
+import email.utils, gzip, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, urllib.request, zipfile
 from pathlib import Path
 AQUI = Path(__file__).resolve().parent
-EPOCA = "1797915600"
+
+
+def epoca(app):
+    """A data do pacote é a da primeira entrada do changelog."""
+    quando = re.search(r"(?m)^ -- .+>  (.+)$", (app / "changelog").read_text())[1]
+    return str(int(email.utils.parsedate_to_datetime(quando).timestamp()))
 PY = "python3.14"
 
 
@@ -49,12 +54,15 @@ def ambiente(app, lib):
 
 def empacotar(nome, saida):
     app = AQUI / nome
+    data = epoca(app)
     with tempfile.TemporaryDirectory() as t:
         r = Path(t) / "r"
         shutil.copytree(app / "raiz", r, symlinks=True)
         shutil.copytree(app / "DEBIAN", r / "DEBIAN")
         if (app / "bibliotecas.lock").exists():
             ambiente(app, r / "usr/lib" / nome)
+        if (app / "motor/compilar.sh").exists():   # programa compilado do código fixado no próprio roteiro
+            subprocess.run(["bash", str(app / "motor/compilar.sh"), str(r / "usr/lib" / nome / "motor")], check=True)
         doc = r / "usr/share/doc" / nome
         (doc / "changelog.gz").write_bytes(gzip.compress((app / "changelog").read_bytes(), 9, mtime=0))
         control = r / "DEBIAN/control"
@@ -76,10 +84,10 @@ def empacotar(nome, saida):
         control.write_text(control.read_text().replace(
             f"Architecture: {campos['Architecture']}\n", f"Architecture: {campos['Architecture']}\nInstalled-Size: {tamanho}\n"))
         for p in [r, *r.rglob("*")]:             # datas fixas: a hora do clone não muda o pacote
-            os.utime(p, (int(EPOCA), int(EPOCA)), follow_symlinks=False)
+            os.utime(p, (int(data), int(data)), follow_symlinks=False)
         deb = Path(saida) / f"{nome}_{campos['Version']}_{campos['Architecture']}.deb"
         subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(r), str(deb)], check=True,
-                       stdout=subprocess.DEVNULL, env={**os.environ, "SOURCE_DATE_EPOCH": EPOCA})
+                       stdout=subprocess.DEVNULL, env={**os.environ, "SOURCE_DATE_EPOCH": data})
         print(deb.name, hashlib.sha256(deb.read_bytes()).hexdigest())
 
 

@@ -1,7 +1,7 @@
 """Ícone na bandeja enquanto o vídeo grava.
 
 Não desenha nada na tela, para não entrar no vídeo. Esc e Print Screen
-param a gravação por fora. Este processo só mostra o estado.
+também param a gravação. O clique avisa apenas a gravação que criou o ícone.
 """
 from __future__ import annotations
 
@@ -16,14 +16,15 @@ from gi.repository import GLib
 
 _IFACE = "org.kde.StatusNotifierItem"
 _CAMINHO = "/StatusNotifierItem"
-_DICA = "Gravando. Esc ou Print Screen para parar."
+_DICA = "Clique para parar a gravação. Esc ou Print Screen também encerram."
 
 
 class _Bandeja(dbus.service.Object):
-    def __init__(self, bus: dbus.SessionBus) -> None:
+    def __init__(self, bus: dbus.SessionBus, parada: int) -> None:
         nome = dbus.service.BusName(f"org.kde.StatusNotifierItem-{os.getpid()}-1", bus)
         super().__init__(nome, _CAMINHO)
         self._bus = bus
+        self._parada = parada
 
     def _propriedades(self) -> dict:
         dica = dbus.Struct(
@@ -69,7 +70,15 @@ class _Bandeja(dbus.service.Object):
 
     @dbus.service.method(_IFACE, in_signature="ii", out_signature="")
     def Activate(self, _x: int, _y: int) -> None:
-        return None
+        if self._parada is None:
+            return
+        try:
+            os.write(self._parada, b"1")
+        except BrokenPipeError:
+            pass
+        finally:
+            os.close(self._parada)
+            self._parada = None
 
     @dbus.service.method(_IFACE, in_signature="ii", out_signature="")
     def SecondaryActivate(self, _x: int, _y: int) -> None:
@@ -101,7 +110,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, sair)
     signal.signal(signal.SIGINT, sair)
     bus = dbus.SessionBus()
-    item = _Bandeja(bus)
+    item = _Bandeja(bus, int(sys.argv[1]))
     item.registrar()
     loop.run()
     return 0
