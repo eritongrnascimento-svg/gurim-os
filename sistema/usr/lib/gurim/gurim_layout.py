@@ -22,7 +22,7 @@ import time
 LAYOUTS = {
     "mac": ("Gurim Mac", "Menu Gurim no topo e Dock flutuante com a gaveta de apps"),
     "plank": ("Gurim Mac com Plank", "Barra no topo com o menu Andromeda e o Dock Plank (só na sessão X11)"),
-    "11": ("Gurim 11", "Barra flutuante embaixo, ícones no centro e menu Andromeda centralizado"),
+    "11": ("Gurim 11", "Barra flutuante embaixo, ícones no centro e menu de apps centralizado"),
 }
 ULTIMA_SAIDA = ""
 LADO_PADRAO = {"mac": "esquerda", "plank": "esquerda", "11": "direita"}
@@ -40,12 +40,18 @@ ILHA_LAYOUT = {
     # dock flutuante
     "mac": {"islandBar": "3", "islandNotches": "3", "dockOn": "1", "dockBar": "0", "dockCorner": "22", "dockHidePanel": "1", "gurimLook": "1",
             # o tamanho da dock de antes (o Gurim 11 a deixa fina)
-            "dockIconSize": "48", "dockBottomGap": "2"},
+            "dockIconSize": "48", "dockBottomGap": "2",
+            # a grade de sempre; o menu do Gurim também funciona aqui, para quem ligar
+            "dockAppMenu": "0",
+            # os cantos redondos da dock voltam ao sair do Gurim 11, que usa o vidro da Ilha
+            "dockGlassStyle": "0"},
     # Gurim 11: a pílula solta no topo e a dock como barra flutuante e fina (ícones de 32 px, barra de
     # 42 px) de ponta a ponta: botão G e busca à esquerda, apps no centro com o botão da grade, o estado
     # e o relógio à direita (o clique direito nele escolhe os itens)
     "11": {"islandBar": "0", "islandPillNotches": "0", "dockOn": "1", "dockBar": "1", "dockCorner": "22", "dockHidePanel": "1", "gurimLook": "1", "dockGlassStyle": "1", "dockDropActivate": "1",
-           "dockIconSize": "32", "dockBottomGap": "6", "dockLauncher": "1"},
+           "dockIconSize": "32", "dockBottomGap": "6", "dockLauncher": "1",
+           # o menu de apps no centro, com favoritos, monitor, calendário e notificações (Ilha 0.3.0~gurim17)
+           "dockAppMenu": "1"},
 }
 
 
@@ -264,6 +270,21 @@ def _aplicar_ilha(layout, conferir=True):
 # ligado para todos com systemctl --global, e o "disable" do usuário não vence isso).
 TECLA_META = 16777250                 # Qt::Key_Meta
 TECLA_ALT_F1 = 134217728 + 16777264   # Qt::ALT | Qt::Key_F1
+
+
+def menu_central():
+    """O botão dos apps abre o menu central (True) ou a grade em tela cheia."""
+    return ler_ilharc().get("dockAppMenu", "0").strip() not in ("", "0")
+
+
+def definir_menu_central(ligar):
+    """Vale na hora (a Ilha acompanha o ilharc) e fica guardado para o layout em uso."""
+    if menu_central() != ligar:
+        atenta = _ilha_atenta()
+        gravar_ilharc({"dockAppMenu": "1" if ligar else "0"})
+        if not atenta:
+            _garantir_ilha(reiniciar=True)
+    return True, "O botão dos apps abre " + ("o menu central." if ligar else "a grade em tela cheia.")
 
 
 def ilha_instalada():
