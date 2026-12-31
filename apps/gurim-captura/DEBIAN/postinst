@@ -1,5 +1,24 @@
 #!/bin/sh
 set -e
+# Versões antigas deixavam um servidor local aberto depois de fechar a janela. Encerra só ele. Se a janela antiga
+# ainda estiver aberta, ou houver gravação em andamento, espera terminar em segundo plano: nada se perde.
+encerrar_servidor_antigo() {   # $1: pasta do programa   $2: trecho da linha de comando da janela   $3: linha a ignorar
+  for p in /proc/[0-9]*; do
+    [ "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" = "$1/.venv/bin/python $1/iniciar_servidor.py " ] || continue
+    pid=${p#/proc/}; dono=$(stat -c %u "$p" 2>/dev/null) || continue
+    setsid sh -c '
+      pid=$1; linha=$2; dono=$3; janela=$4; fora=$5
+      igual() { [ "$(tr "\0" " " < "/proc/$pid/cmdline" 2>/dev/null)" = "$linha" ]; }
+      em_uso() {
+        pgrep -P "$pid" -x ffmpeg >/dev/null && return 0
+        pgrep -u "$dono" -af -- "$janela" | grep -v -e "$fora" -e "sh -c" | grep -q .
+      }
+      while igual && em_uso; do sleep 3; done
+      igual && kill "$pid"
+    ' sh "$pid" "$1/.venv/bin/python $1/iniciar_servidor.py " "$dono" "$2" "$3" </dev/null >/dev/null 2>&1 &
+  done
+}
+[ "$1" != configure ] || encerrar_servidor_antigo /usr/lib/gurim-captura 'servidor[.]janela http' '@nenhuma@'
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database /usr/share/applications || true
 fi
