@@ -9,7 +9,9 @@ usuario=0; [[ ${1:-} == --usuario ]] && usuario=1
 if (( usuario )); then
     dados=${XDG_DATA_HOME:-$HOME/.local/share}
     pastas=("$dados/applications" "$dados/flatpak/exports/share/applications")
-    destino="$dados/icons"
+    # aqui ficam os desenhos na cor original; quem monta ~/.local/share/icons, já na cor de
+    # destaque, é o gurim-icones-destaque (antes os dois disputavam a mesma pasta e a cor não mudava)
+    destino="$dados/gurim/icones-usuario"
     estado="${XDG_STATE_HOME:-$HOME/.local/state}/gurim/icones.assinatura"
 else
     pastas=(/usr/share/applications /usr/local/share/applications /var/lib/flatpak/exports/share/applications)
@@ -24,11 +26,13 @@ assinatura=$( { sha256sum /usr/lib/gurim/gurim-gerar-icones 2>/dev/null
         [[ -d $p ]] || continue
         grep -sH -m2 -E '^(Icon|NoDisplay)=' "$p"/*.desktop
     done; } | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
-[[ -f $estado && $(<"$estado") == "$assinatura" ]] && exit 0
-args=(); (( usuario )) && args=(--usuario)
+pintar() { if (( usuario )); then /usr/lib/gurim/gurim-icones-destaque || true; fi; }
+if [[ -f $estado && $(<"$estado") == "$assinatura" ]]; then pintar; exit 0; fi
+args=(); (( usuario )) && args=(--usuario "$destino")
 env -u DISPLAY -u WAYLAND_DISPLAY python3 /usr/lib/gurim/gurim-gerar-icones "${args[@]}" || exit 1
 for t in Gurim-Icones Gurim-Icones-Claro; do
     [[ -f $destino/$t/index.theme ]] && gtk-update-icon-cache -q -f "$destino/$t" 2>/dev/null
 done
 mkdir -p "$(dirname "$estado")"
 printf '%s\n' "$assinatura" > "$estado"
+pintar
