@@ -182,6 +182,15 @@ gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true
 # no tema claro e images_dark/ no escuro (opção "com base no estilo do Plasma", a padrão).
 # <nome>-retrato.jpg entra no mesmo pacote (o Plasma escolhe pela proporção da tela: monitor em pé).
 # Nome na lista: nomes.txt (sem ele, o nome do arquivo). Gurim-Dinamico vem pronto de sistema/.
+# O Plank saiu na 0.5.7: a base 0.5.6 ainda traz os arquivos que o Gurim punha em volta dele
+if ! dpkg-query -W -f='${db:Status-Abbrev}' plank 2>/dev/null | grep -q '^ii'; then
+    orig=$(dpkg-divert --truename /usr/share/applications/plank.desktop)
+    [[ $orig == /usr/share/applications/plank.desktop ]] || dpkg-divert --local --no-rename --remove /usr/share/applications/plank.desktop
+    rm -f /usr/share/applications/plank.desktop "$orig" /usr/bin/gurim-dock /etc/xdg/autostart/gurim-dock.desktop \
+          /etc/xdg/plasma-workspace/env/gurim-plank.sh /etc/dconf/db/gurim.d/10-plank
+    rm -rf /usr/share/plank /etc/skel/.config/plank
+    dconf update
+fi
 rm -rf /usr/share/wallpapers/Gurim-Logo /usr/share/plasma/wallpapers/org.gurim.dinamico   # saíram na 0.5.4
 # a build parte da ISO anterior: o que saiu do acervo não pode sobrar dela
 rm -f /usr/share/backgrounds/gurim/gurim-logo.jpg /usr/share/backgrounds/gurim/gurim-logo-claro.jpg \
