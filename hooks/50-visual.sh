@@ -112,21 +112,20 @@ var desktopsArray = desktopsForActivity(currentActivity());
 for (var j = 0; j < desktopsArray.length; j++) {
     desktopsArray[j].wallpaperPlugin = "org.kde.image";
     desktopsArray[j].currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
-    desktopsArray[j].writeConfig("Image", "file:///usr/share/wallpapers/Gurim-Mata/");
+    desktopsArray[j].writeConfig("Image", "file:///usr/share/wallpapers/Gurim-LencoisMaranhenses/");
 }
 try { var gurim = ConfigFile("gurimrc", "Layout"); gurim.writeEntry("Aplicado", "true"); } catch (e) {}
 EOF
 find /usr/share/plasma/layout-templates/org.gurim.desktop -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
 
 # ------------------------------------------------------------ papel de parede dinâmico
-# Vem ligado para conta nova (decisão de 27/12/2026). Quem já tem conta não muda: sem o arquivo
-# de estado na pasta pessoal, o programa não faz nada.
+# Vem desligado: desde 01/01/2027 a conta nova abre com um papel de parede fixo (Lençóis Maranhenses).
+# Quem quiser liga no menu de aplicativos. Sem o arquivo de estado, o programa não faz nada.
 [[ -x /usr/bin/gurim-papel-dinamico ]] || { echo "ERRO: falta o gurim-wallpapers em pacotes-prontos"; exit 1; }
-install -d -m 755 /etc/skel/.config/gurim
-echo '{"ligado": true, "ultima": "", "telas": [], "antes": []}' > /etc/skel/.config/gurim/papel-dinamico.json
-chmod 644 /etc/skel/.config/gurim/papel-dinamico.json
-systemctl --global enable gurim-papel-dinamico.timer
-[[ -L /etc/systemd/user/timers.target.wants/gurim-papel-dinamico.timer ]] || { echo "ERRO: relógio do papel de parede dinâmico desligado"; exit 1; }
+rm -f /etc/skel/.config/gurim/papel-dinamico.json
+systemctl --global disable gurim-papel-dinamico.timer 2>/dev/null || true
+[[ ! -e /etc/systemd/user/timers.target.wants/gurim-papel-dinamico.timer ]] || { echo "ERRO: o papel de parede dinâmico trocaria o padrão"; exit 1; }
+[[ -f /usr/share/wallpapers/Gurim-LencoisMaranhenses/contents/images/3840x2160.png ]] || { echo "ERRO: falta o papel de parede padrão"; exit 1; }
 
 # ------------------------------------------------------------ monitores do painel (gráfico de pizza)
 # O número em cima da pizza tem um brilho na cor de fundo do tema: no tema claro vira uma mancha

@@ -29,7 +29,8 @@ if shutil.which("plank") is None:   # sem ele, quem usava esse layout passa ao G
 ULTIMA_SAIDA = ""
 LADO_PADRAO = {"mac": "esquerda", "plank": "esquerda", "11": "direita"}
 FUNDO = "/usr/share/backgrounds/gurim/gurim-mata.jpg"
-PACOTE_FUNDO = "/usr/share/wallpapers/Gurim-Mata"
+# O padrão vem no gurim-wallpapers; sem ele, fica o que já acompanha o sistema
+PACOTE_FUNDO = next((p for p in ("/usr/share/wallpapers/Gurim-LencoisMaranhenses",) if os.path.isdir(p)), "/usr/share/wallpapers/Gurim-Mata")
 
 MODELO = "/usr/share/plasma/layout-templates/org.gurim.desktop/contents/layout.js"
 

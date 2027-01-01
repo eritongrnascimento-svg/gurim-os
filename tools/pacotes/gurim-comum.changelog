@@ -1,3 +1,10 @@
+gurim-comum (1.0.7) stable; urgency=medium
+
+  * Conta nova abre com o papel de parede Lençóis Maranhenses. Quem já tem
+    conta continua com o papel de parede que usa.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 01 Jan 2027 12:30:00 -0300
+
 gurim-comum (1.0.6) stable; urgency=medium
 
   * Layout: sem o Plank. Na sessão X11 do Plasma entra o painel do próprio

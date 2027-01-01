@@ -45,7 +45,7 @@ tentar(function () {
         var a = areas[i];
         a.wallpaperPlugin = "org.kde.image";
         a.currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
-        if (!a.readConfig("Image", "")) a.writeConfig("Image", "file:///usr/share/wallpapers/Gurim-Mata/");
+        if (!a.readConfig("Image", "")) a.writeConfig("Image", "file:///usr/share/wallpapers/Gurim-LencoisMaranhenses/");
     }
 }, "fundo");
 """
