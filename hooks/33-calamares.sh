@@ -70,6 +70,18 @@ prereqs() { echo "$PREREQ"; }
 case $1 in prereqs) prereqs; exit 0 ;; esac
 [ ! -f /root/usr/share/wayland-sessions/gurim-desktop.desktop ] || [ ! -f /root/etc/sddm.conf ] \
     || sed -i 's/^Session=.*/Session=gurim-desktop.desktop/' /root/etc/sddm.conf
+# Sem bloqueio, sem apagar a tela e sem suspender: a conta da live não tem senha conhecida e a suspensão
+# pararia a instalação no meio. Fica só na pasta pessoal da live; o sistema instalado não recebe nada disto.
+c=/root/home/gurim/.config
+if [ -d /root/home/gurim ]; then
+    mkdir -p "$c"
+    printf '[Daemon]\nAutolock=false\nLockOnResume=false\n' > "$c/kscreenlockerrc"
+    for p in AC Battery LowBattery; do
+        printf '[%s][Display]\nTurnOffDisplayWhenIdle=false\n\n[%s][SuspendAndShutdown]\nAutoSuspendAction=0\n\n' $p $p
+    done > "$c/powerdevilrc"
+    chroot /root chown gurim:gurim /home/gurim/.config /home/gurim/.config/kscreenlockerrc /home/gurim/.config/powerdevilrc
+fi
+exit 0
 EOF
 chmod 755 "$S"
 

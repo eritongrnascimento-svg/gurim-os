@@ -8,8 +8,13 @@ if pgrep -x calamares >/dev/null; then
     exit 0   # já aberto
 fi
 if command -v calamares >/dev/null && [[ -f /etc/calamares/settings.conf ]]; then
-    # Usuário live tem sudo sem senha; -E mantém Wayland/X e o tema do Plasma.
-    exec sudo -E env QT_QPA_PLATFORMTHEME=kde calamares -D6
+    # Usuário live tem sudo sem senha. O sudo-rs ignora o -E: o que o instalador precisa vai pelo env.
+    ambiente=(QT_QPA_PLATFORMTHEME=kde)
+    # No Gurim Desktop o Xwayland recusa janelas do root (não há arquivo de autorização): abre direto no Wayland.
+    if [[ ${XDG_CURRENT_DESKTOP:-} == *Gurim* && -S ${XDG_RUNTIME_DIR:-}/${WAYLAND_DISPLAY:-nenhum} ]]; then
+        ambiente+=(WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" QT_QPA_PLATFORM=wayland)
+    fi
+    exec sudo env "${ambiente[@]}" calamares -D6
 fi
 kdialog --title "Gurim OS" --error "O instalador não foi encontrado. Grave a imagem de novo no pendrive." 2>/dev/null
 exit 1

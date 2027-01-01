@@ -5,7 +5,7 @@
 componentName: gurim
 welcomeStyleCalamares: false
 welcomeExpandingLogo: true
-windowExpanding: normal
+windowExpanding: noexpand
 windowSize: 1060px,640px
 windowPlacement: center
 sidebar: qml,left
