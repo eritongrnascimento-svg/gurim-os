@@ -57,12 +57,14 @@ def construir(microfone=True, motor="Sem IA", rede=0, graves=True, presenca=2, g
     if microfone:
         if rede not in (0,50,60) or not 0 <= presenca <= 6:
             raise ValueError("Ajuste de voz inválido.")
-        if graves:
-            banda("rumor","highpass",75,0.707)
         if rede:
-            lib_notch=Path(__file__).resolve().with_name("libgurim.so")
-            for i in range(1,6):
-                adicionar(f"rede{i}","gurim_notch_rede",{"Freq":rede*i,"Width":3},str(lib_notch))
+            adicionar("rede","gurim_zumbido",{"Freq":rede},str(Path(__file__).resolve().with_name("libgurim.so")))
+        if graves:
+            if rede:   # a rede fica logo abaixo da voz: corte mais firme (quarta ordem, −10 dB em 60 Hz)
+                banda("rumor","highpass",80,0.541)
+                banda("rumor2","highpass",80,1.307)
+            else:
+                banda("rumor","highpass",75,0.707)
         folga = 1.0
         if MOTORES[motor]:
             # 6 dB de folga para o RNNoise/DeepFilterNet: em fala forte a saída do DeepFilterNet
@@ -84,7 +86,8 @@ def construir(microfone=True, motor="Sem IA", rede=0, graves=True, presenca=2, g
                       {"Attenuation Limit (dB)":100, "Min processing threshold (dB)":-10,
                        "Max ERB processing threshold (dB)":30, "Max DF processing threshold (dB)":20,
                        "Min Processing Buffer (frames)":2, "Post Filter Beta":0.02 if forte else 0,
-                       "Voice Gate":int(len(filtros) == 2)}, str(lib))
+                       "Voice Gate":int(len(filtros) == 2),
+                       "Noise Reduction (dB)":12 if forte else 8}, str(lib))
             filtros = ()
         for indice, filtro in enumerate(filtros):
             plugin = localizar(filtro)

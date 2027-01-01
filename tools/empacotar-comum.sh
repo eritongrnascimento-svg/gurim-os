@@ -10,7 +10,8 @@ R=$T/r
 for f in usr/bin/gurim-layout:755 usr/bin/gurim-sobre:755 usr/lib/gurim/gurim-tema-vigia:755 \
          usr/lib/gurim/gurim_motor.py:644 usr/lib/gurim/gurim_aparencia.py:644 usr/lib/gurim/gurim_desfoque.py:644 \
          usr/lib/gurim/gurim_layout.py:644 usr/lib/gurim/gurim_sobre_dados.py:644 \
-         usr/share/applications/gurim-layout.desktop:644 usr/share/applications/gurim-sobre.desktop:644; do
+         usr/share/applications/gurim-layout.desktop:644 usr/share/applications/gurim-sobre.desktop:644 \
+         usr/share/applications/gurim-comum.desktop:644 usr/share/icons/hicolor/scalable/apps/gurim-comum.svg:644; do
     install -Dm"${f##*:}" "$S/${f%:*}" "$R/${f%:*}"
 done
 install -d "$R/usr/lib/sysctl.d" "$R/DEBIAN"
@@ -24,6 +25,7 @@ Version: $V
 Section: utils
 Priority: optional
 Architecture: all
+Protected: yes
 Maintainer: Gurim OS <contato@gurimos.cloud>
 Depends: python3, python3-gi, python3-gi-cairo, python3-cairo, gir1.2-gtk-3.0, pciutils
 Recommends: gurim-icones, usbutils, mesa-utils, vulkan-tools, pulseaudio-utils

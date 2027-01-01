@@ -18,5 +18,5 @@ install -Dm644 "$F/NOTICE" "$F/README.md" "$F/TRADEMARKS.md" "$F/docs/AVISO-DE-R
 cp -r "$F/docs/licenses" "$R/usr/share/doc/gurim-gpu/licenses"
 while IFS= read -r -d '' f; do file -b "$f" | grep -q '^ELF' && strip --strip-unneeded "$f"; done < <(find "$R" -type f -print0) || true
 find "$R" -type d -exec chmod 755 {} +; find "$R/usr/share" -type f -exec chmod 644 {} +
-sed -e "s/^Version:.*/Version: $V/" -e "s/^Maintainer:.*/Maintainer: Gurim OS <contato@gurimos.cloud>/" <(dpkg-deb -f "$4") | sed -e '/^Installed-Size/d' -e 's/^Description:.*/Description: painel da placa de vídeo do Gurim OS/' > "$R/DEBIAN/control"
+sed -e "s/^Version:.*/Version: $V/" -e "s/^Maintainer:.*/Maintainer: Gurim OS <contato@gurimos.cloud>/" <(dpkg-deb -f "$4") | sed -e '/^Installed-Size/d' -e '/^Depends:/{/libkf6windowsystem6/!s/libpango-1/libkf6windowsystem6 (>= 6.0.0), libpango-1/;}' -e 's/^Description:.*/Description: painel da placa de vídeo do Gurim OS/' > "$R/DEBIAN/control"
 dpkg-deb --root-owner-group -Zxz --build "$R" "$O/gurim-gpu_${V}_amd64.deb" >/dev/null; echo "$O/gurim-gpu_${V}_amd64.deb"

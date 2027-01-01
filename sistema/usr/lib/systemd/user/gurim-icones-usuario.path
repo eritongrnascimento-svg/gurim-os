@@ -4,6 +4,8 @@ Description=Gurim Ícones: ícones para os apps instalados só para este usuári
 [Path]
 PathChanged=%h/.local/share/applications
 PathChanged=%h/.local/share/flatpak/exports/share/applications
+# o sistema refez os temas (app novo): a camada na cor de destaque acompanha
+PathChanged=/usr/share/icons
 Unit=gurim-icones-usuario.service
 
 [Install]

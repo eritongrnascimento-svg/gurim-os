@@ -1,3 +1,21 @@
+gurim-icones (1.0.5) stable; urgency=medium
+
+  * Os ícones mudam de cor bem mais rápido, com todos os núcleos do processador.
+  * Trocar só entre claro e escuro não redesenha mais os ícones.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sun, 27 Dec 2026 12:30:00 -0300
+
+gurim-icones (1.0.4) stable; urgency=medium
+
+  * Os ícones dos apps do Gurim agora mudam com a cor de destaque. Antes, só
+    dez ícones mudavam e os do Gurim ficavam sempre amarelos.
+  * Quem tem algum app instalado só para o próprio usuário também recebe a cor.
+    Antes, nesse caso, nenhum ícone de app mudava.
+  * A Dock mostra a cor nova na hora.
+  * Símbolos como os da Steam e do Terminal não ficam mais pretos no tema escuro.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sun, 27 Dec 2026 01:00:00 -0300
+
 gurim-icones (1.0.3) stable; urgency=medium
 
   * Setas, busca e menus do Dolphin e de outros programas seguem a cor da

@@ -1,3 +1,16 @@
+gurim-captura (1.1.0) stable; urgency=medium
+
+  * Leitura de texto refeita com o Tesseract do sistema, em português e inglês,
+    com idioma automático ou escolhido. A versão anterior dependia de um
+    programa que não vinha no pacote.
+  * Corretor: troca só as confusões claras do leitor, sublinha as dúvidas e
+    mostra sugestões.
+  * Tradução no próprio computador com o motor Bergamot, que agora vem no
+    pacote. Cada idioma é baixado uma vez, quando a pessoa pede.
+  * Janela do texto em paisagem, com a foto, o texto e a tradução lado a lado.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 25 Dec 2026 22:30:00 -0300
+
 gurim-captura (1.0.11) stable; urgency=medium
 
   * Release the source code under the GNU GPL, version 3 or later, at

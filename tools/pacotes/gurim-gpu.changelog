@@ -1,3 +1,32 @@
+gurim-gpu (1.0.0+gurim7) stable; urgency=medium
+
+  * Janela nova: menu por assunto com ícones, leituras principais maiores com
+    gráfico, e os controles separados em abas.
+  * Os botões da janela ficam do lado escolhido no Layout, e o acabamento
+    vidro desfoca o que está atrás. Claro, escuro, cor e acabamento mudam na
+    hora.
+  * A janela usa menos processador.
+
+ -- Gurim OS <contato@gurimos.cloud>  Thu, 31 Dec 2026 22:00:00 -0300
+
+gurim-gpu (1.0.0+gurim6) stable; urgency=high
+
+  * Segurança: ao levar o contador de FPS aos lançadores em Flatpak, o programa
+    não segue mais links dentro das pastas deles. Um app do Flatpak podia usar
+    um link para fazer o Gurim GPU gravar fora do sandbox.
+  * Desfaz a gravação indevida, se ela aconteceu na versão anterior.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 26 Dec 2026 22:16:16 -0300
+
+gurim-gpu (1.0.0+gurim5) stable; urgency=medium
+
+  * FPS no HUD com Steam, Lutris, Heroic e Bottles em Flatpak: o contador não
+    chegava a jogos abertos por eles.
+  * Janelas comuns que desenham em Vulkan (GTK 4 com driver Mesa, de placas AMD
+    e Intel) não são mais confundidas com o jogo.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 26 Dec 2026 20:00:00 -0300
+
 gurim-gpu (1.0.0+gurim4) stable; urgency=medium
 
   * Luz neon dos cartões sem travar e parada quando a janela perde o foco.

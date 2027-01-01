@@ -38,7 +38,7 @@ import gurim_pdf_vista as V  # noqa: E402
 
 APP_ID = "io.github.gurim.PDF"
 NOME = "Gurim PDF"
-VERSAO = "1.0.0"
+VERSAO = "1.0.1"
 
 _CFG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gurim")
 CONFIG = os.path.join(_CFG_DIR, "pdf.json")

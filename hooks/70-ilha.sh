@@ -4,7 +4,7 @@
 # As ferramentas de compilação saem no fim, com a mesma conferência do hook 25.
 # Idempotente: rodar de novo recompila e reinstala o pacote.
 export DEBIAN_FRONTEND=noninteractive
-ILHA_REVISAO=${ILHA_REVISAO:-gurim8}   # acima da última publicada no gurim-apt (gurim7)
+ILHA_REVISAO=${ILHA_REVISAO:-gurim10}   # acima da última publicada no gurim-apt (gurim8)
 I=/tmp/gurim/apps/ilha
 B=/tmp/gurim/ilha-build
 D=/tmp/gurim/ilha-deb
@@ -27,7 +27,7 @@ DEPS=(g++ make cmake pkg-config dpkg-dev extra-cmake-modules
       liblayershellqtinterface-dev libkf6coreaddons-dev libkf6config-dev libkf6i18n-dev
       libkf6globalaccel-dev libkf6runner-dev kwayland-dev libkf6networkmanagerqt-dev libkf6bluezqt-dev libkf6pulseaudioqt-dev
       libkf6solid-dev libkf6calendarcore-dev libkf6holidays-dev libkf6guiaddons-dev
-      libkf6windowsystem-dev libkf6kio-dev libpulse-dev libpipewire-0.3-dev)
+      libkf6windowsystem-dev libkf6kio-dev libpulse-dev libpipewire-0.3-dev libxcb1-dev)
 # qt6-wayland-dev só existe em algumas versões (a biblioteca de cliente Wayland às vezes vem no base)
 apt-cache show qt6-wayland-dev > /dev/null 2>&1 && DEPS+=(qt6-wayland-dev)
 
