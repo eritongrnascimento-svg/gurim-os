@@ -42,7 +42,8 @@ qdbus-qt6
 knighttime
 plasma-disks
 plasma-firewall
-# kwalletmanager e libpam-kwallet5 saíram na 0.5.7: a carteira já vem desligada; o Gurim Safe e o GNOME Keyring guardam as senhas
+# a carteira guarda a chave dos Flatpaks e esta peça a abre na entrada; só o kwalletmanager saiu na 0.5.7
+libpam-kwallet5
 # partitionmanager saiu na 0.5.4: o Gurim Discos faz o papel (está em pacotes-remover.txt)
 # os menus globais (barra do topo) também nos apps GTK
 appmenu-gtk3-module

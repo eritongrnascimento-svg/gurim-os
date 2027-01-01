@@ -178,10 +178,9 @@ dolphin-plugins
 konsole
 konsole-kpart
 
-# KWallet: saem o aplicativo e a peça da entrada. A biblioteca kwallet6 fica, desligada, porque o Plasma depende dela
+# KWallet: sai só o aplicativo. A peça da entrada (libpam-kwallet5) fica: na 0.5.6 a carteira vem ligada e guarda a
+# chave dos Flatpaks. Sem a peça, quem atualiza recebe um pedido de senha e esses apps ficam sem resposta.
 kwalletmanager
-libpam-kwallet5
-libpam-kwallet-common
 
 # O Gurim NotePad e o Gurim Notes ocupam o lugar do Bloco
 gurim-bloco

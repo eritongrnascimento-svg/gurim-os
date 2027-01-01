@@ -36,7 +36,11 @@ for p in gurim-files gurim-terminal gurim-notepad gurim-notes gurim-safe gurim-d
 for f in /usr/share/applications/plank.desktop /usr/bin/gurim-dock /etc/xdg/autostart/gurim-dock.desktop /etc/skel/.config/plank /etc/dconf/db/gurim.d/10-plank; do
     [[ ! -e $f ]] || { echo "ERRO: resto do Plank na imagem: $f" >&2; exit 1; }
 done
-for p in dolphin konsole kwalletmanager libpam-kwallet5 gurim-bloco okular gwenview plank gparted live-installer onboard orca; do
+# Sem ela, a carteira de quem atualiza não abre na entrada e os Flatpaks travam pedindo a chave
+dpkg-query -W -f='${Status}' libpam-kwallet5 2>/dev/null | grep -q ' installed$' && grep -q pam_kwallet5 /etc/pam.d/sddm \
+    || { echo "ERRO: a carteira de senhas não abriria na entrada (libpam-kwallet5)"; exit 1; }
+[[ ! -e /etc/xdg/kwalletrc ]] || ! grep -qi 'Enabled=false' /etc/xdg/kwalletrc || { echo "ERRO: a carteira de senhas está desligada para todos"; exit 1; }
+for p in dolphin konsole kwalletmanager gurim-bloco okular gwenview plank gparted live-installer onboard orca; do
     if dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^ii'; then echo "ERRO: $p voltou para a imagem"; exit 1; fi
 done
 # Os arquivos dos pacotes do Gurim têm de ser os publicados
