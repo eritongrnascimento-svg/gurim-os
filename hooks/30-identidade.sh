@@ -182,19 +182,6 @@ gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true
 # no tema claro e images_dark/ no escuro (opção "com base no estilo do Plasma", a padrão).
 # <nome>-retrato.jpg entra no mesmo pacote (o Plasma escolhe pela proporção da tela: monitor em pé).
 # Nome na lista: nomes.txt (sem ele, o nome do arquivo). Gurim-Dinamico vem pronto de sistema/.
-# Peça da luz noturna do Gurim Desktop: funciona por baixo, sem ícone no menu
-for D in /usr/share/applications/gammastep.desktop /usr/share/applications/gammastep-indicator.desktop; do
-    [[ ! -f $D ]] || grep -q '^NoDisplay=true' "$D" || sed -i '/^\[Desktop Entry\]/a NoDisplay=true' "$D"
-done
-# O Plank saiu na 0.5.7: a base 0.5.6 ainda traz os arquivos que o Gurim punha em volta dele
-if ! dpkg-query -W -f='${db:Status-Abbrev}' plank 2>/dev/null | grep -q '^ii'; then
-    orig=$(dpkg-divert --truename /usr/share/applications/plank.desktop)
-    [[ $orig == /usr/share/applications/plank.desktop ]] || dpkg-divert --local --no-rename --remove /usr/share/applications/plank.desktop
-    rm -f /usr/share/applications/plank.desktop "$orig" /usr/bin/gurim-dock /etc/xdg/autostart/gurim-dock.desktop \
-          /etc/xdg/plasma-workspace/env/gurim-plank.sh /etc/dconf/db/gurim.d/10-plank
-    rm -rf /usr/share/plank /etc/skel/.config/plank
-    dconf update
-fi
 rm -rf /usr/share/wallpapers/Gurim-Logo /usr/share/plasma/wallpapers/org.gurim.dinamico   # saíram na 0.5.4
 # a build parte da ISO anterior: o que saiu do acervo não pode sobrar dela
 rm -f /usr/share/backgrounds/gurim/gurim-logo.jpg /usr/share/backgrounds/gurim/gurim-logo-claro.jpg \
@@ -274,8 +261,9 @@ sed -i 's|/home/mint/|/home/gurim/|g' /usr/bin/add-installer-launcher
 # se ainda existir (sistema antigo), só sai do menu. Desviado, para a atualização não trazer o atalho de volta.
 # Utilitários que ficam instalados mas não são apps do dia a dia: xterm/uxterm (o xorg depende), vim e o "display" do ImageMagick (o gurim-converter usa o magick).
 # Preferências do IBus: viraram a página Digitação do Gurim Segurança (o ibus continua instalado).
+# gammastep: peça da luz noturna do Gurim Desktop, funciona por baixo.
 # O mintdrivers sai da ISO (config/pacotes-remover.txt): a aba Drivers faz o papel dele.
-for D in /usr/share/applications/{mintsources,debian-xterm,debian-uxterm,vim,display-im7.q16,org.freedesktop.IBus.Setup}.desktop; do
+for D in /usr/share/applications/{mintsources,debian-xterm,debian-uxterm,vim,display-im7.q16,org.freedesktop.IBus.Setup,gammastep,gammastep-indicator}.desktop; do
     [[ -f $D ]] || continue
     desviar "$D"
     grep -q '^NoDisplay=true' "$D" || sed -i '/^\[Desktop Entry\]/a NoDisplay=true' "$D"
@@ -287,6 +275,16 @@ for S in /usr/share/solid/actions/gwenview_importer{,_camera}.desktop; do
     [[ -f $S ]] || continue
     dpkg-divert --list "$S" | grep -q . || dpkg-divert --local --quiet --rename --add --divert "$S.mint-original" "$S"
 done
+
+# O Plank saiu na 0.5.7: a base 0.5.6 ainda traz os arquivos que o Gurim punha em volta dele
+if ! dpkg-query -W -f='${db:Status-Abbrev}' plank 2>/dev/null | grep -q '^ii'; then
+    orig=$(dpkg-divert --truename /usr/share/applications/plank.desktop)
+    [[ $orig == /usr/share/applications/plank.desktop ]] || dpkg-divert --local --no-rename --remove /usr/share/applications/plank.desktop
+    rm -f /usr/share/applications/plank.desktop "$orig" /usr/bin/gurim-dock /etc/xdg/autostart/gurim-dock.desktop \
+          /etc/xdg/plasma-workspace/env/gurim-plank.sh /etc/dconf/db/gurim.d/10-plank
+    rm -rf /usr/share/plank /etc/skel/.config/plank
+    dconf update
+fi
 
 # Atalho órfão do Mint ("Install Multimedia Codecs" → apt://mint-meta-codecs traria o VLC de volta)
 rm -f /usr/share/applications/mint-meta-codecs.desktop
