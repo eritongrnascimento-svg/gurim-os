@@ -351,7 +351,7 @@ class Welcome(Gtk.ApplicationWindow):
         # fontes e margens menores e a janela maximizada, para nada ficar fora da tela
         self.compacto = area.width < 1180 or area.height < 780
         self.largura_util = area.width
-        self.set_default_size(min(1080, area.width - 32), min(720, area.height - 32))
+        self.set_default_size(*self.tamanho_inicial(area))
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_icon_name("gurim-logo")
         self.get_style_context().add_class("gw")
@@ -415,6 +415,9 @@ class Welcome(Gtk.ApplicationWindow):
             self.ordem.append((cat["id"], cat["titulo"]))
         self.paginas.add_named(self.pagina_aparencia(), "aparencia")
         self.ordem.append(("aparencia", "Aparência"))
+        if not LIVE and shutil.which("gurim-familia"):   # na live a conta sumiria ao desligar
+            self.paginas.add_named(self.pagina_familia(), "familia")
+            self.ordem.append(("familia", "Família"))
         self.paginas.add_named(self.pagina_resumo(), "resumo")
         self.ordem.append(("resumo", "Instalar"))
 
@@ -473,6 +476,12 @@ class Welcome(Gtk.ApplicationWindow):
             return r
         return monitor.get_workarea()
 
+    @staticmethod
+    def tamanho_inicial(area):
+        """O GTK soma a barra de título (46 px) a esta altura e, no Wayland, a área útil vem sem
+        descontar a barra do sistema. A folga de 120 px cobre as duas, mesmo sem maximizar."""
+        return min(1080, area.width - 32), min(720, area.height - 120)
+
     def caber_na_tela(self):
         area = self.area_util()
         largura, altura = self.get_size()
@@ -480,7 +489,7 @@ class Welcome(Gtk.ApplicationWindow):
             if area.width < 1180 or area.height < 780:
                 self.maximize()
             else:
-                self.resize(min(1080, area.width - 32), min(720, area.height - 32))
+                self.resize(*self.tamanho_inicial(area))
         return False
 
     # ------------------------------------------------------------------ peças
@@ -604,6 +613,12 @@ class Welcome(Gtk.ApplicationWindow):
         if LIVE and (shutil.which("gurim-instalar") or shutil.which("live-installer")):
             botoes.add(self.botao("Instalar o Gurim OS no computador", "gw-secundario",
                                   lambda *_: self.abrir_instalador()))
+        if not LIVE and shutil.which("gurim-desktop-manager"):
+            # escolher entre Gurim Desktop e KDE Plasma (na live quem pergunta é o instalador)
+            b = self.botao("Desktop Manager", "gw-secundario",
+                           lambda *_: subprocess.Popen(["gurim-desktop-manager"], start_new_session=True))
+            b.set_tooltip_text("Escolher entre Gurim Desktop e KDE Plasma")
+            botoes.add(b)
         caixa.pack_start(botoes, False, False, 0)
         if LIVE:
             caixa.pack_start(rotulo("Você está no modo live: o que instalar aqui some ao desligar. "
@@ -756,6 +771,79 @@ class Welcome(Gtk.ApplicationWindow):
         rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         rol.add(caixa)
         return rol
+
+    def pagina_familia(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        caixa.get_style_context().add_class("gw-conteudo")
+        caixa.pack_start(self.cabecalho(f"Passo {len(self.categorias) + 3}", "Quem vai usar este computador?",
+                                        "Se houver criança ou adolescente, o Gurim cria uma conta protegida, com tempo "
+                                        "de uso, sites e aplicativos escolhidos por você."), False, False, 0)
+        fila = Gtk.Box(spacing=14, homogeneous=True)
+        self.familia_cartoes = {}
+        for valor, icone, nome, desc in ((0, "avatar-default-symbolic", "Só adultos", "Segue sem mudar nada."),
+                                         (9, "face-smile-symbolic", "Tem criança", "Até 11 anos."),
+                                         (14, "applications-games-symbolic", "Tem adolescente", "De 12 a 17 anos.")):
+            ev = Gtk.EventBox()
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            v.get_style_context().add_class("gw-cartao")
+            v.pack_start(Gtk.Image(icon_name=icone, pixel_size=30, halign=Gtk.Align.START, margin_bottom=6), False, False, 0)
+            v.pack_start(rotulo(nome, "gw-cartao-nome"), False, False, 0)
+            v.pack_start(rotulo(desc, "gw-cartao-desc"), False, False, 0)
+            ev.add(v)
+            ev.connect("button-press-event", lambda _w, e, x=valor: e.button == 1 and self.escolher_familia(x))
+            interativo(ev, v)
+            fila.pack_start(ev, True, True, 0)
+            self.familia_cartoes[valor] = v
+        caixa.pack_start(fila, False, False, 0)
+        ligado = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        ligado.get_style_context().add_class("gw-cartao")
+        self.familia_titulo = rotulo("", "gw-cartao-nome")
+        ligado.pack_start(self.familia_titulo, False, False, 0)
+        grade = Gtk.Grid(column_spacing=24, row_spacing=10, column_homogeneous=True)
+        self.familia_itens = [rotulo("", "gw-cartao-desc") for _ in range(6)]
+        for k, x in enumerate(self.familia_itens):
+            grade.attach(x, k % 2, k // 2, 1, 1)
+        ligado.pack_start(grade, False, False, 0)
+        caixa.pack_start(ligado, False, False, 0)
+        nota = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        nota.get_style_context().add_class("gw-cartao")
+        nota.pack_start(rotulo("A idade e as regras ficam em casa", "gw-cartao-nome"), False, False, 0)
+        nota.pack_start(rotulo("A idade não é passada a sites nem aplicativos. A criança vê as próprias regras na conta dela.",
+                               "gw-cartao-desc"), False, False, 0)
+        caixa.pack_start(nota, False, False, 0)
+        fim = Gtk.Box(spacing=12)
+        self.familia_botao = self.botao("Criar a conta protegida", "gw-primario", lambda *_: self.abrir_familia())
+        self.familia_botao.set_sensitive(False)
+        fim.pack_start(self.familia_botao, False, False, 0)
+        fim.pack_start(rotulo("Dá para fazer depois, no Gurim Família.", "gw-subtitulo"), True, True, 0)
+        caixa.pack_start(fim, False, False, 0)
+        rol = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        rol.add(caixa)
+        self.escolher_familia(None)
+        return rol
+
+    def escolher_familia(self, idade):
+        self.familia_idade = idade
+        crianca = idade != 14
+        # os mesmos valores com que o Gurim Família cria a conta (nucleo.padrao)
+        self.familia_titulo.set_text("Uma conta comum, sem limites" if idade == 0 else "A conta protegida já vem com")
+        textos = ("", "", "", "", "", "") if idade == 0 else (
+            "2 horas por dia, das 14h às 20h" if crianca else "3 horas por dia, das 13h às 22h",
+            "3 horas no fim de semana" if crianca else "4 horas no fim de semana",
+            "Sites adultos, de apostas, drogas e violência bloqueados",
+            "Redes sociais e lojas bloqueadas" if crianca else "Redes sociais e lojas liberadas",
+            "Instalar aplicativo só com a sua autorização", "Busca segura nos buscadores")
+        for x, texto in zip(self.familia_itens, textos):
+            x.set_text("✓  " + texto if texto else "")
+        for x, v in self.familia_cartoes.items():
+            (v.get_style_context().add_class if x == idade else v.get_style_context().remove_class)("marcado")
+        self.familia_botao.set_sensitive(bool(idade))
+
+    def abrir_familia(self):
+        try:
+            subprocess.Popen(["gurim-familia", "--secao", "adicionar", "--idade", str(self.familia_idade)], start_new_session=True)
+        except OSError:
+            self.familia_botao.set_sensitive(False)
 
     def _marcar_visual(self, visual):
         self.visual = visual

@@ -119,6 +119,16 @@ try { var gurim = ConfigFile("gurimrc", "Layout"); gurim.writeEntry("Aplicado", 
 EOF
 find /usr/share/plasma/layout-templates/org.gurim.desktop -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
 
+# ------------------------------------------------------------ papel de parede dinâmico
+# Vem ligado para conta nova (decisão de 27/12/2026). Quem já tem conta não muda: sem o arquivo
+# de estado na pasta pessoal, o programa não faz nada.
+[[ -x /usr/bin/gurim-papel-dinamico ]] || { echo "ERRO: falta o gurim-wallpapers em pacotes-prontos"; exit 1; }
+install -d -m 755 /etc/skel/.config/gurim
+echo '{"ligado": true, "ultima": "", "telas": [], "antes": []}' > /etc/skel/.config/gurim/papel-dinamico.json
+chmod 644 /etc/skel/.config/gurim/papel-dinamico.json
+systemctl --global enable gurim-papel-dinamico.timer
+[[ -L /etc/systemd/user/timers.target.wants/gurim-papel-dinamico.timer ]] || { echo "ERRO: relógio do papel de parede dinâmico desligado"; exit 1; }
+
 # ------------------------------------------------------------ monitores do painel (gráfico de pizza)
 # O número em cima da pizza tem um brilho na cor de fundo do tema: no tema claro vira uma mancha
 # branca sobre a barra. Sem o brilho o número fica nítido nos dois temas (o anel é fino).
@@ -132,7 +142,7 @@ fi
 # ------------------------------------------------------------ Plank (layout "Gurim Mac com Plank", X11)
 L=/etc/skel/.config/plank/dock1/launchers
 rm -rf "$L"; mkdir -p "$L"
-for app in org.kde.dolphin lume-store org.kde.konsole gurim-gpu gurim-jogos io.github.gurim.Captura systemsettings; do
+for app in io.github.gurim.Files lume-store io.github.gurim.Terminal gurim-gpu gurim-jogos io.github.gurim.Captura systemsettings; do
     [[ -f /usr/share/applications/$app.desktop ]] \
         || { echo "aviso: $app.desktop não existe, fica fora do Dock"; continue; }
     printf '[PlankDockItemPreferences]\nLauncher=file:///usr/share/applications/%s.desktop\n' "$app" > "$L/$app.dockitem"

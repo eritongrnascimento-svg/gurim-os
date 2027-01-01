@@ -1,0 +1,39 @@
+#!/bin/bash
+# Gurim OS / Calamares: aplica a área de trabalho escolhida. Uso: desktop /caminho/do/alvo gde|plasma (fora do chroot)
+#  - Os dois ficam instalados; o escolhido já vem marcado na tela de entrada, que é sempre a do Gurim Desktop.
+#  - gde: o Plasma continua na tela de entrada, como reserva enquanto o GDE é beta.
+#  - plasma: o GDE some da tela de entrada (o Desktop Manager liga de novo).
+# Esconder = cópia do .desktop com Hidden=true em /usr/local/share/wayland-sessions, que o SDDM lê antes de /usr/share.
+# Nunca mexer no arquivo do pacote. A escolha fica em /etc/gurim/desktop.conf.
+set -eu
+ROOT=${1:?uso: desktop /alvo gde|plasma}; E=${2:?uso: desktop /alvo gde|plasma}
+[[ $ROOT == /* && $ROOT != / && -d $ROOT/etc ]] || { echo "ERRO: alvo inválido: $ROOT"; exit 1; }
+[[ $E == gde || $E == plasma ]] || { echo "ERRO: escolha inválida: $E"; exit 1; }
+S=usr/share/wayland-sessions; O=$ROOT/usr/local/share/wayland-sessions
+existe() { [[ -f $ROOT/$S/$1.desktop ]]; }
+# Nunca deixar a pessoa sem entrada: se faltar a escolhida, vale a outra.
+if [[ $E == gde ]] && ! existe gurim-desktop; then echo "aviso: Gurim Desktop não está na imagem; fica o Plasma"; E=plasma; fi
+if [[ $E == plasma ]] && ! existe plasma; then
+    existe gurim-desktop || { echo "ERRO: nenhuma área de trabalho na imagem"; exit 1; }
+    echo "aviso: Plasma não está na imagem; fica o Gurim Desktop"; E=gde
+fi
+mkdir -p "$O" "$ROOT/etc/gurim" "$ROOT/var/lib/sddm"
+rm -f "$O/gurim-desktop.desktop" "$O/plasma.desktop"
+if [[ $E == gde ]]; then
+    sessao=gurim-desktop
+else
+    sessao=plasma
+    if existe gurim-desktop; then
+        { grep -v -E '^(Hidden|NoDisplay)=' "$ROOT/$S/gurim-desktop.desktop"; echo "Hidden=true"; } > "$O/gurim-desktop.desktop"
+        chmod 644 "$O/gurim-desktop.desktop"
+    fi
+fi
+# A tela de entrada é sempre a do Gurim Desktop, com qualquer uma das duas (decisão do mantenedor, 31/12/2026).
+if [[ -x $ROOT/usr/bin/gurim-login ]]; then
+    chroot "$ROOT" gurim-login ativar || echo "aviso: a tela de entrada do Gurim não ligou; fica a anterior"
+fi
+printf '[Last]\nSession=/%s/%s.desktop\n' "$S" "$sessao" > "$ROOT/var/lib/sddm/state.conf"
+chroot "$ROOT" chown -R sddm:sddm /var/lib/sddm 2>/dev/null || true
+printf '# Área de trabalho escolhida na instalação (gde ou plasma)\nescolha=%s\n' "$E" > "$ROOT/etc/gurim/desktop.conf"
+chmod 644 "$ROOT/etc/gurim/desktop.conf"
+echo "Área de trabalho: $E"

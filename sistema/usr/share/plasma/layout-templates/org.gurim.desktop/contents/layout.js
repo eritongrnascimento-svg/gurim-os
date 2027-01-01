@@ -15,8 +15,8 @@ try {
 // Temas globais "Layout Gurim …" (tools/gerar-temas-layout.py) escolhem o layout antes deste script
 if (typeof GURIM_LAYOUT_FIXO != "undefined") layout = GURIM_LAYOUT_FIXO;
 
-var LANCADORES = ["org.kde.dolphin.desktop", "preferred://browser", "lume-store.desktop",
-                  "org.kde.konsole.desktop", "gurim-gpu.desktop", "gurim-jogos.desktop",
+var LANCADORES = ["io.github.gurim.Files.desktop", "preferred://browser", "lume-store.desktop",
+                  "io.github.gurim.Terminal.desktop", "gurim-gpu.desktop", "gurim-jogos.desktop",
                   "io.github.gurim.Captura.desktop", "systemsettings.desktop"];
 
 function tentar(f, rotulo) {

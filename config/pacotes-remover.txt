@@ -162,3 +162,18 @@ glade2script-python3
 
 # Gerenciador de partições do KDE: o Gurim Discos faz o papel (a libkpmcore fica: o Calamares usa)
 partitionmanager
+
+# Dolphin e Konsole: o Gurim Files e o Gurim Terminal fazem o papel (decisão do mantenedor, 31/12/2026)
+dolphin
+dolphin-data
+dolphin-plugins
+konsole
+konsole-kpart
+
+# KWallet: saem o aplicativo e a peça da entrada. A biblioteca kwallet6 fica, desligada, porque o Plasma depende dela
+kwalletmanager
+libpam-kwallet5
+libpam-kwallet-common
+
+# O Gurim NotePad e o Gurim Notes ocupam o lugar do Bloco
+gurim-bloco

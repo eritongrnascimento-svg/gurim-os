@@ -10,4 +10,4 @@ hide-mode='window-dodge'
 show-dock-item=false
 lock-items=false
 pressure-reveal=false
-dock-items=['org.kde.dolphin.dockitem', 'lume-store.dockitem', 'org.kde.konsole.dockitem', 'gpu-pro.dockitem', 'gurim-jogos.dockitem', 'io.github.gurim.Captura.dockitem', 'systemsettings.dockitem', 'trash.dockitem']
+dock-items=['io.github.gurim.Files.dockitem', 'lume-store.dockitem', 'io.github.gurim.Terminal.dockitem', 'gpu-pro.dockitem', 'gurim-jogos.dockitem', 'io.github.gurim.Captura.dockitem', 'systemsettings.dockitem', 'trash.dockitem']

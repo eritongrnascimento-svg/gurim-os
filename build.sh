@@ -291,8 +291,9 @@ aplicar_overlay() {
     rsync -r --no-perms --no-owner --no-group "$PROJETO/iso-overlay/" "$ISO_DIR/"
     local titulo=$VERSAO
     [[ -s $PROJETO/NOME ]] && titulo=$(tr -d '\r\n' < "$PROJETO/NOME")
-    sed -i "s/@UUID@/$uuid/g; s/@VERSAO@/$titulo/g" \
-        "$ISO_DIR/boot/grub/grub.cfg" "$ISO_DIR/isolinux/live.cfg"
+    sed -i "s/@UUID@/$uuid/g; s/@VERSAO@/$titulo/g" "$ISO_DIR/boot/grub/grub.cfg"
+    # o isolinux (BIOS antigo) não mostra acentos
+    sed -i "s/@UUID@/$uuid/g; s/@VERSAO@/$(LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT <<< "$titulo")/g" "$ISO_DIR/isolinux/live.cfg"
     sed -i 's/\r$//' "$ISO_DIR/boot/grub/grub.cfg" "$ISO_DIR/isolinux/live.cfg" \
         "$ISO_DIR/boot/grub/themes/gurim/theme.txt"
     echo "uuid do casper: $uuid"

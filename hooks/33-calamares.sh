@@ -39,7 +39,7 @@ if [[ -f /usr/share/backgrounds/gurim/gaturamo.png ]]; then
 else
     cp "$(ls /usr/share/backgrounds/gurim/* | head -1)" "$B/fundo.png"
 fi
-for f in branding.desc show.qml stylesheet.qss logo.png icon.png boas-vindas.png fundo.png; do
+for f in branding.desc show.qml stylesheet.qss calamares-sidebar.qml gurim-desktop.qml logo.png icon.png boas-vindas.png fundo.png; do
     [[ -s $B/$f ]] || { echo "ERRO: branding sem $f"; exit 1; }
 done
 
@@ -52,6 +52,14 @@ fi
 for d in /usr/share/applications/calamares.desktop; do
     [[ -f $d ]] && { grep -q '^NoDisplay=' "$d" || echo 'NoDisplay=true' >> "$d"; }
 done
+
+# Escolha da área de trabalho: as duas sessões precisam estar na imagem (o Gurim Desktop vem de pacotes-prontos, hook 20)
+for s in gurim-desktop plasma; do
+    [[ -f /usr/share/wayland-sessions/$s.desktop ]] || { echo "ERRO: falta a sessão $s; o instalador oferece as duas"; exit 1; }
+done
+[[ -x /usr/bin/gurim-login ]] || { echo "ERRO: falta o gurim-login"; exit 1; }
+[[ -x /usr/lib/gurim/calamares/desktop ]] || { echo "ERRO: falta o roteiro da escolha"; exit 1; }
+[[ -e /usr/bin/gurim-desktop-manager ]] || echo "AVISO: o instalador cita o Desktop Manager e ele não está na imagem"
 
 # Confere a sequência: todo módulo de exec precisa existir nesta versão do Calamares
 M=/usr/lib/x86_64-linux-gnu/calamares/modules

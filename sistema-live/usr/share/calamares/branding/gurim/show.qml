@@ -1,6 +1,6 @@
 /* Gurim OS — apresentação durante a instalação (Calamares, slideshowAPI 2).
- * Visual "liquid glass": o gaturamo desfocado ao fundo e um cartão de vidro claro,
- * brilhante nas bordas, com texto sempre sobre fundo escuro o bastante para ler. */
+ * Visual atual do Gurim: o gaturamo desfocado ao fundo e um cartão fino,
+ * com texto sempre sobre fundo escuro o bastante para ler. */
 import QtQuick 2.15
 import QtQuick.Effects
 import calamares.slideshow 1.0
@@ -67,35 +67,10 @@ Presentation {
             anchors.centerIn: parent
             width: Math.min(parent.width * 0.82, 720)
             height: coluna.implicitHeight + 64
-            radius: 22
-            color: Qt.rgba(1, 1, 1, 0.07)
+            radius: 4
+            color: Qt.rgba(0.04, 0.08, 0.19, 0.72)
             border.width: 1
             border.color: Qt.rgba(1, 1, 1, 0.20)
-
-            // brilho do vidro: luz vinda do alto
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: 1
-                radius: parent.radius - 1
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 0.13) }
-                    GradientStop { position: 0.35; color: Qt.rgba(1, 1, 1, 0.02) }
-                    GradientStop { position: 1.0; color: Qt.rgba(0.12, 0.25, 0.56, 0.10) }
-                }
-            }
-            Rectangle {   // fio de luz na borda superior
-                anchors.top: parent.top
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.topMargin: 1
-                width: parent.width * 0.7
-                height: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.55) }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-            }
 
             Column {
                 id: coluna
@@ -106,7 +81,7 @@ Presentation {
                 spacing: 14
 
                 Rectangle {
-                    width: 64; height: 64; radius: 18
+                    width: 64; height: 64; radius: 4
                     color: Qt.rgba(1, 1, 1, 0.10)
                     border.color: Qt.rgba(1, 1, 1, 0.18)
                     Image {

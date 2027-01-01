@@ -31,6 +31,15 @@ sem_x=$( { grep -rhoE '^(ExecStart|ExecStartPre|ExecStartPost|ExecStop|ExecStopP
            grep -rhoE 'policykit.exec.path">[^<]+' /usr/share/polkit-1/actions 2>/dev/null | sed 's/.*>//' || true; } \
          | sort -u | while read -r p; do if [[ -f $p && ! -x $p ]]; then echo "$p"; fi; done )
 if [[ -n $sem_x ]]; then echo "ERRO: programas sem permissão de execução:"; echo "$sem_x"; exit 1; fi
+# Files e Terminal são os padrões desde a 0.5.7; Dolphin e Konsole não voltam por dependência
+for p in gurim-files gurim-terminal gurim-notepad gurim-notes gurim-safe gurim-desktop; do dpkg -s "$p" >/dev/null 2>&1 || { echo "ERRO: falta $p na imagem"; exit 1; }; done
+for p in dolphin konsole kwalletmanager libpam-kwallet5 gurim-bloco; do
+    if dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^ii'; then echo "ERRO: $p voltou para a imagem"; exit 1; fi
+done
+# Os arquivos dos pacotes do Gurim têm de ser os publicados (menos o Gurim Jogos, que leva o Perfil Gaming solto)
+dif=$(for p in $(dpkg-query -W -f='${db:Status-Status} ${Package}\n' | awk '$1=="installed" && $2 ~ /^(gurim-|ilha$|nexus-boot$)/ {print $2}'); do
+    dpkg -V "$p" 2>/dev/null | grep -v ' c ' | sed "s/^/$p: /" || true; done | grep -v '/usr/bin/gurim-jogos$' || true)
+if [[ -n $dif ]]; then echo "ERRO: arquivos de pacotes do Gurim alterados na imagem:"; echo "$dif"; exit 1; fi
 # Originais de /etc desta versão: na próxima troca, o Gurim Update sabe o que a pessoa mudou
 python3 -I /usr/lib/gurim/gurim_preservar.py base / /usr/share/gurim/update/originais-desta-versao.gz
 echo "Limpeza concluída."

@@ -7,6 +7,7 @@ VERSAO=$(tr -d '\r\n' < /tmp/gurim/VERSION)
 # Nome da build (beta/NOME, opcional): "Gurim OS Beta One Recovery"; o número continua em VERSION_ID
 NOME_BUILD=$(tr -d '\r\n' < /tmp/gurim/NOME 2>/dev/null || true)
 TITULO="Gurim OS ${NOME_BUILD:-$VERSAO}"
+NOME_CURTO=${NOME_BUILD/"$VERSAO "/}   # sem o número, que já vem antes em VERSION
 URL="https://github.com/eritongrnascimento-svg"
 
 desviar() {   # desviar <arquivo>: guarda o original em .mint-original e assume o caminho
@@ -31,6 +32,15 @@ for f in /usr/share/plasma/plasmoids/org.kde.desktopcontainment/contents/ui/main
          /usr/share/plasma/plasmoids/org.kde.desktopcontainment/contents/config/main.xml; do
     desviar "$f"
 done
+# Arquivo que já veio em um pacote do Gurim (hook 20) não é trocado pela cópia de sistema/, que pode ser mais velha.
+# Exceção: o Gurim Jogos, com o Perfil Gaming, ainda vai solto na imagem.
+mkdir -p /tmp/gurim/de-pacote
+dpkg-query -W -f='${db:Status-Status} ${Package}\n' | awk '$1=="installed" && $2 ~ /^(gurim-|ilha$|nexus-boot$)/ {print $2}' \
+    | xargs -r dpkg-query -L | sort -u | while IFS= read -r f; do
+    [[ $f != /usr/bin/gurim-jogos && -f /tmp/gurim/sistema$f && ! -L /tmp/gurim/sistema$f ]] || continue
+    install -D "/tmp/gurim/sistema$f" "/tmp/gurim/de-pacote$f"; rm -f "/tmp/gurim/sistema$f"
+done
+echo "Arquivos que ficam com a versão do pacote: $(find /tmp/gurim/de-pacote -type f | wc -l)"
 cp -r --no-preserve=all --remove-destination /tmp/gurim/sistema/. /
 # A cópia tira o +x de tudo: devolve aos programas do Gurim (arquivos com "#!"). Sem isto a 0.5.4 de 18/12
 # saiu sem a janela de senha (gurim-polkit-agente em 0644). Módulos .py e o gatilho do Kirigami não são programas.
@@ -51,7 +61,7 @@ find /usr/share/plymouth/themes/gurim /usr/share/plymouth/themes/gurim-text \
 desviar /usr/lib/os-release
 cat > /usr/lib/os-release <<EOF
 NAME="Gurim OS"
-VERSION="$VERSAO (${NOME_BUILD:-Gaturamo})"
+VERSION="$VERSAO (${NOME_CURTO:-Gaturamo})"
 ID=gurim
 ID_LIKE="linuxmint ubuntu debian"
 PRETTY_NAME="$TITULO"
