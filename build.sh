@@ -64,6 +64,7 @@ trap 'rc=$?; desmontar_chroot; exit $rc' EXIT
 
 no_chroot() {
     chroot "$ROOTFS" /usr/bin/env -i \
+        ${GURIM_ENSAIO:+GURIM_ENSAIO=1} \
         HOME=/root USER=root LOGNAME=root LANG=C.UTF-8 TERM=dumb DEBIAN_FRONTEND=noninteractive \
         INCLUIR_PLASMA_DRAWER="${INCLUIR_PLASMA_DRAWER:-1}" \
         GURIM_ILHA_LIGADA="${GURIM_ILHA_LIGADA:-1}" \

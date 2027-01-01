@@ -32,14 +32,35 @@ sem_x=$( { grep -rhoE '^(ExecStart|ExecStartPre|ExecStartPost|ExecStop|ExecStopP
          | sort -u | while read -r p; do if [[ -f $p && ! -x $p ]]; then echo "$p"; fi; done )
 if [[ -n $sem_x ]]; then echo "ERRO: programas sem permissão de execução:"; echo "$sem_x"; exit 1; fi
 # Files e Terminal são os padrões desde a 0.5.7; Dolphin e Konsole não voltam por dependência
-for p in gurim-files gurim-terminal gurim-notepad gurim-notes gurim-safe gurim-desktop; do dpkg -s "$p" >/dev/null 2>&1 || { echo "ERRO: falta $p na imagem"; exit 1; }; done
-for p in dolphin konsole kwalletmanager libpam-kwallet5 gurim-bloco; do
+for p in gurim-files gurim-terminal gurim-notepad gurim-notes gurim-safe gurim-desktop gurim-login gurim-pin gurim-familia gurim-teclado-virtual gurim-leitor-tela gurim-voz gurim-voz-faber; do dpkg -s "$p" >/dev/null 2>&1 || { echo "ERRO: falta $p na imagem"; exit 1; }; done
+for p in dolphin konsole kwalletmanager libpam-kwallet5 gurim-bloco okular gwenview plank gparted live-installer onboard orca; do
     if dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^ii'; then echo "ERRO: $p voltou para a imagem"; exit 1; fi
 done
-# Os arquivos dos pacotes do Gurim têm de ser os publicados (menos o Gurim Jogos, que leva o Perfil Gaming solto)
+# Os arquivos dos pacotes do Gurim têm de ser os publicados
 dif=$(for p in $(dpkg-query -W -f='${db:Status-Status} ${Package}\n' | awk '$1=="installed" && $2 ~ /^(gurim-|ilha$|nexus-boot$)/ {print $2}'); do
-    dpkg -V "$p" 2>/dev/null | grep -v ' c ' | sed "s/^/$p: /" || true; done | grep -v '/usr/bin/gurim-jogos$' || true)
+    dpkg -V "$p" 2>/dev/null | grep -v ' c ' | sed "s/^/$p: /" || true; done || true)
 if [[ -n $dif ]]; then echo "ERRO: arquivos de pacotes do Gurim alterados na imagem:"; echo "$dif"; exit 1; fi
+# Tela de carregamento e de entrada do Gurim Desktop (gurim-login, a partir da 2.9). Instalar não liga nada: "ativar" liga
+# a entrada, troca o tema do Plymouth e refaz o initramfs. O tema "gurim" fica: é para ele que se volta ao remover.
+v=$(dpkg-query -W -f='${Version}' gurim-login)
+if dpkg --compare-versions "$v" ge 0.1.0~beta2.9; then
+    gurim-login ativar
+    for u in gurim-login.socket gurim-login-prova.service gurim-login-confirma.service gurim-pin.socket; do
+        [[ $(systemctl is-enabled "$u" 2>/dev/null) == enabled ]] || { echo "ERRO: $u não ficou ligado na imagem"; exit 1; }
+    done
+    [[ $(readlink -f /usr/share/plymouth/themes/default.plymouth) == /usr/share/plymouth/themes/gurim-voo/* ]] \
+        || { echo "ERRO: a tela de carregamento nova não é a padrão"; exit 1; }
+    [[ -d /usr/share/plymouth/themes/gurim ]] || { echo "ERRO: falta o tema de carregamento de reserva"; exit 1; }
+    update-initramfs -u -k all > /tmp/gurim/initramfs-final.log 2>&1 || { tail -20 /tmp/gurim/initramfs-final.log; exit 1; }
+    lsinitramfs "$(readlink -f /boot/initrd.img)" > /tmp/gurim/initrd.lista
+    grep -q 'plymouth/themes/gurim-voo/' /tmp/gurim/initrd.lista || { echo "ERRO: a tela de carregamento nova não entrou no initrd da ISO"; exit 1; }
+    grep -q 'casper-bottom/48gurim_sessao' /tmp/gurim/initrd.lista || { echo "ERRO: a live abriria no Plasma"; exit 1; }
+    gurim-login estado
+elif [[ -n ${GURIM_ENSAIO:-} ]]; then
+    echo "aviso: gurim-login $v não tem a tela de carregamento nova (só ensaio)"
+else
+    echo "ERRO: a 0.5.7 precisa do gurim-login 0.1.0~beta2.9 ou mais novo (achei $v)"; exit 1
+fi
 # Originais de /etc desta versão: na próxima troca, o Gurim Update sabe o que a pessoa mudou
 python3 -I /usr/lib/gurim/gurim_preservar.py base / /usr/share/gurim/update/originais-desta-versao.gz
 echo "Limpeza concluída."

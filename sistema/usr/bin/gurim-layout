@@ -29,7 +29,9 @@ import gurim_layout as gl  # noqa: E402
 
 def primeiro_login():
     if gl.ler("Layout", "Aplicado") == "true":
-        return 0
+        ok, msg = gl.acertar_sessao()
+        print(msg)
+        return 0 if ok else 1
     # Espera o plasmashell responder no D-Bus (até ~40 s)
     for _ in range(40):
         rc, _s = gl._cmd(gl.qdbus(), "org.kde.plasmashell", "/PlasmaShell")
@@ -41,6 +43,9 @@ def primeiro_login():
         escolha = "mac"
     ok, msg = gl.aplicar(escolha)
     print(msg)
+    if ok and gl.sessao_x11():   # na primeira vez na Wayland, a Ilha ainda recebe o layout do Gurim
+        gl.gravar("Layout", "PaineisX11", "true")
+        gl.gravar("Layout", "IlhaPorMontar", "true")
     # Papel de parede do Gurim no primeiro login (o tema global não mexe nele); o pacote tem
     # a versão clara e a escura, e o Plasma troca junto com o tema
     if os.path.isdir(gl.PACOTE_FUNDO):

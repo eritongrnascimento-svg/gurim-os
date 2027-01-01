@@ -259,14 +259,10 @@ sed -i 's|/home/mint/|/home/gurim/|g' /usr/bin/add-installer-launcher
 
 # Fontes de software ficam no Gurim Update (aba Fontes): o mintsources sai da ISO (pacotes-remover.txt);
 # se ainda existir (sistema antigo), só sai do menu. Desviado, para a atualização não trazer o atalho de volta.
-# Utilitários que ficam instalados mas não são apps do dia a dia: gparted (o live-installer depende),
-# xterm/uxterm (o xorg depende), vim e o "display" do ImageMagick (o gurim-converter usa o magick).
+# Utilitários que ficam instalados mas não são apps do dia a dia: xterm/uxterm (o xorg depende), vim e o "display" do ImageMagick (o gurim-converter usa o magick).
 # Preferências do IBus: viraram a página Digitação do Gurim Segurança (o ibus continua instalado).
-# Onboard e Preferências do Onboard: página "Teclado virtual" do Gurim Teclado (o programa onboard fica).
 # O mintdrivers sai da ISO (config/pacotes-remover.txt): a aba Drivers faz o papel dele.
-# O Okular também sai do menu (fica instalado para EPUB/DjVu/XPS): o Gurim PDF é o leitor de PDF.
-# Gwenview: fica instalado (o Spectacle e o "Abrir com" ainda podem usar), mas o Gurim Fotos é o visualizador.
-for D in /usr/share/applications/{mintsources,org.kde.okular,gparted,debian-xterm,debian-uxterm,vim,display-im7.q16,org.freedesktop.IBus.Setup,onboard,onboard-settings,org.kde.gwenview}.desktop; do
+for D in /usr/share/applications/{mintsources,debian-xterm,debian-uxterm,vim,display-im7.q16,org.freedesktop.IBus.Setup}.desktop; do
     [[ -f $D ]] || continue
     desviar "$D"
     grep -q '^NoDisplay=true' "$D" || sed -i '/^\[Desktop Entry\]/a NoDisplay=true' "$D"

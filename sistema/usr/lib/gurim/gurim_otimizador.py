@@ -77,7 +77,7 @@ ESSENCIAIS = {
     "noisetorch",
     # entrada, acessibilidade, rede, bluetooth, jogos
     "ibus-daemon", "ibus-x11", "ibus-ui-gtk3", "ibus-extension-gtk3", "ibus-engine-simple", "fcitx5", "fcitx",
-    "orca", "onboard", "maliit-server", "nm-applet", "NetworkManager", "blueman-applet", "blueman-tray",
+    "orca", "onboard", "gurim-leitor-tela", "gurim-teclado-virtual", "gurim-teclas", "maliit-server", "nm-applet", "NetworkManager", "blueman-applet", "blueman-tray",
     "obexd", "gamemoded", "geoclue",
     # docks e painéis de terceiros
     "latte-dock", "plank", "gurim-dock", "tmux", "screen",

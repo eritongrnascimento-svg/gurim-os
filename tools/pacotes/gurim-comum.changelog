@@ -1,3 +1,26 @@
+gurim-comum (1.0.6) stable; urgency=medium
+
+  * Layout: sem o Plank. Na sessão X11 do Plasma entra o painel do próprio
+    Plasma, com o mesmo desenho; quem ainda tem o Plank continua com ele.
+  * Traz as peças do modo jogo usadas por mais de um aplicativo.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 01 Jan 2027 02:30:00 -0300
+
+gurim-comum (1.0.5) stable; urgency=medium
+
+  * Layout: escolha entre o menu de apps centralizado e a grade em tela cheia,
+    nos layouts Gurim Mac e Gurim 11.
+
+ -- Gurim OS <contato@gurimos.cloud>  Thu, 31 Dec 2026 15:00:00 -0300
+
+gurim-comum (1.0.4) stable; urgency=medium
+
+  * As letras seguem o fundo de cada aplicativo: claras no escuro e escuras no
+    claro, também nas janelas Sobre, nas perguntas, nas listas e nos menus.
+  * Trocar o tema do próprio aplicativo acerta as letras na hora.
+
+ -- Gurim OS <contato@gurimos.cloud>  Mon, 28 Dec 2026 06:00:00 -0300
+
 gurim-comum (1.0.3) stable; urgency=medium
 
   * A troca entre tema claro e escuro, e da cor de destaque, vale logo em

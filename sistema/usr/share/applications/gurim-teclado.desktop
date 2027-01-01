@@ -8,5 +8,5 @@ Exec=gurim-teclado
 Icon=gurim-teclado
 Terminal=false
 Categories=Settings;HardwareSettings;Game;
-Keywords=teclado;teclado virtual;onboard;toque;led;luz;scroll lock;gamer;onled;atalho;keyboard;light;
+Keywords=teclado;teclado virtual;teclado na tela;toque;led;luz;scroll lock;gamer;onled;atalho;keyboard;light;
 StartupWMClass=gurim-teclado

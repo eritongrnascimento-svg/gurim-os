@@ -21,9 +21,6 @@ cp -r /usr/share/Kvantum/KvMojaveLight "$G/kvantum/" 2>/dev/null \
     || { echo "ERRO: KvMojaveLight (qt-style-kvantum-themes) ausente"; exit 1; }
 python3 /tmp/gurim/tools/gerar-tema-glass.py /tmp/gurim/temas/base "$G/themes" "$G/kvantum" "$G/raiz" \
     > /tmp/gurim/tema-glass.log 2>&1 || { tail -20 /tmp/gurim/tema-glass.log; exit 1; }
-mkdir -p /usr/share/plank/themes
-cp -r "$G/raiz/usr/share/plank/themes/." /usr/share/plank/themes/
-[[ -f /usr/share/plank/themes/Gurim-Glass-Dark/dock.theme ]] || { echo "ERRO: tema do Plank não gerado"; exit 1; }
 
 # ------------------------------------------------------------ fork do MacTahoe-kde
 M=/tmp/gurim/mactahoe
@@ -68,7 +65,7 @@ if grep -rliE 'apple|macos' /usr/share/plasma/look-and-feel/org.gurim.* --includ
     echo "aviso: referência a Apple/macOS nos temas acima"
 fi
 find /usr/share/aurorae/themes/Gurim-* /usr/share/plasma/desktoptheme/gurim-* /usr/share/plasma/look-and-feel/org.gurim.* \
-     /usr/share/Kvantum/Gurim* /usr/share/plank/themes/Gurim-Glass-* /usr/share/sddm/themes/gurim \
+     /usr/share/Kvantum/Gurim* /usr/share/sddm/themes/gurim \
      -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} + 2>/dev/null || true
 
 # ------------------------------------------------------------ cursor Gurim (Bibata Modern recolorido)

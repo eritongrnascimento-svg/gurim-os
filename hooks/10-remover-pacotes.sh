@@ -3,7 +3,7 @@
 # quando o Plasma já está instalado.)
 
 LISTA=/tmp/gurim/config/pacotes-remover.txt
-ESSENCIAIS=(live-installer casper
+ESSENCIAIS=(casper
             network-manager xserver-xorg-core pipewire wireplumber
             xserver-xorg-video-amdgpu
             xserver-xorg-video-fbdev xserver-xorg-video-vesa xserver-xorg-video-nouveau)

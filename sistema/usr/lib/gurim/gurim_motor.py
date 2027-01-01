@@ -24,6 +24,7 @@ Qual tema vale: 1) o portal do sistema (org.freedesktop.appearance color-scheme)
 não responder, a claridade do fundo do tema GTK. GURIM_TEMA=claro|escuro força (testes).
 """
 import os
+import re
 
 import gi
 
@@ -36,7 +37,7 @@ AMARELO, COBALTO, MARINHO = "#F6B800", "#1F3F8F", "#0A1430"
 TOKENS = {
     True: {   # escuro
         "m_pagina": f"alpha({MARINHO}, 0.88)", "m_opaco": MARINHO,
-        "m_texto": "#e8ecf6", "m_suave": "alpha(#e8ecf6, 0.72)", "m_fraco": "alpha(#e8ecf6, 0.50)",
+        "m_texto": "#e8ecf6", "m_suave": "alpha(#e8ecf6, 0.72)", "m_fraco": "alpha(#e8ecf6, 0.58)",
         "m_card": "alpha(white, 0.045)", "m_card2": "alpha(white, 0.08)",
         "m_linha": "alpha(white, 0.09)", "m_linha2": "alpha(white, 0.18)",
         "m_campo": "alpha(white, 0.06)",
@@ -46,7 +47,7 @@ TOKENS = {
     },
     False: {  # claro
         "m_pagina": "alpha(#f3f4f8, 0.92)", "m_opaco": "#f3f4f8",
-        "m_texto": "#0c1a42", "m_suave": "alpha(#0c1a42, 0.72)", "m_fraco": "alpha(#0c1a42, 0.52)",
+        "m_texto": "#0c1a42", "m_suave": "alpha(#0c1a42, 0.72)", "m_fraco": "alpha(#0c1a42, 0.66)",
         "m_card": "alpha(white, 0.70)", "m_card2": "alpha(white, 0.92)",
         "m_linha": "alpha(#0c1a42, 0.11)", "m_linha2": "alpha(#0c1a42, 0.22)",
         "m_campo": "alpha(white, 0.85)",
@@ -75,6 +76,14 @@ def _escuro_pelo_portal():
 
 def _escuro_pelo_gtk():
     """Claridade do fundo do tema GTK (o Plasma troca Breeze/Breeze-Dark ao trocar o esquema)."""
+    # primeiro o arquivo do Plasma: dentro do app as cores do tema já foram refeitas pelo fundo dele
+    try:
+        with open(os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                               "gtk-3.0", "colors.css"), encoding="utf-8") as f:
+            c = re.search(r"theme_bg_color_breeze #([0-9a-fA-F]{6})", f.read()).group(1)
+        return sum(p * int(c[i:i + 2], 16) for p, i in ((0.2126, 0), (0.7152, 2), (0.0722, 4))) < 127.5
+    except (OSError, UnicodeError, AttributeError):
+        pass
     j = Gtk.Window()
     ok, cor = j.get_style_context().lookup_color("theme_bg_color")
     j.destroy()

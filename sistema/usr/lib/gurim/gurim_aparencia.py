@@ -26,6 +26,7 @@ import colorsys
 import json
 import math
 import os
+import sys
 
 import cairo
 import gi
@@ -108,9 +109,8 @@ def destaque_do_sistema():
 
 def texto_sobre(cor):
     """Preto azulado ou branco, o que ler melhor em cima da cor."""
-    r, g, b = (int(cor[i:i + 2], 16) / 255 for i in (1, 3, 5))
-    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    return "#0c1a42" if lum > 0.55 else "#ffffff"
+    lum = _luminancia(cor)
+    return "#0c1a42" if (lum + 0.05) / (_luminancia("#0c1a42") + 0.05) >= 1.05 / (lum + 0.05) else "#ffffff"
 
 
 def _luminancia(cor):
@@ -132,11 +132,41 @@ def legivel(cor, escuro):
     return "#ffffff" if escuro else "#000000"
 
 
+def _cor(nome):
+    """A cor nomeada que vale neste app, como '#rrggbb' (sem a transparência), ou ''."""
+    ok, c = Gtk.StyleContext().lookup_color(nome)
+    return "#" + "".join(f"{round(max(0, min(1, x)) * 255):02x}" for x in (c.red, c.green, c.blue)) if ok else ""
+
+
+def _escura(cor):
+    """O texto claro lê melhor que o escuro em cima desta cor?"""
+    return _luminancia(cor) < 0.18
+
+
+_sistema = {"escuro": None}
+
+
+def _sistema_escuro():
+    if _sistema["escuro"] is None:
+        import gurim_motor as M
+        _sistema["escuro"] = M._decidir()
+    return _sistema["escuro"]
+
+
+def _plasma_vale():
+    """"Usar tema do sistema" só vale nos apps que a aceitam (o Player e o Effects têm temas próprios). Os
+    desenhados só para fundo escuro (Jogos, Segurança, Teclado, Boas-vindas) têm letras claras fixas:
+    com o sistema no claro ficam com o fundo deles, senão as letras somem."""
+    return bool(_janelas) and ler()["cores"] == "plasma" and (_menus["tem_claro"] or _sistema_escuro())
+
+
+def _fundo_do_app():
+    return _cor("theme_bg_color" if _plasma_vale() else "gurim_fundo") or "#0a1430"
+
+
 def _fundo_escuro():
-    if _menus["modo"] != "motor":
-        return True
-    import gurim_motor as M
-    return M.escuro()
+    """A letra segue o fundo do próprio app, não o tema do sistema."""
+    return _escura(_fundo_do_app())
 
 
 def cor_escolhida():
@@ -195,6 +225,100 @@ def css_moldura(fundo):
     return css.encode()
 
 
+# As cores do tema GTK (Breeze) que qualquer texto, botão, lista ou diálogo sem estilo próprio usa. Vêm do
+# claro/escuro do sistema: num app de fundo próprio davam letra escura no escuro e clara no claro.
+NOMES_DO_TEMA = """borders content_view_bg error_color error_color_backdrop error_color_insensitive
+error_color_insensitive_backdrop insensitive_base_color insensitive_base_fg_color insensitive_bg_color
+insensitive_borders insensitive_fg_color insensitive_selected_bg_color insensitive_selected_fg_color
+insensitive_unfocused_bg_color insensitive_unfocused_fg_color insensitive_unfocused_selected_bg_color
+insensitive_unfocused_selected_fg_color link_color link_visited_color success_color success_color_backdrop
+success_color_insensitive success_color_insensitive_backdrop theme_base_color theme_bg_color
+theme_button_background_backdrop theme_button_background_backdrop_insensitive theme_button_background_insensitive
+theme_button_background_normal theme_button_decoration_focus theme_button_decoration_focus_backdrop
+theme_button_decoration_focus_backdrop_insensitive theme_button_decoration_focus_insensitive
+theme_button_decoration_hover theme_button_decoration_hover_backdrop
+theme_button_decoration_hover_backdrop_insensitive theme_button_decoration_hover_insensitive
+theme_button_foreground_active theme_button_foreground_active_backdrop
+theme_button_foreground_active_backdrop_insensitive theme_button_foreground_active_insensitive
+theme_button_foreground_backdrop theme_button_foreground_backdrop_insensitive theme_button_foreground_insensitive
+theme_button_foreground_normal theme_fg_color theme_header_background theme_header_background_backdrop
+theme_header_background_light theme_header_foreground theme_header_foreground_backdrop
+theme_header_foreground_insensitive theme_header_foreground_insensitive_backdrop theme_hovering_selected_bg_color
+theme_selected_bg_color theme_selected_fg_color theme_text_color theme_titlebar_background
+theme_titlebar_background_backdrop theme_titlebar_background_light theme_titlebar_foreground
+theme_titlebar_foreground_backdrop theme_titlebar_foreground_insensitive
+theme_titlebar_foreground_insensitive_backdrop theme_unfocused_base_color theme_unfocused_bg_color
+theme_unfocused_fg_color theme_unfocused_selected_bg_color theme_unfocused_selected_bg_color_alt
+theme_unfocused_selected_fg_color theme_unfocused_text_color theme_unfocused_view_bg_color
+theme_unfocused_view_text_color theme_view_active_decoration_color theme_view_hover_decoration_color
+tooltip_background tooltip_border tooltip_text unfocused_borders unfocused_insensitive_borders warning_color
+warning_color_backdrop warning_color_insensitive warning_color_insensitive_backdrop""".split()
+
+
+def _mistura(a, b, quanto):
+    return "#" + "".join(f"{round(int(a[i:i + 2], 16) * (1 - quanto) + int(b[i:i + 2], 16) * quanto):02x}"
+                         for i in (1, 3, 5))
+
+
+def css_do_tema(fundo, destaque):
+    """Todas as cores do tema GTK refeitas a partir do fundo do app: vale para janela, lista e diálogo."""
+    escuro = _escura(fundo)
+    texto = "#e8ecf6" if escuro else "#0c1a42"
+    lista = _mistura(fundo, "#ffffff", 0.05 if escuro else 0.75)
+    apagado, sobre = _mistura(fundo, texto, 0.50), texto_sobre(destaque)
+    estados = {"error": "#ff9b9b" if escuro else "#b3261e", "success": "#7fe7b8" if escuro else "#1d7a4f",
+               "warning": "#ffd46b" if escuro else "#8a5d00", "link": legivel(destaque, escuro)}
+
+    def cor(n):
+        desligada = "insensitive" in n
+        if n.split("_")[0] in estados:
+            c = estados[n.split("_")[0]]
+            return _mistura(fundo, c, 0.5) if desligada else c
+        if "decoration" in n:
+            return _mistura(fundo, destaque, 0.4) if desligada else destaque
+        if "borders" in n or n == "tooltip_border":
+            return _mistura(fundo, texto, 0.10 if desligada else 0.20)
+        letra = any(x in n for x in ("_fg", "foreground", "text"))
+        if letra and desligada:
+            return apagado
+        if n in ("theme_selected_fg_color", "theme_button_foreground_active"):
+            return sobre
+        if letra:
+            return texto
+        if "selected_bg" in n:
+            return _mistura(fundo, destaque, 0.15) if desligada else \
+                _mistura(fundo, destaque, 0.25) if "unfocused" in n else destaque
+        if "base" in n or "view" in n:
+            return lista
+        if "button" in n or "tooltip" in n:
+            return _mistura(fundo, texto, 0.03 if desligada else 0.08)
+        return fundo
+    return "".join(f"@define-color {n}_breeze {cor(n)};\n@define-color {n} {cor(n)};\n"
+                   for n in NOMES_DO_TEMA).encode()
+
+
+def _acertar_tema():
+    """Refaz as cores do tema quando o fundo do app muda (tema do app ou claro/escuro do sistema)."""
+    if not _moldura["ligada"]:
+        return False
+    fundo = _fundo_do_app()
+    nova = b"" if _plasma_vale() else css_do_tema(fundo, cor_escolhida() or ("#F6B800" if _escura(fundo)
+                                                                             else "#1F3F8F"))
+    if nova != _moldura.get("paleta"):
+        _moldura["paleta"] = nova
+        _moldura["tema"].load_from_data(nova)
+        _recarregar_menus()
+    return False
+
+
+def _estilo_mudou(*_):
+    if not _moldura.get("espera"):
+        def agora():
+            _moldura["espera"] = 0
+            return _acertar_tema()
+        _moldura["espera"] = GLib.idle_add(agora, priority=GLib.PRIORITY_HIGH_IDLE)
+
+
 def _cor_do_fundo():
     return b"@define-color gurim_fundo @m_opaco;" if _menus["modo"] == "motor" or _tem_motor() \
         else b"@define-color gurim_fundo #0A1430;"
@@ -208,6 +332,7 @@ def _aplicar_moldura():
     fundo = fundo_em_uso()
     _moldura["css"].load_from_data(css_moldura(fundo))
     _moldura["cor"].load_from_data(_cor_do_fundo())
+    _acertar_tema()
     d = _desfoque() if ler()["fundo"] == "vidro" or _moldura.get("vidro") else None
     _moldura["vidro"] = fundo == "vidro"
     for janela in list(_moldura["janelas"]):
@@ -227,6 +352,9 @@ def ao_mudar_fundo(funcao):
 def _ao_realizar(janela, *_):
     """Toda janela do processo com barra própria, inclusive os diálogos abertos depois."""
     try:
+        if isinstance(janela, Gtk.Window) and not getattr(janela, "_gurim_estilo", False):
+            janela._gurim_estilo = True
+            janela.connect("style-updated", _estilo_mudou)
         estilo = janela.get_style_context()
         if (isinstance(janela, Gtk.Window) and janela.get_window_type() == Gtk.WindowType.TOPLEVEL
                 and estilo.has_class("csd") and not estilo.has_class("solid-csd")
@@ -286,7 +414,9 @@ def ligar_moldura():
         return
     _moldura["ligada"] = True
     for nome, prioridade in (("cor", Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION - 1),
-                             ("css", Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)):
+                             ("css", Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1),
+                             # acima do colors.css que o Plasma grava na pasta da pessoa (USER)
+                             ("tema", Gtk.STYLE_PROVIDER_PRIORITY_USER + 2)):
         _moldura[nome] = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_screen(tela, _moldura[nome], prioridade)
     GObject.add_emission_hook(Gtk.Window, "realize", _ao_realizar)
@@ -315,9 +445,8 @@ def css_destaque(classe, cor):
 def _aplicar_cores(janela, classe, provedor):
     tela = Gdk.Screen.get_default()
     Gtk.StyleContext.remove_provider_for_screen(tela, provedor)
-    cfg = ler()
     css = b""
-    if cfg["cores"] == "plasma":
+    if _plasma_vale():
         css += css_plasma(classe)
     cor = cor_escolhida()
     if cor:
@@ -332,9 +461,8 @@ def _aplicar_cores(janela, classe, provedor):
 # escolhido e, perto da borda da tela ou com o Wayland limitando a posição, fica cortada com setinhas
 # de rolagem. Com wrap_width a lista abre embaixo do campo, inteira, como num menu normal.
 # Os menus são janelas à parte (não herdam a classe da janela do app): CSS para a tela toda do app,
-# com as cores @gm_* do jeito do app: "escuro" (Segurança, Jogos, Boas-vindas, Teclado: sempre marinho),
-# "motor" (Layout, Update: claro/escuro do sistema pelo gurim_motor); "Usar tema do sistema" e "Cor de
-# destaque do sistema" valem por cima dos dois.
+# com as cores @gm_* do jeito do app: sempre a partir do fundo que o app tem na hora (@gurim_fundo).
+# "Usar tema do sistema" e "Cor de destaque do sistema" valem por cima.
 CSS_MENUS = b"""
 window.popup, window.popup decoration { background-color: transparent; box-shadow: none; border-radius: 8px; }
 menu, .menu, .context-menu {
@@ -375,28 +503,34 @@ scale slider { background-image: none; background-color: @gm_texto; border: none
 check, radio { background-image: none; background-color: alpha(@gm_texto, 0.06); border: 1px solid @gm_borda;
     color: @gm_texto; box-shadow: none; }
 check:checked, radio:checked { background-color: @gm_destaque; border-color: @gm_destaque; color: @gm_sobre; }
+.dim-label { opacity: 0.80; }
+/* sem foco, o Breeze trocava a cor do texto: a letra escura de um botao colorido ficava branca */
+label:backdrop { color: inherit; }
+headerbar .subtitle { opacity: 1; }
 """
-_menus = {"ligado": False, "modo": "escuro", "cores": None}
+_menus = {"ligado": False, "modo": "escuro", "cores": None, "tem_claro": False}
 
 
 def _css_cores_menus():
-    cfg = ler()
-    if cfg["cores"] == "plasma":
+    plasma, escuro = _plasma_vale(), _fundo_escuro()
+    if plasma:
         c = {"fundo": "@theme_bg_color", "texto": "@theme_fg_color", "borda": "alpha(@theme_fg_color, 0.18)",
-             "linha": "alpha(@theme_fg_color, 0.10)", "fraco": "alpha(@theme_fg_color, 0.50)",
-             "destaque": "@theme_selected_bg_color"}
-    elif _menus["modo"] == "motor":
-        c = {"fundo": "@m_opaco", "texto": "@m_texto", "borda": "@m_linha2", "linha": "@m_linha",
-             "fraco": "@m_fraco", "destaque": "@m_destaque"}
+             "linha": "alpha(@theme_fg_color, 0.10)", "fraco": "alpha(@theme_fg_color, 0.65)",
+             "destaque": "@theme_selected_bg_color", "sobre": "@theme_selected_fg_color"}
+    elif escuro:
+        c = {"fundo": _fundo_do_app(), "texto": "#e8ecf6", "borda": "alpha(white, 0.18)",
+             "linha": "alpha(white, 0.09)", "fraco": "alpha(#e8ecf6, 0.55)", "destaque": "#F6B800",
+             "sobre": "#0c1a42"}
     else:
-        c = {"fundo": "#0a1430", "texto": "#e8ecf6", "borda": "alpha(white, 0.18)", "linha": "alpha(white, 0.09)",
-             "fraco": "alpha(#e8ecf6, 0.50)", "destaque": "#F6B800"}
+        c = {"fundo": _fundo_do_app(), "texto": "#0c1a42", "borda": "alpha(#0c1a42, 0.22)",
+             "linha": "alpha(#0c1a42, 0.11)", "fraco": "alpha(#0c1a42, 0.65)", "destaque": "#1F3F8F",
+             "sobre": "#ffffff"}
     cor = cor_escolhida()
     if cor:
-        c["destaque"] = cor
-    c["sobre"] = texto_sobre(cor) if cor else "@theme_selected_fg_color" if cfg["cores"] == "plasma" else \
-        "@m_sobre_destaque" if _menus["modo"] == "motor" else "#0c1a42"
-    return "".join(f"@define-color gm_{k} {v};\n" for k, v in c.items()).encode()
+        c["destaque"], c["sobre"] = cor, texto_sobre(cor)
+    # a dica dentro dos campos vazios tem nome próprio no GTK
+    return ("".join(f"@define-color gm_{k} {v};\n" for k, v in c.items()) +
+            "@define-color placeholder_text_color @gm_fraco;\n").encode()
 
 
 def _recarregar_menus():
@@ -434,6 +568,8 @@ def _ligar_menus(modo):
         return
     _menus["ligado"] = True
     _menus["modo"] = modo
+    # a Loja usa o motor por conta própria: quem o carregou sabe desenhar no claro
+    _menus["tem_claro"] = modo == "motor" or "gurim_motor" in sys.modules
     tela = Gdk.Screen.get_default()
     if modo == "motor":
         try:
@@ -469,8 +605,8 @@ def _vigiar():
     def agora():
         espera[0] = 0
         recarregar_cores()
-        # o KWin leva um instante para ligar ou desligar o desfoque
-        GLib.timeout_add(1500, _aplicar_moldura)
+        # o KWin leva um instante para ligar ou desligar o desfoque, e o portal para saber do tema novo
+        GLib.timeout_add(1500, recarregar_cores)
         return False
 
     def mudou(*_):
@@ -522,6 +658,7 @@ def adicionar(janela, conteudo):
 
 
 def recarregar_cores():
+    _sistema["escuro"] = None
     for janela, classe, provedor in _janelas:
         _aplicar_cores(janela, classe, provedor)
     _recarregar_menus()

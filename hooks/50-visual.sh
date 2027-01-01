@@ -1,6 +1,5 @@
 # Executado dentro do chroot. Visual do Gurim OS no KDE Plasma: ícones MacTahoe
-# (sem a maçã), menu Andromeda, layouts (Gurim Mac, Mac com Plank, Gurim 11),
-# Plank, Konsole, menus do Dolphin e apps padrão.
+# (sem a maçã), menu Andromeda, layouts (Gurim Mac, Gurim 11), Konsole, menus do Dolphin e apps padrão.
 export DEBIAN_FRONTEND=noninteractive
 T=/tmp/gurim/terceiros
 LOGO=/usr/share/icons/hicolor/scalable/apps/gurim-logo.svg
@@ -139,19 +138,6 @@ if [[ -f $U ]]; then
     grep -q 'layer.enabled: false   // Gurim' "$U" || echo "aviso: brilho dos monitores não desligado (QML mudou)"
 fi
 
-# ------------------------------------------------------------ Plank (layout "Gurim Mac com Plank", X11)
-L=/etc/skel/.config/plank/dock1/launchers
-rm -rf "$L"; mkdir -p "$L"
-for app in io.github.gurim.Files lume-store io.github.gurim.Terminal gurim-gpu gurim-jogos io.github.gurim.Captura systemsettings; do
-    [[ -f /usr/share/applications/$app.desktop ]] \
-        || { echo "aviso: $app.desktop não existe, fica fora do Dock"; continue; }
-    printf '[PlankDockItemPreferences]\nLauncher=file:///usr/share/applications/%s.desktop\n' "$app" > "$L/$app.dockitem"
-done
-printf '[PlankDockItemPreferences]\nLauncher=docklet://trash\n' > "$L/trash.dockitem"
-# Plank visível na sessão X11 e escondido na Wayland: o atalho do sistema fica com um NoDisplay=false só
-# (antes tinha true e false juntos) e /etc/xdg/plasma-workspace/env/gurim-plank.sh esconde na Wayland.
-[[ -f /usr/share/applications/plank.desktop ]] && { desviar /usr/share/applications/plank.desktop; \
-    sed -i '/^NoDisplay=/d; /^\[Desktop Entry\]/a NoDisplay=false' /usr/share/applications/plank.desktop; }
 dconf update
 
 # ------------------------------------------------------------ atualizações: um lugar só (Gurim Update)

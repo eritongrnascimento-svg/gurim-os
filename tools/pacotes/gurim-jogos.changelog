@@ -1,0 +1,7 @@
+gurim-jogos (1.2.0) stable; urgency=medium
+
+  * Modo jogo automático: dá prioridade ao jogo enquanto ele está aberto e
+    desfaz tudo ao fechar.
+  * Ajustes, desempenho e jogos cadastrados na mesma página.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 01 Jan 2027 02:30:00 -0300

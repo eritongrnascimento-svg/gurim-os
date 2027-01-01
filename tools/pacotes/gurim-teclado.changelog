@@ -1,0 +1,6 @@
+gurim-teclado (1.1.0) stable; urgency=medium
+
+  * A página Teclado virtual agora cuida do Gurim Teclado Virtual, feito para
+    o Gurim OS, no lugar do Onboard.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 01 Jan 2027 02:30:00 -0300

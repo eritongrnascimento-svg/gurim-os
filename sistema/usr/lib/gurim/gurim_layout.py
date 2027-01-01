@@ -3,7 +3,7 @@ pelo gurim-layout e pelo Gurim Welcome).
 
 Layouts:
   mac    Gurim Mac: barra no topo + Dock (painel flutuante do Plasma; Wayland e X11)
-  plank  Gurim Mac com Plank: barra no topo + Plank (só na sessão X11)
+  plank  Gurim Mac com Plank: só em quem ainda tem o Plank instalado (saiu da imagem na 0.5.7)
   11     Gurim 11: barra embaixo com os ícones no centro, estilo Windows 11
 
 Os painéis são montados pelo modelo /usr/share/plasma/layout-templates/org.gurim.desktop,
@@ -24,6 +24,8 @@ LAYOUTS = {
     "plank": ("Gurim Mac com Plank", "Barra no topo com o menu Andromeda e o Dock Plank (só na sessão X11)"),
     "11": ("Gurim 11", "Barra flutuante embaixo, ícones no centro e menu de apps centralizado"),
 }
+if shutil.which("plank") is None:   # sem ele, quem usava esse layout passa ao Gurim Mac (acertar_sessao)
+    del LAYOUTS["plank"]
 ULTIMA_SAIDA = ""
 LADO_PADRAO = {"mac": "esquerda", "plank": "esquerda", "11": "direita"}
 FUNDO = "/usr/share/backgrounds/gurim/gurim-mata.jpg"
@@ -105,8 +107,9 @@ for _layout in ILHA_LAYOUT:
 
 
 def com_ilha():
-    """A Ilha instalada e não desligada pelo usuário ([Ilha] Ligada=false no gurimrc)."""
-    return shutil.which("ilha") is not None and ler("Ilha", "Ligada", "true") != "false"
+    """A Ilha instalada e não desligada pelo usuário ([Ilha] Ligada=false no gurimrc). Ela só existe na
+    Wayland: na sessão X11 valem os painéis do Plasma, com o mesmo layout."""
+    return ilha_instalada() and ler("Ilha", "Ligada", "true") != "false"
 
 
 def gravar_ilharc(valores):
@@ -288,7 +291,8 @@ def definir_menu_central(ligar):
 
 
 def ilha_instalada():
-    return shutil.which("ilha") is not None
+    """Instalada e com como rodar: na sessão X11 ela não abre."""
+    return shutil.which("ilha") is not None and not sessao_x11()
 
 
 def visual_atual():
@@ -409,7 +413,8 @@ def definir_visual(visual, layout=None, restaurar=False):
     if visual not in ("shell", "plasma"):
         return False, f"visual desconhecido: {visual}"
     if visual == "shell" and not ilha_instalada():
-        return False, "A Gurim Shell não está instalada."
+        return False, ("A Gurim Shell só funciona na sessão Wayland." if sessao_x11()
+                       else "A Gurim Shell não está instalada.")
     escolhido = layout
     layout = atual()
     # Os painéis do Plasma de agora ficam guardados para a volta (a dock da Shell os tira).
@@ -1102,6 +1107,45 @@ def _aplicar_padrao(layout):
     _reaplicar_botoes(layout)
     plank(layout == "plank")
     return True, f"Layout {LAYOUTS[layout][0]} aplicado."
+
+
+@_uma_troca_por_vez
+def acertar_sessao():
+    """A cada login no Plasma. A Ilha (Wayland) e os painéis do Plasma (X11) fazem o mesmo layout, e a
+    pessoa pode alternar entre as duas sessões: no X11 os painéis entram; na Wayland os que o X11 pôs
+    saem, guardados com os ajustes dela. Devolve (ok, mensagem)."""
+    layout = atual()
+    if ler("Layout", "Atual", "mac") not in LAYOUTS:     # o layout do Plank, sem o Plank
+        gravar("Layout", "Atual", layout)
+        if not com_ilha():
+            _marcar_troca(True)
+            try:
+                return _aplicar_padrao(layout)
+            finally:
+                _marcar_troca(False)
+    if sessao_x11():
+        if shutil.which("ilha") is None or ler("Ilha", "Ligada", "true") == "false" or _tem_paineis(CONFIG):
+            return True, "Painéis do Plasma no lugar."
+        _marcar_troca(True)
+        try:
+            ok, msg = restaurar_estado(layout) if tem_estado(layout) else _aplicar_padrao(layout)
+        finally:
+            _marcar_troca(False)
+        if ok:
+            gravar("Layout", "PaineisX11", "true")
+        return ok, msg
+    if ler("Layout", "PaineisX11") == "true" and com_ilha():
+        salvar_estado(layout)
+        nova = ler("Layout", "IlhaPorMontar") == "true"
+        if nova:
+            ok, msg = _aplicar_ilha(layout)
+            if not ok:
+                return ok, msg
+        else:
+            _tirar_paineis_do_plasma()
+        gravar("Layout", "PaineisX11", "false")
+        gravar("Layout", "IlhaPorMontar", "false")
+    return True, "Sessão conferida."
 
 
 def depois_do_plasma(layout):

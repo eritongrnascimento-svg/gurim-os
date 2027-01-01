@@ -61,6 +61,18 @@ done
 [[ -x /usr/lib/gurim/calamares/desktop ]] || { echo "ERRO: falta o roteiro da escolha"; exit 1; }
 [[ -e /usr/bin/gurim-desktop-manager ]] || echo "AVISO: o instalador cita o Desktop Manager e ele não está na imagem"
 
+# A live abre no Gurim Desktop: o 15autologin do casper escreve sempre "plasma.desktop" no /etc/sddm.conf
+S=/usr/share/initramfs-tools/scripts/casper-bottom/48gurim_sessao
+cat > "$S" <<'EOF'
+#!/bin/sh
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case $1 in prereqs) prereqs; exit 0 ;; esac
+[ ! -f /root/usr/share/wayland-sessions/gurim-desktop.desktop ] || [ ! -f /root/etc/sddm.conf ] \
+    || sed -i 's/^Session=.*/Session=gurim-desktop.desktop/' /root/etc/sddm.conf
+EOF
+chmod 755 "$S"
+
 # Confere a sequência: todo módulo de exec precisa existir nesta versão do Calamares
 M=/usr/lib/x86_64-linux-gnu/calamares/modules
 for mod in $(sed -n '/^- exec:/,/^- show:/p' /etc/calamares/settings.conf | sed -n 's/^  - \([a-z]*\).*/\1/p'); do

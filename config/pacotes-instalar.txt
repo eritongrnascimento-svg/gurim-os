@@ -52,8 +52,7 @@ appmenu-gtk3-module
 kio-extras
 ffmpegthumbs
 kdegraphics-thumbnailers
-okular
-gwenview
+# okular e gwenview saíram na 0.5.7: Gurim PDF, Leitor e Fotos fazem o papel (pacotes-remover.txt)
 # kate saiu na 0.5.4: o Gurim Bloco de Notas faz o papel (está em pacotes-remover.txt)
 breeze-icon-theme
 # sem este os apps Qt/KDE não desenham ícones SVG (o Dolphin ficava sem ícones)
@@ -136,8 +135,7 @@ webp
 ffmpegthumbnailer
 libimage-exiftool-perl
 
-# --- Plank (layout "Gurim Mac com Plank", só na sessão X11) e fontes do visual
-plank
+# --- fontes do visual (o Plank saiu na 0.5.7: no X11 entra o painel do Plasma)
 fonts-inter
 fonts-jetbrains-mono
 
