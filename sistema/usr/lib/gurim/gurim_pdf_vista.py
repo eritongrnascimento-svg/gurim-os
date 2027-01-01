@@ -850,7 +850,16 @@ def destino_do_link(doc, acao):
         if dest is None:
             return None
         if dest.type == Poppler.DestType.NAMED:
-            dest = doc.find_dest(dest.named_dest)
+            try:
+                nome = dest.named_dest
+            except UnicodeDecodeError as e:      # nome em UTF-16 ou Latin-1
+                achado = D.destino_por_bytes(doc, e.object)
+                if achado is None:
+                    return None
+                pagina, topo = achado
+                _w, h = doc.get_page(pagina).get_size()
+                return ("pagina", pagina, 0.0 if topo is None else max(0.0, h - topo))
+            dest = doc.find_dest(nome)
             if dest is None:
                 return None
         pagina = max(0, dest.page_num - 1)
@@ -860,7 +869,14 @@ def destino_do_link(doc, acao):
             y = max(0.0, h - dest.top)
         return ("pagina", pagina, y)
     if t == Poppler.ActionType.URI:
-        return ("uri", acao.uri.uri)
+        try:
+            return ("uri", acao.uri.uri)
+        except UnicodeDecodeError as e:
+            texto = D.texto_de_bytes(e.object)     # em UTF-16 o Poppler corta no primeiro byte zero
+            return ("uri", texto) if texto else None
     if t == Poppler.ActionType.NAMED:
-        return ("nomeada", acao.named.named_dest)
+        try:
+            return ("nomeada", acao.named.named_dest)
+        except UnicodeDecodeError:
+            return None
     return None

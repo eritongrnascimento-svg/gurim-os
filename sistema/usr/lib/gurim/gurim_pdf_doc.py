@@ -41,7 +41,58 @@ def uri(caminho):
 
 def abrir_poppler(caminho, senha=None):
     """Poppler.Document; GLib.Error com Poppler.Error.ENCRYPTED se faltar a senha."""
-    return Poppler.Document.new_from_file(uri(caminho), senha or None)
+    doc = Poppler.Document.new_from_file(uri(caminho), senha or None)
+    if doc is not None:
+        doc.caminho, doc.destinos = caminho, None      # para `destino_por_bytes`
+    return doc
+
+
+def texto_de_bytes(b):
+    """Texto de um PDF que não veio em UTF-8: UTF-16 com BOM ou Latin-1."""
+    for bom, cod in ((b"\xfe\xff", "utf-16-be"), (b"\xff\xfe", "utf-16-le")):
+        if b.startswith(bom):
+            return b[2:].decode(cod, "replace")
+    return b.decode("latin-1")
+
+
+def _sem_escape(b):
+    """O Poppler entrega o nome do destino com o byte zero escrito como \\0 e a barra como \\\\."""
+    return re.sub(rb"\\(.)", lambda m: b"\0" if m[1] == b"0" else m[1], b, flags=re.S)
+
+
+def _destinos(caminho):
+    """{nome em bytes: (índice da página, topo em pontos ou None)} dos destinos com nome do PDF."""
+    pk, saida = _pk(), {}
+    with pk.open(caminho) as pdf:
+        paginas = {p.obj.objgen: i for i, p in enumerate(pdf.pages)}
+        fila, vistos = [pdf.Root.Names.Dests], set()
+        while fila:
+            no = fila.pop()
+            if no.objgen != (0, 0):
+                if no.objgen in vistos:
+                    continue
+                vistos.add(no.objgen)
+            fila.extend(no.get("/Kids", []))
+            nomes = list(no.get("/Names", []))
+            for nome, d in zip(nomes[::2], nomes[1::2]):
+                try:
+                    d = d.D if isinstance(d, pk.Dictionary) else d
+                    onde = {"/XYZ": 3, "/FitH": 2, "/FitBH": 2, "/FitR": 5}.get(str(d[1]))
+                    topo = d[onde] if onde and len(d) > onde else None
+                    saida[bytes(nome)] = (paginas[d[0].objgen], None if topo is None else float(topo))
+                except (KeyError, ValueError, TypeError, AttributeError, IndexError):
+                    continue
+    return saida
+
+
+def destino_por_bytes(doc, nome):
+    """Procura um destino cujo nome não é UTF-8 (o PyGObject não consegue passá-lo ao Poppler)."""
+    if doc.destinos is None:
+        try:
+            doc.destinos = _destinos(doc.caminho)
+        except Exception:  # noqa: BLE001 - arquivo fora do padrão: o link só não leva a lugar nenhum
+            doc.destinos = {}
+    return doc.destinos.get(_sem_escape(nome))
 
 
 def precisa_senha(erro):
