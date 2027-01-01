@@ -41,7 +41,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSAO = "1.4.6"
+VERSAO = "1.4.7"
 RECURSOS = ["arquivos", "caixa", "esperar", "comandos", "ia", "webcam"]
 ESPERA_MAX = 55
 _novidade_caixa = threading.Condition()
@@ -210,7 +210,7 @@ def parear(aparelho: str, nome: str, prova_recebida: str, imp: str) -> dict | No
         p = _ler_json("pareamento.json", None)
         if not p or p.get("expira", 0) <= time.time() or p.get("tentativas", 0) >= TENTATIVAS_CODIGO:
             return None
-        if not hmac.compare_digest(prova(p["codigo"], imp, aparelho), prova_recebida or ""):
+        if not hmac.compare_digest(prova(p["codigo"], imp, aparelho).encode(), (prova_recebida or "").encode("utf-8", "replace")):
             p["tentativas"] = p.get("tentativas", 0) + 1
             _gravar_json("pareamento.json", p)
             return None
@@ -336,8 +336,12 @@ class Pedido(BaseHTTPRequestHandler):
         self._json(codigo, {"erro": msg})
 
     def _corpo_json(self, maximo=4096) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
         if n <= 0 or n > maximo:
+            self.close_connection = True      # o corpo ficou sem ler
             return {}
         try:
             d = json.loads(self.rfile.read(n))
@@ -477,10 +481,10 @@ class Pedido(BaseHTTPRequestHandler):
         if n < 0 or shutil.disk_usage(pasta).free - n < 512 * 1024 * 1024:
             return self._erro(507, "O computador está sem espaço para esse arquivo.")
         alvo = nome_livre(pasta, nome_seguro(r[2]))
-        parte = alvo.with_name(alvo.name + ".parte")
+        parte = pasta / f".{secrets.token_hex(8)}.parte"     # nome sorteado: ninguém deixa um atalho esperando
         faltam = n
         try:
-            with open(parte, "wb") as f:
+            with open(parte, "xb") as f:
                 while faltam:
                     bloco = self.rfile.read(min(BLOCO, faltam))
                     if not bloco:
