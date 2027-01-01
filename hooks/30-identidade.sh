@@ -182,6 +182,10 @@ gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true
 # no tema claro e images_dark/ no escuro (opção "com base no estilo do Plasma", a padrão).
 # <nome>-retrato.jpg entra no mesmo pacote (o Plasma escolhe pela proporção da tela: monitor em pé).
 # Nome na lista: nomes.txt (sem ele, o nome do arquivo). Gurim-Dinamico vem pronto de sistema/.
+# Peça da luz noturna do Gurim Desktop: funciona por baixo, sem ícone no menu
+for D in /usr/share/applications/gammastep.desktop /usr/share/applications/gammastep-indicator.desktop; do
+    [[ ! -f $D ]] || grep -q '^NoDisplay=true' "$D" || sed -i '/^\[Desktop Entry\]/a NoDisplay=true' "$D"
+done
 # O Plank saiu na 0.5.7: a base 0.5.6 ainda traz os arquivos que o Gurim punha em volta dele
 if ! dpkg-query -W -f='${db:Status-Abbrev}' plank 2>/dev/null | grep -q '^ii'; then
     orig=$(dpkg-divert --truename /usr/share/applications/plank.desktop)

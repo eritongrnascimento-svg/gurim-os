@@ -32,7 +32,7 @@ sem_x=$( { grep -rhoE '^(ExecStart|ExecStartPre|ExecStartPost|ExecStop|ExecStopP
          | sort -u | while read -r p; do if [[ -f $p && ! -x $p ]]; then echo "$p"; fi; done )
 if [[ -n $sem_x ]]; then echo "ERRO: programas sem permissão de execução:"; echo "$sem_x"; exit 1; fi
 # Files e Terminal são os padrões desde a 0.5.7; Dolphin e Konsole não voltam por dependência
-for p in gurim-files gurim-terminal gurim-notepad gurim-notes gurim-safe gurim-desktop gurim-login gurim-pin gurim-familia gurim-teclado-virtual gurim-leitor-tela gurim-voz gurim-voz-faber; do dpkg -s "$p" >/dev/null 2>&1 || { echo "ERRO: falta $p na imagem"; exit 1; }; done
+for p in gurim-files gurim-terminal gurim-notepad gurim-notes gurim-safe gurim-desktop gurim-login gurim-pin gurim-familia gurim-teclado-virtual gurim-leitor-tela gurim-voz gurim-voz-faber gammastep ddcutil; do dpkg -s "$p" >/dev/null 2>&1 || { echo "ERRO: falta $p na imagem"; exit 1; }; done
 for f in /usr/share/applications/plank.desktop /usr/bin/gurim-dock /etc/xdg/autostart/gurim-dock.desktop /etc/skel/.config/plank /etc/dconf/db/gurim.d/10-plank; do
     [[ ! -e $f ]] || { echo "ERRO: resto do Plank na imagem: $f" >&2; exit 1; }
 done

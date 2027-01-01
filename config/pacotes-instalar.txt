@@ -217,3 +217,7 @@ gir1.2-gtklayershell-0.1
 
 # Gurim Câmera: o módulo da câmera virtual (v4l2loopback) do kernel da ISO já vem na base. O meta
 # linux-modules-v4l2loopback-generic NÃO entra: ele puxa um kernel novo e fura a trava do kernel (hook 20).
+
+# Gurim Desktop: luz noturna e brilho de monitor externo. São recomendados por ele, e a imagem não instala recomendados.
+gammastep
+ddcutil
