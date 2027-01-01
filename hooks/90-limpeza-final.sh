@@ -70,4 +70,9 @@ else
 fi
 # Originais de /etc desta versão: na próxima troca, o Gurim Update sabe o que a pessoa mudou
 python3 -I /usr/lib/gurim/gurim_preservar.py base / /usr/share/gurim/update/originais-desta-versao.gz
+# Sem estas marcas o systemd acha que /usr acabou de ser atualizado e refaz o índice de bibliotecas em toda partida
+# da sessão ao vivo (25 s a mais numa VM). Tem de ser o último passo: a data é a de /usr.
+ldconfig
+for m in /etc/.updated /var/.updated; do touch -r /usr "$m"; done
+[[ -s /etc/ld.so.cache && ! /usr -nt /etc/.updated && ! /usr -nt /var/.updated ]] || { echo "ERRO: a live refaria o índice de bibliotecas ao ligar"; exit 1; }
 echo "Limpeza concluída."
