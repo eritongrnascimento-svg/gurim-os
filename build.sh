@@ -290,6 +290,12 @@ aplicar_overlay() {
     local uuid
     uuid=$(grep -oPm1 'uuid=\K[0-9a-f-]{36}' "$ORIGINAL/grub.cfg") || erro "uuid do casper não encontrado"
     rsync -r --no-perms --no-owner --no-group "$PROJETO/iso-overlay/" "$ISO_DIR/"
+    # Nome que os programas de criar pendrive mostram: vinha "Linux Mint" da base. O casper lê a 1ª palavra, sem espaço.
+    local nome; nome="Gurim-OS $(cat "$PROJETO/VERSION") \"$(awk '{print $NF}' "$PROJETO/NOME")\" - Release amd64"
+    echo "$nome" > "$ISO_DIR/.disk/info"
+    sed -i "s|^#define DISKNAME .*|#define DISKNAME  $nome|" "$ISO_DIR/.disk/README.diskdefines"
+    echo "https://gurimos.cloud" > "$ISO_DIR/.disk/release_notes_url"
+    rm -f "$ISO_DIR/.disk/mint_iso" "$ISO_DIR/.disk/mkisofs"
     local titulo=$VERSAO
     [[ -s $PROJETO/NOME ]] && titulo=$(tr -d '\r\n' < "$PROJETO/NOME")
     sed -i "s/@UUID@/$uuid/g; s/@VERSAO@/$titulo/g" "$ISO_DIR/boot/grub/grub.cfg"
