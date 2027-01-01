@@ -136,6 +136,8 @@ for d in etc/calamares usr/share/calamares usr/lib/gurim/calamares; do
     [[ -d $ROOT/$d ]] && find "$ROOT/$d" -depth -delete
 done
 rm -f "$ROOT/usr/bin/gurim-instalar" "$ROOT/usr/lib/gurim/gurim-live-tela" \
+      "$ROOT/usr/share/applications/gurim-instalar.desktop" "$ROOT/usr/lib/gurim/gurim-live-atalho" \
+      "$ROOT/etc/xdg/autostart/gurim-live-atalho.desktop" \
       "$ROOT/etc/apt/sources.list.d/cdrom.sources" "$ROOT/etc/apt/sources.list.d/cdrom.list"
 sed -i '/^deb cdrom:/d' "$ROOT/etc/apt/sources.list" 2>/dev/null || true
 

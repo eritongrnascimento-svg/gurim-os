@@ -7,6 +7,8 @@ fi
 if pgrep -x calamares >/dev/null; then
     exit 0   # já aberto
 fi
+# Aberto pelo atalho ou pelo menu, o botão animado da live ficaria por cima do instalador.
+pkill -u "$(id -u)" -f '(^|/)gurim-instalar-live$' 2>/dev/null
 if command -v calamares >/dev/null && [[ -f /etc/calamares/settings.conf ]]; then
     # Usuário live tem sudo sem senha. O sudo-rs ignora o -E: o que o instalador precisa vai pelo env.
     ambiente=(QT_QPA_PLATFORMTHEME=kde)
