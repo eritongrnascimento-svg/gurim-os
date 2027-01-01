@@ -179,8 +179,8 @@ etapa_chroot() {
 etapa_empacotar() {
     # Trava: nunca gerar uma ISO sem o desktop (a 0.3-alfa saiu sem o Plasma e o build "passou")
     local p faltam=()
-    for p in plasma-desktop plasma-workspace kwin-wayland sddm dolphin konsole systemsettings \
-             gurim-captura plasma-nm plasma-pa xdg-desktop-portal-kde calamares gstreamer1.0-gtk3; do
+    for p in plasma-desktop plasma-workspace kwin-wayland sddm gurim-desktop gurim-login gurim-pin ilha \
+             gurim-files gurim-terminal gurim-update gurim-comum libpam-kwallet5 systemsettings gurim-captura plasma-nm plasma-pa xdg-desktop-portal-kde calamares gstreamer1.0-gtk3; do
         chroot "$ROOTFS" dpkg -s "$p" > /dev/null 2>&1 || faltam+=("$p")
     done
     (( ${#faltam[@]} == 0 )) || erro "Faltam pacotes essenciais no sistema: ${faltam[*]}"
