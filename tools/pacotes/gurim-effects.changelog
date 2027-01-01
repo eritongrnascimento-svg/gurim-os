@@ -1,3 +1,13 @@
+gurim-effects (0.2.8-1) stable; urgency=medium
+
+  * Zumbido da rede elétrica: o corte antigo ficava apitando em 120 Hz depois
+    de cada palavra. O novo aprende o zumbido nas pausas e o subtrai, com os
+    múltiplos até 4 kHz.
+  * Chiado: o ruído constante do microfone é reduzido antes da limpeza por IA,
+    que soltava chiado cru quando a fala começava.
+
+ -- Gurim OS <contato@gurimos.cloud>  Thu, 31 Dec 2026 22:00:00 -0300
+
 gurim-effects (0.2.7-1) stable; urgency=medium
 
   * O aplicativo fica claro ou escuro junto com o sistema, na hora. A opção

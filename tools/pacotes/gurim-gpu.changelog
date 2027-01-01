@@ -1,3 +1,14 @@
+gurim-gpu (1.0.0+gurim7) stable; urgency=medium
+
+  * Janela nova: menu por assunto com ícones, leituras principais maiores com
+    gráfico, e os controles separados em abas.
+  * Os botões da janela ficam do lado escolhido no Layout, e o acabamento
+    vidro desfoca o que está atrás. Claro, escuro, cor e acabamento mudam na
+    hora.
+  * A janela usa menos processador.
+
+ -- Gurim OS <contato@gurimos.cloud>  Thu, 31 Dec 2026 22:00:00 -0300
+
 gurim-gpu (1.0.0+gurim6) stable; urgency=high
 
   * Segurança: ao levar o contador de FPS aos lançadores em Flatpak, o programa

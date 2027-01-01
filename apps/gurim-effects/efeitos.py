@@ -184,7 +184,7 @@ class Painel(Gtk.Box,Recursos):
         card=por(mic,caixa(True),"vidro")
         texto(card,"02   /   ZUMBIDO ELÉTRICO","mono")
         self.redes=opcoes(card,["Desligado","60 Hz","50 Hz"],lambda s:setattr(self,"rede",0 if s=="Desligado" else int(s[:2])))
-        texto(card,"Use 60 Hz para a rede brasileira. O filtro reduz o zumbido e seus quatro primeiros harmônicos.","nota")
+        texto(card,"Use 60 Hz para a rede brasileira. O filtro aprende o zumbido nas pausas da fala e tira também os múltiplos, até 4 kHz.","nota")
         card=por(mic,caixa(True),"vidro")
         texto(card,"03   /   VOZ","mono")
         linha=por(card,caixa())

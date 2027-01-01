@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := all
 
-libgurim.so: dinamica.c loudness.inc deep_vigia.inc deep_voz.inc gate_voz.inc
+libgurim.so: dinamica.c loudness.inc deep_vigia.inc deep_voz.inc gate_voz.inc zumbido.inc chiado.inc
 	$(CC) -O3 -Wall -Wextra -fPIC -shared -o $@ $< -lm -ldl -lpthread
 
 gurim-pipewire: gurim-pipewire.c df_sono.c

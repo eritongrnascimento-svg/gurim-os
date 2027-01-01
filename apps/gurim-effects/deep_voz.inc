@@ -6,7 +6,8 @@
    - com "Voice Gate" em 1, fechar a saída sem voz, seja qual for a altura do ruído.
    A detecção usa a entrada, e a saída sai pelo menos 20 ms depois: a porta abre antes da fala. */
 enum {
-    DV_ENTRADA, DV_SAIDA, DV_GATE = VIGIA_PORTAS, DV_PORTAS,
+    DV_ENTRADA, DV_SAIDA, DV_GATE = VIGIA_PORTAS, DV_CHIADO, DV_PORTAS,
+    DV_BLOCO = 8192,      /* maior bloco do PipeWire */
     DV_SEGURA = 35,       /* 350 ms abertos depois da última voz */
     DV_COCHILO = 250      /* 2,5 s sem voz: o DeepFilterNet para */
 };
@@ -15,20 +16,22 @@ typedef struct {
     void *biblioteca;
     Vigia v;
     RnCanal *detector;
-    const float *entrada, *gate;
+    Chiado *chiado;
+    const float *entrada, *gate, *reducao;
+    float limpo[DV_BLOCO];     /* entrada do DeepFilterNet, já sem o ruído constante */
     float *saida;
     float ganho, abrir, fechar, energia, piso;
     unsigned sem_voz, atento;
 } DeepVoz;
 
-static const int dv_tipos[] = {9, 10, 5, 5, 5, 5, 5, 5, 5};
+static const int dv_tipos[] = {9, 10, 5, 5, 5, 5, 5, 5, 5, 5};
 static const char *dv_nomes[] = {
     "In", "Out", "Attenuation Limit (dB)", "Min processing threshold (dB)",
     "Max ERB processing threshold (dB)", "Max DF processing threshold (dB)",
-    "Min Processing Buffer (frames)", "Post Filter Beta", "Voice Gate"};
+    "Min Processing Buffer (frames)", "Post Filter Beta", "Voice Gate", "Noise Reduction (dB)"};
 static const Limite dv_limites[] = {
     {0, 0, 0}, {0, 0, 0}, {0x143, 0, 100}, {0x43, -15, 35}, {0x143, -15, 35},
-    {0x143, -15, 35}, {0x43, 0, 10}, {0x43, 0, .05f}, {3, 0, 1}};
+    {0x143, -15, 35}, {0x43, 0, 10}, {0x43, 0, .05f}, {3, 0, 1}, {3, 0, 30}};
 
 static void dv_liberar(void *ptr)
 {
@@ -37,6 +40,7 @@ static void dv_liberar(void *ptr)
         vigia_liberar(&d->v);
     if (d->detector)
         rn_liberar(d->detector);
+    free(d->chiado);
     if (d->biblioteca)
         dlclose(d->biblioteca);
     free(d);
@@ -54,6 +58,7 @@ static void *dv_novo(const Plugin *descricao, U hz)
     d->fechar = 1.f - expf(-1.f / (48000 * .060f));
     d->ganho = 1.f;
     d->piso = 1.f;
+    d->chiado = chi_novo();
     d->detector = rn_novo(NULL, hz);   /* sem ele, fica só a limpeza */
     d->biblioteca = abrir_ladspa_local("libdeep_filter_ladspa.so");
     const Plugin *filtro = d->biblioteca ? deep_original(d->biblioteca) : NULL;
@@ -62,6 +67,8 @@ static void *dv_novo(const Plugin *descricao, U hz)
         d->v.estado = filtro->novo(filtro, hz);
         if (d->v.estado) {
             d->v.filtro = filtro;
+            if (d->chiado)
+                vigia_conectar(&d->v, DV_ENTRADA, d->limpo);
             return d;
         }
     }
@@ -78,7 +85,9 @@ static void dv_conectar(void *ptr, U porta, float *dados)
         d->saida = dados;
     else if (porta == DV_GATE)
         d->gate = dados;
-    if (porta < DV_GATE)
+    else if (porta == DV_CHIADO)
+        d->reducao = dados;
+    if (porta < DV_GATE && !(porta == DV_ENTRADA && d->chiado))
         vigia_conectar(&d->v, porta, dados);
 }
 
@@ -87,6 +96,8 @@ static void dv_ativar(void *ptr)
     DeepVoz *d = ptr;
     d->sem_voz = 0;
     d->ganho = 1.f;
+    if (d->chiado)
+        chi_ativar(d->chiado);
     if (d->v.filtro->ativar)
         d->v.filtro->ativar(d->v.estado);
 }
@@ -135,6 +146,13 @@ static void dv_processar(void *ptr, U n)
     DeepVoz *d = ptr;
     if (d->detector)
         dv_ouvir(d, n);
+    if (d->chiado) {   /* também cochilando: é na pausa que se aprende o ruído */
+        if (n > DV_BLOCO) {
+            memset(d->saida, 0, n * sizeof(float));
+            return;
+        }
+        chi_rodar(d->chiado, d->entrada, d->limpo, n, d->reducao ? *d->reducao : 0.f);
+    }
     if (d->sem_voz > DV_COCHILO) {
         memset(d->saida, 0, n * sizeof(float));
         d->ganho = 0.f;
