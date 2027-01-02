@@ -64,6 +64,7 @@ class Recursos:
         self.trava=TravaFisica(base,self.estado.set_text)
         self.trava.iniciar()
         self.sessao=Sessao()
+        self.quedas=[]
         self.leitor=None
         self.amostras_rede=deque(maxlen=12000)
         self.chaves={}
@@ -715,13 +716,31 @@ class Recursos:
         except (OSError,ValueError,subprocess.TimeoutExpired) as e:
             self.estado.set_text(str(e)[:130])
 
+    def recuperar_motor(self,log,codigo):
+        """O motor caiu: guarda o log e religa, até 3 vezes por minuto."""
+        try:
+            texto=log.read_text(errors="replace")
+        except OSError:
+            texto=""
+        try:
+            self.base.mkdir(parents=True,exist_ok=True)
+            escrever_atomico(self.base/"ultima-falha.log",f"{time.strftime('%F %T')} código {codigo}\n"+texto[-20000:])
+        except OSError:
+            pass
+        self.desligar(guardar=False)
+        agora=time.monotonic()
+        self.quedas=[q for q in self.quedas if agora-q<60]
+        if len(self.quedas)>=3:
+            self.estado.set_text("O motor de áudio caiu várias vezes. Efeitos desligados. "+texto[-120:])
+            return
+        self.quedas.append(agora)
+        self.ligar()
+
     def tick(self):
         s=self.sessao
         if s.proc:
             if s.proc.poll() is not None:
-                erro=s.log.read_text(errors="replace")[:120]
-                self.desligar(guardar=False)
-                self.estado.set_text("Cliente encerrado. "+erro)
+                self.recuperar_motor(s.log,s.proc.returncode)
             else:
                 if self.tempo:
                     try:

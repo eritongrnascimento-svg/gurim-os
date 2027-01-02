@@ -1,6 +1,5 @@
 #!/bin/bash
 # Gurim OS: abre o instalador (Calamares com a identidade do Gurim).
-# Se o Calamares faltar por algum motivo, cai no instalador do Mint (Btrfs pelo hook 32).
 if ! grep -qw 'boot=casper' /proc/cmdline; then
     kdialog --title "Gurim OS" --msgbox "O Gurim OS já está instalado neste computador." 2>/dev/null
     exit 0
@@ -8,8 +7,16 @@ fi
 if pgrep -x calamares >/dev/null; then
     exit 0   # já aberto
 fi
+# Aberto pelo atalho ou pelo menu, o botão animado da live ficaria por cima do instalador.
+pkill -u "$(id -u)" -f '(^|/)gurim-instalar-live$' 2>/dev/null
 if command -v calamares >/dev/null && [[ -f /etc/calamares/settings.conf ]]; then
-    # Usuário live tem sudo sem senha; -E mantém Wayland/X e o tema do Plasma.
-    exec sudo -E env QT_QPA_PLATFORMTHEME=kde calamares -D6
+    # Usuário live tem sudo sem senha. O sudo-rs ignora o -E: o que o instalador precisa vai pelo env.
+    ambiente=(QT_QPA_PLATFORMTHEME=kde)
+    # No Gurim Desktop o Xwayland recusa janelas do root (não há arquivo de autorização): abre direto no Wayland.
+    if [[ ${XDG_CURRENT_DESKTOP:-} == *Gurim* && -S ${XDG_RUNTIME_DIR:-}/${WAYLAND_DISPLAY:-nenhum} ]]; then
+        ambiente+=(WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" QT_QPA_PLATFORM=wayland)
+    fi
+    exec sudo env "${ambiente[@]}" calamares -D6
 fi
-exec live-installer
+kdialog --title "Gurim OS" --error "O instalador não foi encontrado. Grave a imagem de novo no pendrive." 2>/dev/null
+exit 1

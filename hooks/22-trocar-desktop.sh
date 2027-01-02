@@ -10,8 +10,8 @@ PADROES=(mint-meta-cinnamon 'cinnamon*' 'libcinnamon*' 'gir1.2-cinnamon*' 'muffi
          lightdm lightdm-settings slick-greeter 'lightdm-*'
          blueman network-manager-gnome touchegg mate-polkit 'mate-polkit-*'
          gnome-screenshot gnome-system-monitor)
-ESSENCIAIS=(plasma-desktop plasma-workspace kwin-wayland kwin-x11 sddm dolphin konsole
-            live-installer casper network-manager pipewire wireplumber
+ESSENCIAIS=(plasma-desktop plasma-workspace kwin-wayland kwin-x11 sddm
+            casper network-manager pipewire wireplumber
             mintsources xserver-xorg-core xwayland)
 
 instalados=$(dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' \
@@ -37,7 +37,7 @@ if (( ${#alvo[@]} )); then
     apt-get purge -s -q "${alvo[@]}" > /tmp/gurim/purge-cinnamon-sim.log 2>&1 \
         || { tail -20 /tmp/gurim/purge-cinnamon-sim.log; exit 1; }
     levaria=$(awk '/^Purg|^Remv/ {print $2}' /tmp/gurim/purge-cinnamon-sim.log | sed 's/:amd64$//' \
-        | grep -xF -f <(printf '%s\n' "${ESSENCIAIS[@]}" dolphin-plugins ffmpeg kate okular gwenview plasma-nm) || true)
+        | grep -xF -f <(printf '%s\n' "${ESSENCIAIS[@]}" ffmpeg plasma-nm) || true)
     if [[ -n $levaria ]]; then
         echo "ERRO: remover o Cinnamon levaria junto: $(tr '\n' ' ' <<<"$levaria")"
         grep -E '^(Purg|Remv)' /tmp/gurim/purge-cinnamon-sim.log | head -60
@@ -72,7 +72,7 @@ systemctl enable --force sddm.service > /dev/null 2>&1 \
 
 # Sessão padrão de quem nunca entrou: Plasma Wayland (o SDDM lembra a última escolhida)
 [[ -f /usr/share/wayland-sessions/plasma.desktop ]] || { echo "ERRO: sessão Plasma Wayland ausente"; exit 1; }
-[[ -f /usr/share/xsessions/plasmax11.desktop ]] || echo "aviso: sessão Plasma X11 ausente (o layout com Plank não vai funcionar)"
+[[ -f /usr/share/xsessions/plasmax11.desktop ]] || echo "aviso: sessão Plasma X11 ausente "
 mkdir -p /var/lib/sddm
 printf '[Last]\nSession=/usr/share/wayland-sessions/plasma.desktop\n' > /var/lib/sddm/state.conf
 chown -R sddm:sddm /var/lib/sddm 2>/dev/null || true

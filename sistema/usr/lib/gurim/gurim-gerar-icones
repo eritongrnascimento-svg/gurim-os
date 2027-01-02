@@ -44,6 +44,7 @@ TEMAS = (("Gurim-Icones", "Gurim Ícones", "MacTahoe-dark,breeze-dark,hicolor"),
          ("Gurim-Icones-Claro", "Gurim Ícones Claro", "MacTahoe-light,breeze,hicolor"))
 PRINCIPAL = TEMAS[0][0]
 MARCA = ".gurim-icones"
+SEM_DESTAQUE = ("gurim-logo",)
 PASTAS_SISTEMA = ["/usr/share/applications", "/usr/local/share/applications",
                   "/var/lib/flatpak/exports/share/applications"]
 PASTAS_USUARIO = [os.path.join(_DADOS, "applications"), os.path.join(_DADOS, "flatpak/exports/share/applications")]
@@ -330,9 +331,11 @@ def para_claro(svg):
     return HEX_RE.sub(troca, svg)
 
 
-def svg_com(pb, tamanho, fundo=FUNDO, cor_destaque=None):
+def svg_com(pb, tamanho, fundo=FUNDO, cor_destaque=None, tons=False):
     """Fundo de vidro + símbolo centralizado; marca símbolos monocromáticos para recolorir."""
     marca = f' data-gurim-accent="{cor_destaque}"' if cor_destaque else ""
+    if tons:
+        marca = ' data-gurim-tons="1"'   # desenho próprio: gurim-icones-destaque troca só os amarelos
     if isinstance(pb, str):
         miolo = pb
     else:
@@ -417,7 +420,7 @@ def receita(nome):
     return None
 
 
-def desenhar(r, variante):
+def desenhar(r, variante, nome=""):
     fundo, cor = VARIANTES[variante]
     tipo, dado = r
     if tipo in ("proprio", "gurim"):
@@ -425,7 +428,8 @@ def desenhar(r, variante):
             miolo = vidrar(dado)
         except Exception:
             return open(dado).read()
-        return svg_com(para_claro(miolo) if variante == "claro" else miolo, 0, fundo)
+        # o logotipo do Gurim (o gaturamo) guarda as cores dele
+        return svg_com(para_claro(miolo) if variante == "claro" else miolo, 0, fundo, tons=nome not in SEM_DESTAQUE)
     if tipo == "simbolo":
         forma, conteudo = dado
         if forma == "svg":
@@ -480,7 +484,7 @@ def gerar():
         os.makedirs(os.path.join(tmp, "apps", "scalable"))
         for nome, r in receitas.items():
             with open(os.path.join(tmp, "apps", "scalable", nome + ".svg"), "w") as f:
-                f.write(desenhar(r, "claro" if claro else "escuro"))
+                f.write(desenhar(r, "claro" if claro else "escuro", nome))
         rasterizar(tmp)
         open(os.path.join(tmp, MARCA), "w").close()
         with open(os.path.join(tmp, "index.theme"), "w") as f:

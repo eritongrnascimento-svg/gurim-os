@@ -3,7 +3,7 @@ name=gurim-escuro
 
 # Papel de parede padrão do Plasma = o do Gurim (sem passar pelo "Next" no primeiro login)
 [Wallpapers]
-defaultWallpaperTheme=Gurim-Mata
-defaultFileSuffix=.jpg
+defaultWallpaperTheme=Gurim-LencoisMaranhenses
+defaultFileSuffix=.png
 defaultWidth=3840
 defaultHeight=2160

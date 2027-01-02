@@ -42,7 +42,7 @@ Section: net
 Priority: optional
 Architecture: all
 Maintainer: Gurim OS <contato@gurimos.cloud>
-Depends: python3, python3-gi, gir1.2-gtk-3.0, openssl, systemd, python3-cairo, python3-cups, cups, cups-client, sane-utils, system-config-printer, skanpage, qdbus-qt6, kscreen, pulseaudio-utils, polkitd, pkexec, plasma-pa
+Depends: python3, python3-gi, gir1.2-gtk-3.0, openssl, systemd, python3-cairo, python3-cups, cups, cups-client, sane-utils, system-config-printer, skanpage, qdbus-qt6, kscreen | gurim-desktop, pulseaudio-utils, polkitd, pkexec, plasma-pa | gurim-desktop
 Recommends: libnotify-bin, ipp-usb, sane-airscan, wl-clipboard
 Installed-Size: $(du -sck "$R/usr" "$R/etc" | tail -1 | cut -f1)
 Homepage: https://gurimos.cloud

@@ -28,7 +28,6 @@ ksystemstats
 qml6-module-org-kde-ksysguard
 milou
 polkit-kde-agent-1
-libpam-kwallet5
 kde-config-screenlocker
 kde-config-gtk-style
 kde-config-flatpak
@@ -43,19 +42,18 @@ qdbus-qt6
 knighttime
 plasma-disks
 plasma-firewall
-kwalletmanager
+# a carteira guarda a chave dos Flatpaks e esta peça a abre na entrada; só o kwalletmanager saiu na 0.5.7
+libpam-kwallet5
 # partitionmanager saiu na 0.5.4: o Gurim Discos faz o papel (está em pacotes-remover.txt)
 # os menus globais (barra do topo) também nos apps GTK
 appmenu-gtk3-module
 
 # --- arquivos, terminal e visualizadores
-dolphin
+# dolphin e konsole saíram na 0.5.7: Gurim Files e Gurim Terminal fazem o papel (pacotes-remover.txt)
 kio-extras
 ffmpegthumbs
 kdegraphics-thumbnailers
-konsole
-okular
-gwenview
+# okular e gwenview saíram na 0.5.7: Gurim PDF, Leitor e Fotos fazem o papel (pacotes-remover.txt)
 # kate saiu na 0.5.4: o Gurim Bloco de Notas faz o papel (está em pacotes-remover.txt)
 breeze-icon-theme
 # sem este os apps Qt/KDE não desenham ícones SVG (o Dolphin ficava sem ícones)
@@ -68,7 +66,6 @@ fastfetch
 # --- Dolphin completo: menu de contexto com compartilhar, abrir como administrador,
 # compactar/extrair, compartilhar pasta na rede (o Samba é oferecido na primeira vez),
 # plugins (git, montar ISO), enviar para o celular
-dolphin-plugins
 kio-admin
 kio-fuse
 kdenetwork-filesharing
@@ -139,8 +136,7 @@ webp
 ffmpegthumbnailer
 libimage-exiftool-perl
 
-# --- Plank (layout "Gurim Mac com Plank", só na sessão X11) e fontes do visual
-plank
+# --- fontes do visual (o Plank saiu na 0.5.7: no X11 entra o painel do Plasma)
 fonts-inter
 fonts-jetbrains-mono
 
@@ -222,3 +218,7 @@ gir1.2-gtklayershell-0.1
 
 # Gurim Câmera: o módulo da câmera virtual (v4l2loopback) do kernel da ISO já vem na base. O meta
 # linux-modules-v4l2loopback-generic NÃO entra: ele puxa um kernel novo e fura a trava do kernel (hook 20).
+
+# Gurim Desktop: luz noturna e brilho de monitor externo. São recomendados por ele, e a imagem não instala recomendados.
+gammastep
+ddcutil

@@ -64,6 +64,7 @@ trap 'rc=$?; desmontar_chroot; exit $rc' EXIT
 
 no_chroot() {
     chroot "$ROOTFS" /usr/bin/env -i \
+        ${GURIM_ENSAIO:+GURIM_ENSAIO=1} \
         HOME=/root USER=root LOGNAME=root LANG=C.UTF-8 TERM=dumb DEBIAN_FRONTEND=noninteractive \
         INCLUIR_PLASMA_DRAWER="${INCLUIR_PLASMA_DRAWER:-1}" \
         GURIM_ILHA_LIGADA="${GURIM_ILHA_LIGADA:-1}" \
@@ -178,8 +179,8 @@ etapa_chroot() {
 etapa_empacotar() {
     # Trava: nunca gerar uma ISO sem o desktop (a 0.3-alfa saiu sem o Plasma e o build "passou")
     local p faltam=()
-    for p in plasma-desktop plasma-workspace kwin-wayland sddm dolphin konsole systemsettings \
-             gurim-captura plasma-nm plasma-pa xdg-desktop-portal-kde calamares gstreamer1.0-gtk3; do
+    for p in plasma-desktop plasma-workspace kwin-wayland sddm gurim-desktop gurim-login gurim-pin ilha \
+             gurim-files gurim-terminal gurim-update gurim-comum libpam-kwallet5 systemsettings gurim-captura plasma-nm plasma-pa xdg-desktop-portal-kde calamares gstreamer1.0-gtk3; do
         chroot "$ROOTFS" dpkg -s "$p" > /dev/null 2>&1 || faltam+=("$p")
     done
     (( ${#faltam[@]} == 0 )) || erro "Faltam pacotes essenciais no sistema: ${faltam[*]}"
@@ -289,10 +290,17 @@ aplicar_overlay() {
     local uuid
     uuid=$(grep -oPm1 'uuid=\K[0-9a-f-]{36}' "$ORIGINAL/grub.cfg") || erro "uuid do casper não encontrado"
     rsync -r --no-perms --no-owner --no-group "$PROJETO/iso-overlay/" "$ISO_DIR/"
+    # Nome que os programas de criar pendrive mostram: vinha "Linux Mint" da base. O casper lê a 1ª palavra, sem espaço.
+    local nome; nome="Gurim-OS $(cat "$PROJETO/VERSION") \"$(awk '{print $NF}' "$PROJETO/NOME")\" - Release amd64"
+    echo "$nome" > "$ISO_DIR/.disk/info"
+    sed -i "s|^#define DISKNAME .*|#define DISKNAME  $nome|" "$ISO_DIR/.disk/README.diskdefines"
+    echo "https://gurimos.cloud" > "$ISO_DIR/.disk/release_notes_url"
+    rm -f "$ISO_DIR/.disk/mint_iso" "$ISO_DIR/.disk/mkisofs"
     local titulo=$VERSAO
     [[ -s $PROJETO/NOME ]] && titulo=$(tr -d '\r\n' < "$PROJETO/NOME")
-    sed -i "s/@UUID@/$uuid/g; s/@VERSAO@/$titulo/g" \
-        "$ISO_DIR/boot/grub/grub.cfg" "$ISO_DIR/isolinux/live.cfg"
+    sed -i "s/@UUID@/$uuid/g; s/@VERSAO@/$titulo/g" "$ISO_DIR/boot/grub/grub.cfg"
+    # o isolinux (BIOS antigo) não mostra acentos
+    sed -i "s/@UUID@/$uuid/g; s/@VERSAO@/$(LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT <<< "$titulo")/g" "$ISO_DIR/isolinux/live.cfg"
     sed -i 's/\r$//' "$ISO_DIR/boot/grub/grub.cfg" "$ISO_DIR/isolinux/live.cfg" \
         "$ISO_DIR/boot/grub/themes/gurim/theme.txt"
     echo "uuid do casper: $uuid"

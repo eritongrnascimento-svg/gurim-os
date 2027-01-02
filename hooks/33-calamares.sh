@@ -39,19 +39,87 @@ if [[ -f /usr/share/backgrounds/gurim/gaturamo.png ]]; then
 else
     cp "$(ls /usr/share/backgrounds/gurim/* | head -1)" "$B/fundo.png"
 fi
-for f in branding.desc show.qml stylesheet.qss logo.png icon.png boas-vindas.png fundo.png; do
+for f in branding.desc show.qml stylesheet.qss calamares-sidebar.qml gurim-desktop.qml logo.png icon.png boas-vindas.png fundo.png; do
     [[ -s $B/$f ]] || { echo "ERRO: branding sem $f"; exit 1; }
 done
 
-# Atalho "Instalar o Gurim OS" (o add-installer-launcher do Mint copia este .desktop para a área de trabalho live)
-D=/usr/share/applications/debian-installer-launcher.desktop
-if [[ -f $D ]]; then
-    sed -i -e 's|^Exec=.*|Exec=gurim-instalar|' -e '/^TryExec=/d' "$D"
-fi
+# "Instalar o Gurim OS" no menu e na área de trabalho da live: quem fecha o botão animado precisa achar o instalador.
+# O add-installer-launcher do Mint não serve: copia um .desktop do live-installer, que saiu, e sempre para ~/Desktop.
+# No sistema instalado o "finalizar" tira os três arquivos.
+cat > /usr/share/applications/gurim-instalar.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Install Gurim OS
+Name[pt_BR]=Instalar o Gurim OS
+Comment=Install Gurim OS on this computer
+Comment[pt_BR]=Instala o Gurim OS neste computador
+Exec=gurim-instalar
+TryExec=gurim-instalar
+Icon=gurim-logo
+Terminal=false
+Categories=System;
+Keywords=instalar;instalador;install;gurim;
+EOF
+cat > /usr/lib/gurim/gurim-live-atalho <<'EOF'
+#!/bin/sh
+# Sessão ao vivo: põe o atalho do instalador na área de trabalho, na pasta que o idioma da sessão usa.
+grep -qw boot=casper /proc/cmdline || exit 0
+xdg-user-dirs-update 2>/dev/null
+d=$(xdg-user-dir DESKTOP 2>/dev/null)
+[ -n "$d" ] && [ "$d" != "$HOME" ] || d=$HOME/Desktop
+mkdir -p "$d" && install -m755 /usr/share/applications/gurim-instalar.desktop "$d/gurim-instalar.desktop"
+EOF
+cat > /etc/xdg/autostart/gurim-live-atalho.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Atalho do instalador (live)
+Exec=/usr/lib/gurim/gurim-live-atalho
+NoDisplay=true
+X-KDE-autostart-phase=1
+EOF
+chmod 644 /usr/share/applications/gurim-instalar.desktop /etc/xdg/autostart/gurim-live-atalho.desktop
+chmod 755 /usr/lib/gurim/gurim-live-atalho
+# Aviso ao desligar a live (o casper só tem o texto em inglês)
+C=/usr/sbin/casper-stop
+sed -i -e 's|^\( *MSG=\).*|\1"Retire o pendrive ou o DVD e aperte Enter."|' \
+       -e 's|^\( *MSG_FALLBACK=\).*|\1"Retire o pendrive ou o DVD e reinicie."|' "$C"
+grep -q 'MSG="Retire o pendrive' "$C" && sh -n "$C" || { echo "ERRO: não traduzi o aviso ao desligar a live"; exit 1; }
 # O Calamares não aparece sozinho no menu (só pelo atalho do Gurim)
 for d in /usr/share/applications/calamares.desktop; do
     [[ -f $d ]] && { grep -q '^NoDisplay=' "$d" || echo 'NoDisplay=true' >> "$d"; }
 done
+
+# Escolha da área de trabalho: as duas sessões precisam estar na imagem (o Gurim Desktop vem de pacotes-prontos, hook 20)
+for s in gurim-desktop plasma; do
+    [[ -f /usr/share/wayland-sessions/$s.desktop ]] || { echo "ERRO: falta a sessão $s; o instalador oferece as duas"; exit 1; }
+done
+[[ -x /usr/bin/gurim-login ]] || { echo "ERRO: falta o gurim-login"; exit 1; }
+[[ -x /usr/lib/gurim/calamares/desktop ]] || { echo "ERRO: falta o roteiro da escolha"; exit 1; }
+[[ -e /usr/bin/gurim-desktop-manager ]] || echo "AVISO: o instalador cita o Desktop Manager e ele não está na imagem"
+
+# A live abre no Gurim Desktop: o 15autologin do casper escreve sempre "plasma.desktop" no /etc/sddm.conf
+S=/usr/share/initramfs-tools/scripts/casper-bottom/48gurim_sessao
+cat > "$S" <<'EOF'
+#!/bin/sh
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case $1 in prereqs) prereqs; exit 0 ;; esac
+[ ! -f /root/usr/share/wayland-sessions/gurim-desktop.desktop ] || [ ! -f /root/etc/sddm.conf ] \
+    || sed -i 's/^Session=.*/Session=gurim-desktop.desktop/' /root/etc/sddm.conf
+# Sem bloqueio, sem apagar a tela e sem suspender: a conta da live não tem senha conhecida e a suspensão
+# pararia a instalação no meio. Fica só na pasta pessoal da live; o sistema instalado não recebe nada disto.
+c=/root/home/gurim/.config
+if [ -d /root/home/gurim ]; then
+    mkdir -p "$c"
+    printf '[Daemon]\nAutolock=false\nLockOnResume=false\n' > "$c/kscreenlockerrc"
+    for p in AC Battery LowBattery; do
+        printf '[%s][Display]\nTurnOffDisplayWhenIdle=false\n\n[%s][SuspendAndShutdown]\nAutoSuspendAction=0\n\n' $p $p
+    done > "$c/powerdevilrc"
+    chroot /root chown gurim:gurim /home/gurim/.config /home/gurim/.config/kscreenlockerrc /home/gurim/.config/powerdevilrc
+fi
+exit 0
+EOF
+chmod 755 "$S"
 
 # Confere a sequência: todo módulo de exec precisa existir nesta versão do Calamares
 M=/usr/lib/x86_64-linux-gnu/calamares/modules

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-VERSAO = "1.0.0"
+VERSAO = "1.1.0"
 
 CFG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "gurim")
 PREF = os.path.join(CFG_DIR, "teclado.json")
@@ -246,8 +246,8 @@ def janela():
             pags.add_titled(rolavel(self.pagina_luz()), "luz", "Iluminação")
             pags.add_titled(rolavel(self.pagina_jogo()), "jogo", "Modo gamer")
             pags.add_titled(rolavel(self.pagina_atalhos()), "atalhos", "Atalhos")
-            import gurim_teclado_virtual   # antes: Onboard e Preferências do Onboard no menu
-            pags.add_titled(rolavel(gurim_teclado_virtual.PainelOnboard(rotulo, botao, card)), "virtual",
+            import gurim_teclado_virtual
+            pags.add_titled(rolavel(gurim_teclado_virtual.PainelVirtual(rotulo, botao, card)), "virtual",
                             "Teclado virtual")
             sobre = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=24,
                             valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)

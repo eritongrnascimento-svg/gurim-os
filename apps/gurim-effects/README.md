@@ -4,7 +4,7 @@ Execute `./gurim-effects` nesta pasta. O atalho gurim-audio abre o mesmo program
 
 ## Primeiro uso
 
-1. Na aba Microfone, escolha um perfil de voz. Comece com Natural, sem IA. O botão 60 Hz reduz o zumbido de rede e dois harmônicos. Evite ativá-lo se não houver zumbido.
+1. Na aba Microfone, escolha um perfil de voz. Comece com Natural, sem IA. O botão 60 Hz tira o zumbido da rede elétrica e os múltiplos dele até 4 kHz. Ele aprende o zumbido nas pausas da fala.
 2. Ajuste a Saída do sistema. A resolução de 31 bandas fica no modo Avançado. Ao alternar a resolução, cada nova banda recebe o valor da frequência anterior mais próxima. Os presets de fábrica retornam a 10 bandas.
 3. Em Dispositivos, confira o microfone e a saída física. Ativar efeitos define apenas o microfone tratado como padrão temporário. O equalizador e o Loudness entram no dispositivo estéreo físico pelo DSP interno do PipeWire. Desligar restaura a entrada anterior e retira o DSP da saída.
 4. O Volume global do microfone controla o nível final da entrada tratada. Em Ajustes, abra Volume e rotas por aplicativo para reduzir o percentual do volume global recebido por um programa. Use Usar global para removê-la. A opção Sempre direto ignora a cadeia. O monitor da Ilha e capturas de monitor da saída não entram no roteamento global.
@@ -29,7 +29,7 @@ Referências de método e plugins opcionais: https://github.com/wwmm/easyeffects
 
 Em Dispositivos, ajuste o Volume do microfone físico e clique em Fixar volume. Enquanto o Gurim Effects estiver aberto, ele reaplica o nível do dispositivo se outro cliente o mudar. Liberar encerra a trava desse dispositivo. O Volume global do microfone continua controlando a saída tratada, e os ajustes por aplicativo não alteram a entrada física.
 
-O adaptador RNNoise nativo usa a biblioteca oficial librnnoise.so em quadros de 480 amostras a 48 kHz, sem corte por limiar de voz. O corta-zumbido de 50/60 Hz atua antes do RNNoise e do DeepFilterNet.
+O adaptador RNNoise nativo usa a biblioteca oficial librnnoise.so em quadros de 480 amostras a 48 kHz, sem corte por limiar de voz. O corta-zumbido de 50/60 Hz atua antes do RNNoise e do DeepFilterNet. Com o DeepFilterNet, o ruído constante é medido nas pausas e reduzido antes da IA, o que acrescenta 21 ms de atraso.
 
 Na aba Saída do sistema, Loudness parte de uma curva plana e aplica compensação de graves e presença em escuta baixa. O compressor estéreo mantém o equilíbrio entre os canais em níveis altos. O botão guarda os ajustes manuais do equalizador para quando o modo for desligado. Se os efeitos estiverem ativos, clique em Reaplicar ao entrar ou sair do modo.
 

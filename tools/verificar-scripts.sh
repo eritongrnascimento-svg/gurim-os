@@ -5,7 +5,7 @@ P=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 cd "$P" || exit 1
 falhas=0
 bash_scripts=(build.sh hooks/*.sh tools/*.sh apps/progamer/build-deb.sh
-              sistema/usr/bin/gurim-dock sistema/usr/bin/gurim-desempenho sistema/usr/lib/gurim/betterblur-guarda sistema/usr/lib/gurim/gurim-store-identidade
+              sistema/usr/bin/gurim-desempenho sistema/usr/lib/gurim/betterblur-guarda sistema/usr/lib/gurim/gurim-store-identidade
               sistema/etc/xdg/plasma-workspace/env/gurim-teclado.sh
               sistema/usr/bin/gurim-resolucao-vm sistema/usr/bin/gurim-tema sistema/usr/bin/gurim-converter sistema/usr/bin/gurim-papel-de-parede sistema/usr/libexec/gurim-update-instalar
               sistema/usr/libexec/gurim-welcome-instalar

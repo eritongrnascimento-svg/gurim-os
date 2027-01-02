@@ -5,10 +5,10 @@
 componentName: gurim
 welcomeStyleCalamares: false
 welcomeExpandingLogo: true
-windowExpanding: normal
-windowSize: 1060px,680px
+windowExpanding: noexpand
+windowSize: 1060px,640px
 windowPlacement: center
-sidebar: widget
+sidebar: qml,left
 navigation: widget
 
 strings:
@@ -36,8 +36,8 @@ slideshowAPI: 2
 style:
     SidebarBackground:        "#0A1430"
     SidebarText:              "#E8ECF6"
-    SidebarTextCurrent:       "#0C1A42"
-    SidebarBackgroundCurrent: "#F6B800"
+    SidebarTextCurrent:       "#FFFFFF"
+    SidebarBackgroundCurrent: "#17223F"
 
 uploadServer:
     type: none

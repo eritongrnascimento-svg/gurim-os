@@ -41,10 +41,15 @@ assert all(v==0 for v in silencio[hz//2:hz*3//4])
 assert all(v==0 for v in silencio[hz*5//2:])
 print(f"Pausas {pausas:.1f} dB | voz fraca {fala:+.2f} dB | início {inicio:+.2f} dB | agudos {reducao_agudo:.1f} dB")
 
-notch=LADSPA+"gurim_notch_rede:controls=60|3"
-rede=array("f",(.08*math.sin(math.tau*60*i/hz) for i in range(hz*2)))
-fala_proxima=array("f",(.08*math.sin(math.tau*100*i/hz) for i in range(hz*2)))
-rejeicao=db(filtrar(rede,notch)[hz:])-db(rede[hz:])
-preservacao=db(filtrar(fala_proxima,notch)[hz:])-db(fala_proxima[hz:])
-assert rejeicao<-75 and abs(preservacao)<.1
-print(f"Notch 60 Hz: {rejeicao:.1f} dB em 60 Hz e {preservacao:+.2f} dB em 100 Hz.")
+zumbido=LADSPA+"gurim_zumbido:controls=60"
+# rede com frequência um pouco fora, como a real, e múltiplos altos
+rede=array("f",(.08*math.sin(math.tau*60.02*i/hz)+.01*math.sin(math.tau*120.04*i/hz+1)+.004*math.sin(math.tau*1140.38*i/hz) for i in range(hz*6)))
+limpo=filtrar(rede,zumbido)
+rejeicao=db(limpo[hz*3:])-db(rede[hz*3:])
+# uma palavra de 120 Hz no meio: a voz passa inteira e o filtro não fica apitando depois dela
+palavra=array("f",(.1*math.sin(math.tau*120*i/hz) if hz*4<=i<hz*4.5 else 0 for i in range(hz*6)))
+tudo=filtrar(array("f",(a+b for a,b in zip(rede,palavra))),zumbido)
+fala=db(tudo[int(hz*4.05):int(hz*4.45)])-db(palavra[int(hz*4.05):int(hz*4.45)])
+cauda=db(tudo[int(hz*4.52):int(hz*4.7)])-db(palavra[int(hz*4.05):int(hz*4.45)])
+assert rejeicao<-35 and abs(fala)<1 and cauda<-35
+print(f"Zumbido: {rejeicao:.1f} dB; palavra em 120 Hz: {fala:+.2f} dB; depois dela: {cauda:.1f} dB.")

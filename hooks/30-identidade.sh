@@ -7,6 +7,7 @@ VERSAO=$(tr -d '\r\n' < /tmp/gurim/VERSION)
 # Nome da build (beta/NOME, opcional): "Gurim OS Beta One Recovery"; o número continua em VERSION_ID
 NOME_BUILD=$(tr -d '\r\n' < /tmp/gurim/NOME 2>/dev/null || true)
 TITULO="Gurim OS ${NOME_BUILD:-$VERSAO}"
+NOME_CURTO=${NOME_BUILD/"$VERSAO "/}   # sem o número, que já vem antes em VERSION
 URL="https://github.com/eritongrnascimento-svg"
 
 desviar() {   # desviar <arquivo>: guarda o original em .mint-original e assume o caminho
@@ -31,6 +32,15 @@ for f in /usr/share/plasma/plasmoids/org.kde.desktopcontainment/contents/ui/main
          /usr/share/plasma/plasmoids/org.kde.desktopcontainment/contents/config/main.xml; do
     desviar "$f"
 done
+# Arquivo que já veio em um pacote do Gurim (hook 20) não é trocado pela cópia de sistema/, que pode ser mais velha.
+# Exceção: o Gurim Jogos, com o Perfil Gaming, ainda vai solto na imagem.
+mkdir -p /tmp/gurim/de-pacote
+dpkg-query -W -f='${db:Status-Status} ${Package}\n' | awk '$1=="installed" && $2 ~ /^(gurim-|ilha$|nexus-boot$)/ {print $2}' \
+    | xargs -r dpkg-query -L | sort -u | while IFS= read -r f; do
+    [[ $f != /usr/bin/gurim-jogos && -f /tmp/gurim/sistema$f && ! -L /tmp/gurim/sistema$f ]] || continue
+    install -D "/tmp/gurim/sistema$f" "/tmp/gurim/de-pacote$f"; rm -f "/tmp/gurim/sistema$f"
+done
+echo "Arquivos que ficam com a versão do pacote: $(find /tmp/gurim/de-pacote -type f | wc -l)"
 cp -r --no-preserve=all --remove-destination /tmp/gurim/sistema/. /
 # A cópia tira o +x de tudo: devolve aos programas do Gurim (arquivos com "#!"). Sem isto a 0.5.4 de 18/12
 # saiu sem a janela de senha (gurim-polkit-agente em 0644). Módulos .py e o gatilho do Kirigami não são programas.
@@ -51,7 +61,7 @@ find /usr/share/plymouth/themes/gurim /usr/share/plymouth/themes/gurim-text \
 desviar /usr/lib/os-release
 cat > /usr/lib/os-release <<EOF
 NAME="Gurim OS"
-VERSION="$VERSAO (${NOME_BUILD:-Gaturamo})"
+VERSION="$VERSAO (${NOME_CURTO:-Gaturamo})"
 ID=gurim
 ID_LIKE="linuxmint ubuntu debian"
 PRETTY_NAME="$TITULO"
@@ -249,14 +259,11 @@ sed -i 's|/home/mint/|/home/gurim/|g' /usr/bin/add-installer-launcher
 
 # Fontes de software ficam no Gurim Update (aba Fontes): o mintsources sai da ISO (pacotes-remover.txt);
 # se ainda existir (sistema antigo), só sai do menu. Desviado, para a atualização não trazer o atalho de volta.
-# Utilitários que ficam instalados mas não são apps do dia a dia: gparted (o live-installer depende),
-# xterm/uxterm (o xorg depende), vim e o "display" do ImageMagick (o gurim-converter usa o magick).
+# Utilitários que ficam instalados mas não são apps do dia a dia: xterm/uxterm (o xorg depende), vim e o "display" do ImageMagick (o gurim-converter usa o magick).
 # Preferências do IBus: viraram a página Digitação do Gurim Segurança (o ibus continua instalado).
-# Onboard e Preferências do Onboard: página "Teclado virtual" do Gurim Teclado (o programa onboard fica).
+# gammastep: peça da luz noturna do Gurim Desktop, funciona por baixo.
 # O mintdrivers sai da ISO (config/pacotes-remover.txt): a aba Drivers faz o papel dele.
-# O Okular também sai do menu (fica instalado para EPUB/DjVu/XPS): o Gurim PDF é o leitor de PDF.
-# Gwenview: fica instalado (o Spectacle e o "Abrir com" ainda podem usar), mas o Gurim Fotos é o visualizador.
-for D in /usr/share/applications/{mintsources,org.kde.okular,gparted,debian-xterm,debian-uxterm,vim,display-im7.q16,org.freedesktop.IBus.Setup,onboard,onboard-settings,org.kde.gwenview}.desktop; do
+for D in /usr/share/applications/{mintsources,debian-xterm,debian-uxterm,vim,display-im7.q16,org.freedesktop.IBus.Setup,gammastep,gammastep-indicator}.desktop; do
     [[ -f $D ]] || continue
     desviar "$D"
     grep -q '^NoDisplay=true' "$D" || sed -i '/^\[Desktop Entry\]/a NoDisplay=true' "$D"
@@ -268,6 +275,16 @@ for S in /usr/share/solid/actions/gwenview_importer{,_camera}.desktop; do
     [[ -f $S ]] || continue
     dpkg-divert --list "$S" | grep -q . || dpkg-divert --local --quiet --rename --add --divert "$S.mint-original" "$S"
 done
+
+# O Plank saiu na 0.5.7: a base 0.5.6 ainda traz os arquivos que o Gurim punha em volta dele
+if ! dpkg-query -W -f='${db:Status-Abbrev}' plank 2>/dev/null | grep -q '^ii'; then
+    orig=$(dpkg-divert --truename /usr/share/applications/plank.desktop)
+    [[ $orig == /usr/share/applications/plank.desktop ]] || dpkg-divert --local --no-rename --remove /usr/share/applications/plank.desktop
+    rm -f /usr/share/applications/plank.desktop "$orig" /usr/bin/gurim-dock /etc/xdg/autostart/gurim-dock.desktop \
+          /etc/xdg/plasma-workspace/env/gurim-plank.sh /etc/dconf/db/gurim.d/10-plank
+    rm -rf /usr/share/plank /etc/skel/.config/plank
+    dconf update
+fi
 
 # Atalho órfão do Mint ("Install Multimedia Codecs" → apt://mint-meta-codecs traria o VLC de volta)
 rm -f /usr/share/applications/mint-meta-codecs.desktop

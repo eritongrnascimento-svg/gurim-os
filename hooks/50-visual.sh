@@ -1,6 +1,5 @@
 # Executado dentro do chroot. Visual do Gurim OS no KDE Plasma: ícones MacTahoe
-# (sem a maçã), menu Andromeda, layouts (Gurim Mac, Mac com Plank, Gurim 11),
-# Plank, Konsole, menus do Dolphin e apps padrão.
+# (sem a maçã), menu Andromeda, layouts (Gurim Mac, Gurim 11), Konsole, menus do Dolphin e apps padrão.
 export DEBIAN_FRONTEND=noninteractive
 T=/tmp/gurim/terceiros
 LOGO=/usr/share/icons/hicolor/scalable/apps/gurim-logo.svg
@@ -113,11 +112,20 @@ var desktopsArray = desktopsForActivity(currentActivity());
 for (var j = 0; j < desktopsArray.length; j++) {
     desktopsArray[j].wallpaperPlugin = "org.kde.image";
     desktopsArray[j].currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
-    desktopsArray[j].writeConfig("Image", "file:///usr/share/wallpapers/Gurim-Mata/");
+    desktopsArray[j].writeConfig("Image", "file:///usr/share/wallpapers/Gurim-LencoisMaranhenses/");
 }
 try { var gurim = ConfigFile("gurimrc", "Layout"); gurim.writeEntry("Aplicado", "true"); } catch (e) {}
 EOF
 find /usr/share/plasma/layout-templates/org.gurim.desktop -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
+
+# ------------------------------------------------------------ papel de parede dinâmico
+# Vem desligado: desde 01/01/2027 a conta nova abre com um papel de parede fixo (Lençóis Maranhenses).
+# Quem quiser liga no menu de aplicativos. Sem o arquivo de estado, o programa não faz nada.
+[[ -x /usr/bin/gurim-papel-dinamico ]] || { echo "ERRO: falta o gurim-wallpapers em pacotes-prontos"; exit 1; }
+rm -f /etc/skel/.config/gurim/papel-dinamico.json
+systemctl --global disable gurim-papel-dinamico.timer 2>/dev/null || true
+[[ ! -e /etc/systemd/user/timers.target.wants/gurim-papel-dinamico.timer ]] || { echo "ERRO: o papel de parede dinâmico trocaria o padrão"; exit 1; }
+[[ -f /usr/share/wallpapers/Gurim-LencoisMaranhenses/contents/images/3840x2160.png ]] || { echo "ERRO: falta o papel de parede padrão"; exit 1; }
 
 # ------------------------------------------------------------ monitores do painel (gráfico de pizza)
 # O número em cima da pizza tem um brilho na cor de fundo do tema: no tema claro vira uma mancha
@@ -129,19 +137,6 @@ if [[ -f $U ]]; then
     grep -q 'layer.enabled: false   // Gurim' "$U" || echo "aviso: brilho dos monitores não desligado (QML mudou)"
 fi
 
-# ------------------------------------------------------------ Plank (layout "Gurim Mac com Plank", X11)
-L=/etc/skel/.config/plank/dock1/launchers
-rm -rf "$L"; mkdir -p "$L"
-for app in org.kde.dolphin lume-store org.kde.konsole gurim-gpu gurim-jogos io.github.gurim.Captura systemsettings; do
-    [[ -f /usr/share/applications/$app.desktop ]] \
-        || { echo "aviso: $app.desktop não existe, fica fora do Dock"; continue; }
-    printf '[PlankDockItemPreferences]\nLauncher=file:///usr/share/applications/%s.desktop\n' "$app" > "$L/$app.dockitem"
-done
-printf '[PlankDockItemPreferences]\nLauncher=docklet://trash\n' > "$L/trash.dockitem"
-# Plank visível na sessão X11 e escondido na Wayland: o atalho do sistema fica com um NoDisplay=false só
-# (antes tinha true e false juntos) e /etc/xdg/plasma-workspace/env/gurim-plank.sh esconde na Wayland.
-[[ -f /usr/share/applications/plank.desktop ]] && { desviar /usr/share/applications/plank.desktop; \
-    sed -i '/^NoDisplay=/d; /^\[Desktop Entry\]/a NoDisplay=false' /usr/share/applications/plank.desktop; }
 dconf update
 
 # ------------------------------------------------------------ atualizações: um lugar só (Gurim Update)

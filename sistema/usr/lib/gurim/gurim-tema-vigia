@@ -9,8 +9,7 @@
 #  - cor de destaque trocada: as pastas do tema de ícones acompanham (gurim-icones-destaque);
 #  - com o tema "Gurim Ícones": quando o esquema muda de claro para escuro (ou o contrário) durante a
 #    sessão, os ícones acompanham (icones_gurim). No login nunca troca: a escolha do usuário fica;
-#  - tema de ícones trocado (por qualquer caminho): vale na hora, sem sair da sessão. A Ilha guarda as
-#    imagens dos ícones dos apps (Dock, grade, bandeja): ela reinicia, e as pastas pegam o destaque.
+#  - tema de ícones trocado (por qualquer caminho): vale na hora, sem sair da sessão.
 # Roda na sessão (autostart). Escuta os avisos de configuração do KDE no D-Bus; não faz polling.
 command -v dbus-monitor >/dev/null || exit 0
 exec 9>"${XDG_RUNTIME_DIR:-/tmp}/gurim-tema-vigia.lock"
@@ -61,11 +60,34 @@ ultimo_icones=$(estado_icones)
 botoes_gtk   # no login: GTK sempre igual ao KWin (os ícones não: ficam como o usuário deixou)
 /usr/lib/gurim/gurim-icones-destaque 2>/dev/null &   # pastas na cor de destaque
 
+# A Ilha até a gurim11 só pega outro tema de ícones ao recomeçar; da gurim12 em diante o aviso do KDE basta.
+recarregar_ilha() {
+    local v
+    v=$(dpkg-query -W -f='${Version}' ilha 2>/dev/null) || return 0
+    [[ -n $v ]] && dpkg --compare-versions "$v" lt '0.3.0~gurim12' || return 0
+    systemctl --user try-restart ilha.service >/dev/null 2>&1
+}
+
 dbus-monitor --session "type='signal',interface='org.kde.kconfig.notify',member='ConfigChanged'" 2>/dev/null |
 while read -r linha; do
     [[ $linha == *member=ConfigChanged* ]] || continue
-    # Uma troca de tema gera vários avisos seguidos: espera assentar
-    while read -r -t 1.5 _; do :; done
+    # Uma troca de tema gera vários avisos em menos de 0,2 s. Basta uma pausa curta: o que mudar
+    # depois dela gera outro aviso, que fica na fila e é tratado na volta seguinte.
+    while read -r -t 0.12 _; do :; done
+    icones=""
+    c=$(claridade)
+    if [[ -n $c && $c != "$ultima_claridade" ]]; then
+        ultima_claridade=$c
+        icones_gurim "$c"
+        icones=1      # mesmo com o pacote de ícones igual, os botões dos programas seguem a janela nova
+    fi
+    i=$(estado_icones)
+    recarregar=""
+    if [[ $i != "$ultimo_icones" ]]; then ultimo_icones=$i; icones=1; recarregar=1; fi
+    d=$(estado_destaque)
+    if [[ $d != "$ultimo_destaque" ]]; then ultimo_destaque=$d; icones=1; fi
+    # os ícones são pintados enquanto o resto da troca acontece
+    [[ -n $icones ]] && { /usr/lib/gurim/gurim-icones-destaque 2>/dev/null; [[ -n $recarregar ]] && recarregar_ilha; } &
     t=$(estado_tema)
     if [[ $t != "$ultimo_tema" ]]; then
         lnf=${t%%|*}
@@ -81,27 +103,10 @@ while read -r linha; do
         gurim-tema --sincronizar >/dev/null 2>&1
         gurim-tema --avisar-apps >/dev/null 2>&1
     fi
-    c=$(claridade)
-    if [[ -n $c && $c != "$ultima_claridade" ]]; then
-        ultima_claridade=$c
-        icones_gurim "$c"
-        # mesmo com o pacote de ícones igual, os botões dos programas seguem a janela nova
-        /usr/lib/gurim/gurim-icones-destaque 2>/dev/null
-    fi
-    i=$(estado_icones)
-    if [[ $i != "$ultimo_icones" ]]; then
-        ultimo_icones=$i
-        /usr/lib/gurim/gurim-icones-destaque 2>/dev/null
-        systemctl --user try-restart ilha.service >/dev/null 2>&1
-    fi
-    d=$(estado_destaque)
-    if [[ $d != "$ultimo_destaque" ]]; then
-        ultimo_destaque=$d
-        /usr/lib/gurim/gurim-icones-destaque 2>/dev/null
-    fi
     b=$(estado_botoes)
     if [[ $b != "$ultimo_botoes" ]]; then
         ultimo_botoes=$b
         botoes_gtk
     fi
+    wait
 done

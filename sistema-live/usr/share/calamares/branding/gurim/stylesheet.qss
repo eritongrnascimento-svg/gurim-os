@@ -1,21 +1,17 @@
-/* Gurim OS — Calamares. Vidro discreto: painéis translúcidos sobre o fundo noite,
-   cantos arredondados e o amarelo do gaturamo só onde importa (ação principal). */
+/* Gurim OS — Calamares, com o visual atual dos apps do Gurim: cartões finos, canto de 4 px, linhas de
+   9% e 18% e o amarelo do gaturamo na ação principal e no foco. A lateral é o calamares-sidebar.qml. */
 #mainApp { background-color: #0A1430; }
-
-#sidebarApp { background-color: #0A1430; border-right: 1px solid rgba(255,255,255,0.08); }
-#sidebarMenuApp { background-color: transparent; }
-#sidebarMenuApp QLabel { padding: 6px 12px; border-radius: 10px; }
 
 /* Navegação. O Calamares 3.3 não dá nome ao painel dos botões (o antigo #navigationApp não existe
    mais): as regras vão direto nos botões, pelos nomes que ele usa. Sem isso o Próximo ficava só com
    o amarelo (quadrado, texto cinza quando desativado) e Voltar/Cancelar com o estilo do toolkit. */
 #view-button-back, #view-button-next, #view-button-cancel {
-    min-height: 30px; padding: 4px 18px; border-radius: 10px;
-    color: #E8ECF6; background-color: rgba(255,255,255,0.08);
-    border: 1px solid rgba(255,255,255,0.14);
+    min-height: 30px; padding: 4px 18px; border-radius: 4px;
+    color: #E8ECF6; background-color: transparent;
+    border: 1px solid rgba(255,255,255,0.18);
 }
 #view-button-back:hover, #view-button-cancel:hover {
-    background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.24);
+    background-color: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.28);
 }
 #view-button-back:pressed, #view-button-cancel:pressed { background-color: rgba(255,255,255,0.20); }
 #view-button-back:disabled, #view-button-cancel:disabled {
@@ -24,9 +20,9 @@
 }
 /* A ação principal (Próximo, que vira Instalar e Concluído): o amarelo do gaturamo. */
 #view-button-next {
-    color: #0C1A42; font-weight: bold; background-color: #F6B800; border: 1px solid #FFD24D;
+    color: #0C1A42; font-weight: bold; background-color: #F6B800; border: 1px solid #F6B800;
 }
-#view-button-next:hover { background-color: #FFC928; border: 1px solid #FFE07A; }
+#view-button-next:hover { background-color: #FFC928; border: 1px solid #FFC928; }
 #view-button-next:pressed { background-color: #DDA400; border: 1px solid #F6B800; }
 /* Desativado (enquanto instala ou falta escolher algo): igual aos outros desativados, com um fio
    amarelo para continuar sendo a ação principal. Nada de texto cinza sobre amarelo. */
@@ -38,34 +34,54 @@
 QWidget { color: #E8ECF6; }
 QFrame#mainApp QWidget, QStackedWidget { background-color: transparent; }
 
+/* Botões de dentro das telas (Alterar, Nova partição…): o mesmo contorno fino. */
+QPushButton {
+    min-height: 26px; padding: 3px 14px; border-radius: 4px;
+    color: #E8ECF6; background-color: transparent; border: 1px solid rgba(255,255,255,0.18);
+}
+QPushButton:hover { background-color: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.28); }
+QPushButton:disabled { color: rgba(232,236,246,0.35); border: 1px solid rgba(255,255,255,0.08); }
+
 QLineEdit, QComboBox, QSpinBox {
-    min-height: 28px; padding: 2px 10px; border-radius: 9px;
-    background-color: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.16);
+    min-height: 28px; padding: 2px 10px; border-radius: 4px;
+    background-color: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.18);
     selection-background-color: #4F7BD9;
 }
-QLineEdit:focus, QComboBox:focus { border: 1px solid #4F7BD9; background-color: rgba(79,123,217,0.12); }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 1px solid #F6B800; background-color: rgba(246,184,0,0.07); }
 QComboBox QAbstractItemView { background-color: #101C3E; border: 1px solid rgba(255,255,255,0.16); }
 
 QListView, QTreeView, QTableView {
-    background-color: rgba(255,255,255,0.05); alternate-background-color: rgba(255,255,255,0.03);
-    border: 1px solid rgba(255,255,255,0.10); border-radius: 12px;
-    selection-background-color: rgba(79,123,217,0.55); selection-color: #FFFFFF;
+    background-color: rgba(255,255,255,0.045); alternate-background-color: rgba(255,255,255,0.02);
+    border: 1px solid rgba(255,255,255,0.10); border-radius: 4px;
+    selection-background-color: rgba(246,184,0,0.20); selection-color: #FFFFFF;
 }
 QHeaderView::section { background-color: rgba(255,255,255,0.06); color: #E8ECF6; border: none; padding: 4px 8px; }
 
 QRadioButton, QCheckBox { spacing: 8px; }
-QGroupBox { border: 1px solid rgba(255,255,255,0.10); border-radius: 12px; margin-top: 14px; padding-top: 8px; }
+QGroupBox { border: 1px solid rgba(255,255,255,0.10); border-radius: 4px; margin-top: 14px; padding-top: 8px; }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; color: rgba(232,236,246,0.75); }
 
 QProgressBar {
-    min-height: 10px; max-height: 10px; border-radius: 5px; text-align: center;
+    min-height: 6px; max-height: 6px; border-radius: 3px; text-align: center;
     background-color: rgba(255,255,255,0.10); border: none; color: transparent;
 }
 QProgressBar::chunk {
-    border-radius: 5px;
-    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4F7BD9, stop:1 #F6B800);
+    border-radius: 3px;
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #F6B800, stop:1 #FFC928);
 }
-QScrollBar:vertical { width: 8px; background: transparent; }
+QScrollBar:vertical { width: 8px; background: #0F1A36; }
+QScrollBar::add-page, QScrollBar::sub-page { background: #0F1A36; }
 QScrollBar::handle:vertical { background: rgba(255,255,255,0.22); border-radius: 4px; min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
-QToolTip { color: #E8ECF6; background-color: #101C3E; border: 1px solid rgba(255,255,255,0.16); border-radius: 8px; }
+QToolTip { color: #E8ECF6; background-color: #101C3E; border: 1px solid rgba(255,255,255,0.16); border-radius: 4px; }
+
+/* Partições: o Calamares escreve a legenda em preto fixo; ela precisa de fundo claro para ser lida. */
+PartitionLabelsView { background-color: #E8ECF6; color: #0C1A42; border: none; border-radius: 4px; }
+PartitionBarsView { background-color: #0A1430; border: none; }
+QStackedWidget QLabel { background-color: transparent; }
+QRadioButton::indicator { width: 14px; height: 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.45); background-color: transparent; }
+QRadioButton::indicator:checked { border: 1px solid #F6B800; background-color: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 #F6B800, stop:0.55 #F6B800, stop:0.62 #0A1430, stop:1 #0A1430); }
+QCheckBox::indicator { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.45); background-color: transparent; }
+QCheckBox::indicator:checked { border: 1px solid #F6B800; background-color: #F6B800; }
+QDialog, QMessageBox { background-color: #0F1A36; }
+QScrollArea, QScrollArea > QWidget > QWidget { background-color: transparent; border: none; }

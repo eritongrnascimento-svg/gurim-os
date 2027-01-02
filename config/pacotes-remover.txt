@@ -85,7 +85,11 @@ xserver-xorg-video-radeon
 xserver-xorg-video-ati
 xserver-xorg-video-intel
 
-# Acessibilidade (onboard, orca, speech-dispatcher): decisão pendente — mantidos.
+# Acessibilidade: Gurim Teclado Virtual e Gurim Leitor de Tela (com o Gurim Voz) no lugar (01/01/2027). A voz de reserva
+# (speech-dispatcher, espeak-ng) e o brltty (linha braille) ficam.
+onboard
+onboard-common
+orca
 
 # --- monitor do sistema antigo do Mint (substituído pelo Monitor do sistema do Plasma, página Gurim)
 superlight
@@ -131,7 +135,11 @@ mint-mirrors
 kmenuedit
 kinfocenter              # o Informações do sistema (gurim-sobre) ocupa o lugar
 # Ficam de propósito: mint-info-cinnamon (o mintsystem depende), imagemagick (gurim-converter, menu
-# Imagens do Dolphin), gparted (o live-installer depende)
+# Imagens do Dolphin)
+# GParted: o Gurim Discos faz o papel. O instalador antigo do Mint dependia dele; quem instala é o Calamares
+gparted
+gparted-common
+live-installer
 # Gravador e formatador de pendrive do Mint: trocado pelo Gurim Pendrive (pacotes-prontos/gurim-pendrive_*.deb)
 mintstick
 # Discos do GNOME: trocado pelo Gurim Discos (pacotes-prontos/gurim-discos_*.deb; nenhum pacote depende dele)
@@ -162,3 +170,25 @@ glade2script-python3
 
 # Gerenciador de partições do KDE: o Gurim Discos faz o papel (a libkpmcore fica: o Calamares usa)
 partitionmanager
+
+# Dolphin e Konsole: o Gurim Files e o Gurim Terminal fazem o papel (decisão do mantenedor, 31/12/2026)
+dolphin
+dolphin-data
+dolphin-plugins
+konsole
+konsole-kpart
+
+# KWallet: sai só o aplicativo. A peça da entrada (libpam-kwallet5) fica: na 0.5.6 a carteira vem ligada e guarda a
+# chave dos Flatpaks. Sem a peça, quem atualiza recebe um pedido de senha e esses apps ficam sem resposta.
+kwalletmanager
+
+# O Gurim NotePad e o Gurim Notes ocupam o lugar do Bloco
+gurim-bloco
+
+# Visualizadores do KDE: Gurim PDF, Gurim Leitor e Gurim Fotos fazem o papel (01/01/2027)
+okular
+okular-data
+gwenview
+
+# Dock da sessão X11: entra o painel do próprio Plasma (01/01/2027)
+plank

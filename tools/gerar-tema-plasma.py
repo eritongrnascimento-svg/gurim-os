@@ -325,7 +325,7 @@ theme=__aurorae__svg__{traco}
 Theme={lnf_id}
 
 [Wallpaper]
-Image=Gurim-Mata
+Image=Gurim-LencoisMaranhenses
 """)
     gravar(os.path.join(lnf, "metadata.json"),
            metadata(lnf_id, nome, f"{nome}: vidro com as cores do Gurim OS. Não altera o layout dos painéis.",

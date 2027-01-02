@@ -3,7 +3,7 @@ pelo gurim-layout e pelo Gurim Welcome).
 
 Layouts:
   mac    Gurim Mac: barra no topo + Dock (painel flutuante do Plasma; Wayland e X11)
-  plank  Gurim Mac com Plank: barra no topo + Plank (só na sessão X11)
+  plank  Gurim Mac com Plank: só em quem ainda tem o Plank instalado (saiu da imagem na 0.5.7)
   11     Gurim 11: barra embaixo com os ícones no centro, estilo Windows 11
 
 Os painéis são montados pelo modelo /usr/share/plasma/layout-templates/org.gurim.desktop,
@@ -22,12 +22,15 @@ import time
 LAYOUTS = {
     "mac": ("Gurim Mac", "Menu Gurim no topo e Dock flutuante com a gaveta de apps"),
     "plank": ("Gurim Mac com Plank", "Barra no topo com o menu Andromeda e o Dock Plank (só na sessão X11)"),
-    "11": ("Gurim 11", "Barra flutuante embaixo, ícones no centro e menu Andromeda centralizado"),
+    "11": ("Gurim 11", "Barra flutuante embaixo, ícones no centro e menu de apps centralizado"),
 }
+if shutil.which("plank") is None:   # sem ele, quem usava esse layout passa ao Gurim Mac (acertar_sessao)
+    del LAYOUTS["plank"]
 ULTIMA_SAIDA = ""
 LADO_PADRAO = {"mac": "esquerda", "plank": "esquerda", "11": "direita"}
 FUNDO = "/usr/share/backgrounds/gurim/gurim-mata.jpg"
-PACOTE_FUNDO = "/usr/share/wallpapers/Gurim-Mata"
+# O padrão vem no gurim-wallpapers; sem ele, fica o que já acompanha o sistema
+PACOTE_FUNDO = next((p for p in ("/usr/share/wallpapers/Gurim-LencoisMaranhenses",) if os.path.isdir(p)), "/usr/share/wallpapers/Gurim-Mata")
 
 MODELO = "/usr/share/plasma/layout-templates/org.gurim.desktop/contents/layout.js"
 
@@ -40,12 +43,18 @@ ILHA_LAYOUT = {
     # dock flutuante
     "mac": {"islandBar": "3", "islandNotches": "3", "dockOn": "1", "dockBar": "0", "dockCorner": "22", "dockHidePanel": "1", "gurimLook": "1",
             # o tamanho da dock de antes (o Gurim 11 a deixa fina)
-            "dockIconSize": "48", "dockBottomGap": "2"},
+            "dockIconSize": "48", "dockBottomGap": "2",
+            # a grade de sempre; o menu do Gurim também funciona aqui, para quem ligar
+            "dockAppMenu": "0",
+            # os cantos redondos da dock voltam ao sair do Gurim 11, que usa o vidro da Ilha
+            "dockGlassStyle": "0"},
     # Gurim 11: a pílula solta no topo e a dock como barra flutuante e fina (ícones de 32 px, barra de
     # 42 px) de ponta a ponta: botão G e busca à esquerda, apps no centro com o botão da grade, o estado
     # e o relógio à direita (o clique direito nele escolhe os itens)
     "11": {"islandBar": "0", "islandPillNotches": "0", "dockOn": "1", "dockBar": "1", "dockCorner": "22", "dockHidePanel": "1", "gurimLook": "1", "dockGlassStyle": "1", "dockDropActivate": "1",
-           "dockIconSize": "32", "dockBottomGap": "6", "dockLauncher": "1"},
+           "dockIconSize": "32", "dockBottomGap": "6", "dockLauncher": "1",
+           # o menu de apps no centro, com favoritos, monitor, calendário e notificações (Ilha 0.3.0~gurim17)
+           "dockAppMenu": "1"},
 }
 
 
@@ -99,8 +108,9 @@ for _layout in ILHA_LAYOUT:
 
 
 def com_ilha():
-    """A Ilha instalada e não desligada pelo usuário ([Ilha] Ligada=false no gurimrc)."""
-    return shutil.which("ilha") is not None and ler("Ilha", "Ligada", "true") != "false"
+    """A Ilha instalada e não desligada pelo usuário ([Ilha] Ligada=false no gurimrc). Ela só existe na
+    Wayland: na sessão X11 valem os painéis do Plasma, com o mesmo layout."""
+    return ilha_instalada() and ler("Ilha", "Ligada", "true") != "false"
 
 
 def gravar_ilharc(valores):
@@ -266,8 +276,24 @@ TECLA_META = 16777250                 # Qt::Key_Meta
 TECLA_ALT_F1 = 134217728 + 16777264   # Qt::ALT | Qt::Key_F1
 
 
+def menu_central():
+    """O botão dos apps abre o menu central (True) ou a grade em tela cheia."""
+    return ler_ilharc().get("dockAppMenu", "0").strip() not in ("", "0")
+
+
+def definir_menu_central(ligar):
+    """Vale na hora (a Ilha acompanha o ilharc) e fica guardado para o layout em uso."""
+    if menu_central() != ligar:
+        atenta = _ilha_atenta()
+        gravar_ilharc({"dockAppMenu": "1" if ligar else "0"})
+        if not atenta:
+            _garantir_ilha(reiniciar=True)
+    return True, "O botão dos apps abre " + ("o menu central." if ligar else "a grade em tela cheia.")
+
+
 def ilha_instalada():
-    return shutil.which("ilha") is not None
+    """Instalada e com como rodar: na sessão X11 ela não abre."""
+    return shutil.which("ilha") is not None and not sessao_x11()
 
 
 def visual_atual():
@@ -388,7 +414,8 @@ def definir_visual(visual, layout=None, restaurar=False):
     if visual not in ("shell", "plasma"):
         return False, f"visual desconhecido: {visual}"
     if visual == "shell" and not ilha_instalada():
-        return False, "A Gurim Shell não está instalada."
+        return False, ("A Gurim Shell só funciona na sessão Wayland." if sessao_x11()
+                       else "A Gurim Shell não está instalada.")
     escolhido = layout
     layout = atual()
     # Os painéis do Plasma de agora ficam guardados para a volta (a dock da Shell os tira).
@@ -1081,6 +1108,45 @@ def _aplicar_padrao(layout):
     _reaplicar_botoes(layout)
     plank(layout == "plank")
     return True, f"Layout {LAYOUTS[layout][0]} aplicado."
+
+
+@_uma_troca_por_vez
+def acertar_sessao():
+    """A cada login no Plasma. A Ilha (Wayland) e os painéis do Plasma (X11) fazem o mesmo layout, e a
+    pessoa pode alternar entre as duas sessões: no X11 os painéis entram; na Wayland os que o X11 pôs
+    saem, guardados com os ajustes dela. Devolve (ok, mensagem)."""
+    layout = atual()
+    if ler("Layout", "Atual", "mac") not in LAYOUTS:     # o layout do Plank, sem o Plank
+        gravar("Layout", "Atual", layout)
+        if not com_ilha():
+            _marcar_troca(True)
+            try:
+                return _aplicar_padrao(layout)
+            finally:
+                _marcar_troca(False)
+    if sessao_x11():
+        if shutil.which("ilha") is None or ler("Ilha", "Ligada", "true") == "false" or _tem_paineis(CONFIG):
+            return True, "Painéis do Plasma no lugar."
+        _marcar_troca(True)
+        try:
+            ok, msg = restaurar_estado(layout) if tem_estado(layout) else _aplicar_padrao(layout)
+        finally:
+            _marcar_troca(False)
+        if ok:
+            gravar("Layout", "PaineisX11", "true")
+        return ok, msg
+    if ler("Layout", "PaineisX11") == "true" and com_ilha():
+        salvar_estado(layout)
+        nova = ler("Layout", "IlhaPorMontar") == "true"
+        if nova:
+            ok, msg = _aplicar_ilha(layout)
+            if not ok:
+                return ok, msg
+        else:
+            _tirar_paineis_do_plasma()
+        gravar("Layout", "PaineisX11", "false")
+        gravar("Layout", "IlhaPorMontar", "false")
+    return True, "Sessão conferida."
 
 
 def depois_do_plasma(layout):

@@ -29,7 +29,9 @@ import gurim_layout as gl  # noqa: E402
 
 def primeiro_login():
     if gl.ler("Layout", "Aplicado") == "true":
-        return 0
+        ok, msg = gl.acertar_sessao()
+        print(msg)
+        return 0 if ok else 1
     # Espera o plasmashell responder no D-Bus (até ~40 s)
     for _ in range(40):
         rc, _s = gl._cmd(gl.qdbus(), "org.kde.plasmashell", "/PlasmaShell")
@@ -41,6 +43,9 @@ def primeiro_login():
         escolha = "mac"
     ok, msg = gl.aplicar(escolha)
     print(msg)
+    if ok and gl.sessao_x11():   # na primeira vez na Wayland, a Ilha ainda recebe o layout do Gurim
+        gl.gravar("Layout", "PaineisX11", "true")
+        gl.gravar("Layout", "IlhaPorMontar", "true")
     # Papel de parede do Gurim no primeiro login (o tema global não mexe nele); o pacote tem
     # a versão clara e a escura, e o Plasma troca junto com o tema
     if os.path.isdir(gl.PACOTE_FUNDO):
@@ -338,6 +343,13 @@ def interface():
                                                     "monitor em que está o mouse.")
                 self.combo_monitor.connect("changed", self.mudar_principal)
                 grade.attach(self.combo_monitor, 1, 5, 1, 1)
+            # O que o botão dos apps abre, no visual da Gurim Shell
+            self.menus = {}
+            if gl.visual_atual() == "shell":
+                rotulo_linha(-1, "Menu de apps")
+                self.menus = radios(-1, (("menu", "Menu central", "Um painel no meio da tela, com favoritos, busca e cartões."),
+                                         ("grade", "Grade em tela cheia", "Todos os apps na tela inteira.")),
+                                     "menu" if gl.menu_central() else "grade", self.mudar_menu)
             caixa.pack_start(card("", grade), False, False, 0)
 
             # Meus layouts: a área de trabalho inteira salva com um nome (como um tema global)
@@ -600,6 +612,10 @@ def interface():
                 _ok, msg = gl.definir_principal(nome)
                 self.estado.set_text(msg)
 
+        def mudar_menu(self, botao, valor):
+            if botao.get_active() and not getattr(self, "lendo_menu", False):
+                self.estado.set_text(gl.definir_menu_central(valor == "menu")[1])
+
         def mudar_lado(self, lado):
             self.lado = lado
             gl.definir_botoes(self.lado)   # um clique: muda na hora
@@ -671,6 +687,10 @@ def interface():
                     espera.destroy()
                     self.trocando_visual = False
                     self.marcar_visual(gl.visual_atual())
+                    if self.menus:   # cada layout tem a sua escolha: mostra a deste, sem gravar de novo
+                        self.lendo_menu = True
+                        self.menus["menu" if gl.menu_central() else "grade"].set_active(True)
+                        self.lendo_menu = False
                     self.estado.set_text(msg)
                 GLib.idle_add(fim)
             import threading

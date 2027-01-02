@@ -1,0 +1,12 @@
+gurim-familia (0.1.0~alfa7) unstable; urgency=medium
+
+  * Corrige o contato do pacote.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 02 Jan 2027 05:00:00 -0300
+
+gurim-familia (0.1.0~alfa6) unstable; urgency=medium
+
+  * Controle dos pais: tempo de uso, internet e aplicativos por conta, com
+    controle por outro PC da casa.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 01 Jan 2027 02:30:00 -0300

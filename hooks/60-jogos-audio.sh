@@ -47,11 +47,5 @@ for d in Gurim GurimDark; do
 done
 printf '[General]\ntheme=GurimDark\n' > "$S/kvantum.kvconfig"
 
-# Dock (Plank): Gurim Jogos no lugar do ProGamer
-L=/etc/skel/.config/plank/dock1/launchers
-if [[ -d $L ]]; then
-    rm -f "$L/progamer.dockitem"
-    printf '[PlankDockItemPreferences]\nLauncher=file:///usr/share/applications/gurim-jogos.desktop\n' > "$L/gurim-jogos.dockitem"
-fi
 update-desktop-database -q /usr/share/applications 2>/dev/null || true
 echo "Jogos e áudio: gurim-nucleos, gurim-gpu (primeiro boot), zram e Gurim Effects."

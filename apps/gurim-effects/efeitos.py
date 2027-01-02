@@ -11,6 +11,10 @@ try:
     import gurim_aparencia as AP
 except ModuleNotFoundError:
     AP=None
+try:
+    import gurim_motor as MOTOR
+except ModuleNotFoundError:
+    MOTOR=None
 
 from gi.repository import GLib
 TEMAS={
@@ -68,6 +72,7 @@ def estilo(nome,menta=False):
     .gurim scale highlight {{background:linear-gradient(90deg,{segunda},{destaque});}}
     .gurim scale.vertical highlight {{background:linear-gradient(0deg,{segunda},{destaque});}}
     .gurim scale slider {{min-width:12px;min-height:12px;border-radius:99px;}}
+    .gurim check:not(:checked) {{border:1px solid alpha({suave},.6);background:{vidro};}}
     .gurim viewport,.gurim scrolledwindow {{background:transparent;}}
     .gurim combobox window * {{color:{cor};background:{fundo};}}
     .gurim levelbar trough,.gurim levelbar block.empty {{background:alpha({fundo},.55);border:1px solid alpha({cor},.1);}}
@@ -131,6 +136,18 @@ class Painel(Gtk.Box,Recursos):
             self.botoes[inicial].set_active(True)
         for b in self.botoes.values():
             b.connect("toggled",self.tema)
+        self.seguir=Gtk.CheckButton(label="Claro e escuro como o sistema")
+        self.seguir.set_tooltip_text("No tema claro do sistema, usa o tema Claro. No escuro, o tema escolhido acima.")
+        try:
+            segue=PREF.with_name("seguir").read_text().strip()!="0"
+        except (OSError,UnicodeError):
+            segue=inicial!="Claro"   # quem já tinha escolhido o Claro continua nele
+        self.seguir.set_active(segue and MOTOR is not None)
+        self.seguir.set_no_show_all(MOTOR is None)
+        op.add(self.seguir)
+        self.seguir.connect("toggled",self.alternar_seguir)
+        if MOTOR:
+            MOTOR.ao_mudar(lambda _escuro:self.aparencia(self.nome_tema))
         self.menta=Gtk.CheckButton(label="Destaque verde-menta")
         op.add(self.menta)
         try:
@@ -167,7 +184,7 @@ class Painel(Gtk.Box,Recursos):
         card=por(mic,caixa(True),"vidro")
         texto(card,"02   /   ZUMBIDO ELÉTRICO","mono")
         self.redes=opcoes(card,["Desligado","60 Hz","50 Hz"],lambda s:setattr(self,"rede",0 if s=="Desligado" else int(s[:2])))
-        texto(card,"Use 60 Hz para a rede brasileira. O filtro reduz o zumbido e seus quatro primeiros harmônicos.","nota")
+        texto(card,"Use 60 Hz para a rede brasileira. O filtro aprende o zumbido nas pausas da fala e tira também os múltiplos, até 4 kHz.","nota")
         card=por(mic,caixa(True),"vidro")
         texto(card,"03   /   VOZ","mono")
         linha=por(card,caixa())
@@ -207,6 +224,22 @@ class Painel(Gtk.Box,Recursos):
         self.estado.set_max_width_chars(58)
         self.iniciar_recursos(mic,eq,topo,rodape,PREF.parent)
 
+    def alternar_seguir(self,b):
+        self.aparencia(self.nome_tema)
+        try:
+            PREF.parent.mkdir(parents=True,exist_ok=True)
+            PREF.with_name("seguir").write_text(str(int(b.get_active())))
+        except OSError:
+            self.estado.set_text("Escolha aplicada apenas nesta sessão.")
+
+    def em_uso(self,nome):
+        """O tema que vale agora: com o sistema claro, o Claro; com o escuro, o escolhido."""
+        if not MOTOR or not self.seguir.get_active():
+            return nome
+        if not MOTOR.escuro():
+            return "Claro"
+        return "Gaturamo" if nome=="Claro" else nome
+
     def alternar_menta(self,b):
         self.aparencia(self.nome_tema)
         try:
@@ -217,11 +250,15 @@ class Painel(Gtk.Box,Recursos):
 
     def aparencia(self,nome):
         self.nome_tema=nome
-        self.css.load_from_data(estilo(nome,self.menta.get_active()).encode())
-        self.menu.set_tooltip_text("Tema: "+nome+"  ·  Aparência da janela")
+        usado=self.em_uso(nome)
+        self.css.load_from_data(estilo(usado,self.menta.get_active()).encode())
+        self.menu.set_tooltip_text("Tema: "+usado+"  ·  Aparência da janela")
 
     def tema(self,b):
         if b.get_active():
+            # tema escolhido à mão que não combina com o sistema: vale a escolha
+            if MOTOR and self.seguir.get_active() and (b.get_label()=="Claro")==MOTOR.escuro():
+                self.seguir.set_active(False)
             self.aparencia(b.get_label())
             if self.menu.get_popover().get_mapped():
                 self.menu.get_popover().popdown()
@@ -299,6 +336,8 @@ def janela():
             marca=Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic",Gtk.IconSize.LARGE_TOOLBAR)
             marca.get_style_context().add_class("marca")
     barra.pack_start(marca)
+    if MOTOR:
+        MOTOR.aplicar(w)   # passa a escutar a troca de claro e escuro do sistema
     if AP:
         AP.preparar(w,barra,"efeitos",cores=False)
         AP.adicionar(w,painel)

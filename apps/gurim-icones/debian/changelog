@@ -1,3 +1,9 @@
+gurim-icones (1.0.7) stable; urgency=medium
+
+  * Não depende mais de programas do KDE Plasma.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 01 Jan 2027 21:40:00 -0300
+
 gurim-icones (1.0.6) stable; urgency=medium
 
   * Identifica a Gurim Store com uma sacola de compras.

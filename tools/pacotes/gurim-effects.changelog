@@ -1,3 +1,34 @@
+gurim-effects (0.2.8-1) stable; urgency=medium
+
+  * Zumbido da rede elétrica: o corte antigo ficava apitando em 120 Hz depois
+    de cada palavra. O novo aprende o zumbido nas pausas e o subtrai, com os
+    múltiplos até 4 kHz.
+  * Chiado: o ruído constante do microfone é reduzido antes da limpeza por IA,
+    que soltava chiado cru quando a fala começava.
+
+ -- Gurim OS <contato@gurimos.cloud>  Thu, 31 Dec 2026 22:00:00 -0300
+
+gurim-effects (0.2.7-1) stable; urgency=medium
+
+  * O aplicativo fica claro ou escuro junto com o sistema, na hora. A opção
+    "Claro e escuro como o sistema", no menu, desliga.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sun, 27 Dec 2026 12:30:00 -0300
+
+gurim-effects (0.2.6-1) stable; urgency=medium
+
+  * Se o motor de áudio travar sem fechar, ele é encerrado e volta sozinho.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 25 Dec 2026 23:00:00 -0300
+
+gurim-effects (0.2.5-1) stable; urgency=medium
+
+  * Corrige o microfone que ficava mudo com o processador cheio.
+  * A redução de ruído ganha prioridade de áudio e atrasa menos a voz.
+  * Se o motor de áudio cair, os efeitos voltam sozinhos.
+
+ -- Gurim OS <contato@gurimos.cloud>  Fri, 25 Dec 2026 21:00:00 -0300
+
 gurim-effects (0.2.4-1) stable; urgency=medium
 
   * Inicia só na bandeja.

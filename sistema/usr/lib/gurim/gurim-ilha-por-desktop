@@ -1,0 +1,20 @@
+#!/bin/bash
+# Cada área de trabalho tem os seus ajustes da Ilha: mudar no Plasma não mexe no Gurim Desktop, nem o contrário.
+# Chamado no começo da sessão, antes de a Ilha abrir:  gurim-ilha-por-desktop plasma|gurim
+set -u; umask 077
+eu=${1:-}; [[ $eu == plasma || $eu == gurim ]] || exit 2
+C=${XDG_CONFIG_HOME:-$HOME/.config}; R=$C/ilharc; D=$C/gurim/ilha-por-desktop
+mkdir -p "$D" || exit 0
+guardar() { cp -p -- "$1" "$2.novo" && mv -f -- "$2.novo" "$2"; }
+ultimo=$(cat "$D/ultimo" 2>/dev/null)
+if [[ $ultimo != plasma && $ultimo != gurim ]]; then   # primeira vez: de quem são os ajustes que já existem?
+    if grep -qs '^Aplicado=true' "$C/gurimrc"; then ultimo=plasma
+    elif [[ -e $C/gurim-desktop/painel.json ]]; then ultimo=gurim
+    else ultimo=$eu; fi
+fi
+if [[ $ultimo != "$eu" ]]; then
+    if [[ -f $R ]]; then guardar "$R" "$D/$ultimo" || exit 0; fi
+    # sem cópia própria ainda, começa com os que existem; a cópia do outro já está guardada
+    if [[ -f $D/$eu ]]; then guardar "$D/$eu" "$R" || exit 0; fi
+fi
+echo "$eu" > "$D/ultimo"

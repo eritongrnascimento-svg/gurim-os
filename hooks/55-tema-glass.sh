@@ -3,7 +3,7 @@
 # temas do Plank e tela de login (SDDM). A troca dia/noite é a automática do Plasma.
 T=/tmp/gurim/terceiros
 LOGO=/usr/share/icons/hicolor/scalable/apps/gurim-logo.svg
-# tela de abertura do Plasma (KSplash) com o mesmo desenho do gaturamo do boot (Plymouth)
+# fundo das prévias e da tela de login antiga
 FUNDO=/usr/share/plymouth/themes/gurim/background.png
 [[ -f $FUNDO ]] || FUNDO=/usr/share/backgrounds/gurim/gurim-vidro.jpg
 [[ -f $FUNDO ]] || FUNDO=/usr/share/backgrounds/gurim/gaturamo.png
@@ -21,9 +21,6 @@ cp -r /usr/share/Kvantum/KvMojaveLight "$G/kvantum/" 2>/dev/null \
     || { echo "ERRO: KvMojaveLight (qt-style-kvantum-themes) ausente"; exit 1; }
 python3 /tmp/gurim/tools/gerar-tema-glass.py /tmp/gurim/temas/base "$G/themes" "$G/kvantum" "$G/raiz" \
     > /tmp/gurim/tema-glass.log 2>&1 || { tail -20 /tmp/gurim/tema-glass.log; exit 1; }
-mkdir -p /usr/share/plank/themes
-cp -r "$G/raiz/usr/share/plank/themes/." /usr/share/plank/themes/
-[[ -f /usr/share/plank/themes/Gurim-Glass-Dark/dock.theme ]] || { echo "ERRO: tema do Plank não gerado"; exit 1; }
 
 # ------------------------------------------------------------ fork do MacTahoe-kde
 M=/tmp/gurim/mactahoe
@@ -40,6 +37,18 @@ tail -1 /tmp/gurim/tema-plasma.log
 # Temas globais ligados ao layout do Gurim: os de aparência voltam ao layout do Gurim quando aplicados
 # com "Layout da área de trabalho"; os layouts (Gurim Mac/Plank/11) entram como temas globais
 python3 /tmp/gurim/tools/gerar-temas-layout.py / || { echo "ERRO: temas globais de layout"; exit 1; }
+# Abertura do Plasma com o voo do Gurim, o mesmo de ligar, entrar e desligar. As imagens são as do gurim-login.
+VOO=/usr/share/sddm/themes/gurim-login/animacao
+PAPEL=/usr/share/wallpapers/Gurim-LencoisMaranhenses/contents/images/3840x2160.png
+for f in "$VOO/ave.png" "$VOO/halo.png" "$PAPEL"; do [[ -f $f ]] || { echo "ERRO: abertura do Plasma sem $f"; exit 1; }; done
+for d in /usr/share/plasma/look-and-feel/org.gurim.*/contents/splash; do
+    rm -rf "$d"; install -d -m 755 "$d/images"
+    install -m 644 /tmp/gurim/tools/abertura-plasma/Splash.qml "$d/Splash.qml"
+    install -m 644 "$VOO/ave.png" "$VOO/halo.png" "$d/images/"
+    # a miniatura nas Configurações mostra a mesma abertura (ave.png: 16 poses de 320 px lado a lado)
+    magick -size 600x338 'xc:#060C1C' \( "$VOO/halo.png" -resize 300x300 \) -gravity center -composite \
+        \( "$VOO/ave.png" -gravity NorthWest -crop 320x320+0+0 +repage -resize 162x162 \) -gravity center -composite "${d%/splash}/previews/splash.png"
+done
 # Login (SDDM) com o mesmo fundo do boot (Plymouth), da tela de abertura e da tela de bloqueio: o Release
 APRESENTACAO=/usr/share/backgrounds/gurim/gurim-release.jpg
 [[ -f $APRESENTACAO ]] || APRESENTACAO=/usr/share/backgrounds/gurim/gurim-mata.jpg
@@ -47,6 +56,12 @@ if [[ -f $APRESENTACAO && -d /usr/share/sddm/themes/gurim ]]; then
     magick "$APRESENTACAO" -filter Lanczos -resize '2560x1440^' -gravity center -extent 2560x1440 -quality 90 \
         /usr/share/sddm/themes/gurim/fundo-gurim.jpg
 fi
+
+# Tela de entrada reserva (quando a do Gurim Desktop não abre): só QtQuick, sem nada do Plasma, que pode não estar instalado
+R=/usr/share/sddm/themes/gurim
+[[ -f $R/fundo-gurim.jpg ]] || { echo "ERRO: tela de entrada reserva sem fundo"; exit 1; }
+find "$R" -mindepth 1 -not -name fundo-gurim.jpg -delete
+install -m 644 /tmp/gurim/tools/login-reserva/* "$R/"
 
 for f in /usr/share/plasma/look-and-feel/org.gurim.escuro/contents/defaults \
          /usr/share/plasma/look-and-feel/org.gurim.claro/contents/splash/Splash.qml \
@@ -68,7 +83,7 @@ if grep -rliE 'apple|macos' /usr/share/plasma/look-and-feel/org.gurim.* --includ
     echo "aviso: referência a Apple/macOS nos temas acima"
 fi
 find /usr/share/aurorae/themes/Gurim-* /usr/share/plasma/desktoptheme/gurim-* /usr/share/plasma/look-and-feel/org.gurim.* \
-     /usr/share/Kvantum/Gurim* /usr/share/plank/themes/Gurim-Glass-* /usr/share/sddm/themes/gurim \
+     /usr/share/Kvantum/Gurim* /usr/share/sddm/themes/gurim \
      -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} + 2>/dev/null || true
 
 # ------------------------------------------------------------ cursor Gurim (Bibata Modern recolorido)

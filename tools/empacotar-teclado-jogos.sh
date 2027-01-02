@@ -23,14 +23,16 @@ Package: $nome
 Version: $versao
 Architecture: all
 Maintainer: Gurim OS <contato@gurimos.cloud>
-Depends: python3, python3-gi, gir1.2-gtk-3.0, python3-cairo
+Depends: python3, python3-gi, gir1.2-gtk-3.0, python3-cairo, gurim-comum (>= 1.0.6)
+$([[ $app == teclado ]] && echo 'Recommends: gurim-teclado-virtual' || echo 'Recommends: gamemode')
 Section: utils
 Priority: optional
 Description: Gurim ${app^} para instalações do Gurim OS
  Atualiza o aplicativo integrado ao Gurim OS e seu ícone.
- Requer os componentes do Gurim OS incluídos na imagem do sistema.
+ Usa o serviço do Gurim OS que já vem no sistema.
 EOF
     if [[ $app == teclado ]]; then
+        install -Dm644 sistema/usr/lib/gurim/gurim_teclado_virtual.py "$pacote/usr/lib/gurim/gurim_teclado_virtual.py"
         install -Dm644 sistema/usr/share/kglobalaccel/gurim-teclado.desktop "$pacote/usr/share/kglobalaccel/gurim-teclado.desktop"
         install -Dm755 sistema/usr/lib/gurim/gurim-teclado-led "$pacote/usr/lib/gurim/gurim-teclado-led"
         cat >"$pacote/DEBIAN/postinst" <<'POST'

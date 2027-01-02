@@ -17,6 +17,8 @@ Package: *
 Pin: origin eritongrnascimento-svg.github.io
 Pin-Priority: 1
 PIN
+# 32 bits ligado de fábrica: a Steam do Ubuntu e o Wine precisam. Só a arquitetura; nenhum pacote i386 vai na imagem
+dpkg --add-architecture i386
 apt-get update -q > /tmp/gurim/apt-update.log 2>&1 \
     || { tail -20 /tmp/gurim/apt-update.log; exit 1; }
 # Atualiza a base primeiro (sem remover nada): pacotes -dev instalados depois puxavam só parte
@@ -55,6 +57,12 @@ for f in /tmp/gurim/pacotes-prontos/*.deb; do
     nome=$(dpkg-deb -f "$f" Package); versao=$(dpkg-deb -f "$f" Version)
     instalada=$(dpkg-query -W -f='${Status} ${Version}' "$nome" 2>/dev/null | awk '$3=="installed"{print $4}' || true)
     if [[ -n $instalada ]] && dpkg --compare-versions "$instalada" ge "$versao"; then
+        # A base pode trazer uma cópia solta por cima do arquivo do pacote: volta a do pacote
+        if [[ $instalada == "$versao" ]] && dpkg -V "$nome" 2>/dev/null | grep -qv ' c '; then
+            dpkg --force-confold -i "$f" > /tmp/gurim/refeito.log 2>&1 || { tail -20 /tmp/gurim/refeito.log; exit 1; }
+            echo "Refeito (a base o trazia alterado): $nome $instalada"
+            continue
+        fi
         echo "Já instalado: $nome $instalada"
         continue
     fi
