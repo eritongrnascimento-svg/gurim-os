@@ -10,7 +10,7 @@ R=$T/r
 for f in usr/bin/gurim-layout:755 usr/bin/gurim-sobre:755 usr/lib/gurim/gurim-tema-vigia:755 \
          usr/lib/gurim/gurim_motor.py:644 usr/lib/gurim/gurim_aparencia.py:644 usr/lib/gurim/gurim_desfoque.py:644 \
          usr/lib/gurim/gurim_layout.py:644 usr/lib/gurim/gurim_sobre_dados.py:644 \
-         usr/lib/gurim/gurim-nucleos:755 usr/lib/gurim/gurim_gaming.py:644 usr/lib/gurim/gurim_proton_ntfs.py:644 \
+         usr/lib/gurim/gurim-ilha-por-desktop:755 usr/lib/gurim/gurim-nucleos:755 usr/lib/gurim/gurim_gaming.py:644 usr/lib/gurim/gurim_proton_ntfs.py:644 \
          usr/share/applications/gurim-layout.desktop:644 usr/share/applications/gurim-sobre.desktop:644 \
          usr/share/applications/gurim-comum.desktop:644 usr/share/icons/hicolor/scalable/apps/gurim-comum.svg:644; do
     install -Dm"${f##*:}" "$S/${f%:*}" "$R/${f%:*}"

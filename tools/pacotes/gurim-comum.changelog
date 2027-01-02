@@ -2,6 +2,8 @@ gurim-comum (1.0.7) stable; urgency=medium
 
   * Conta nova abre com o papel de parede Lençóis Maranhenses. Quem já tem
     conta continua com o papel de parede que usa.
+  * O Plasma e o Gurim Desktop guardam ajustes da Ilha separados: mudar em um
+    não mexe no outro.
 
  -- Gurim OS <contato@gurimos.cloud>  Fri, 01 Jan 2027 12:30:00 -0300
 
