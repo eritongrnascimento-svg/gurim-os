@@ -8,6 +8,8 @@
                                                      --se-mudou: só grava se kernel, GRUB, shim ou EFI mudaram)
   gurim-recovery-auxiliar entradas                   "Gurim Recovery" na placa-mãe (no fim da ordem) e no GRUB
   gurim-recovery-auxiliar testar                     próximo boot (só uma vez) pela partição de recuperação
+  gurim-recovery-auxiliar pendrive DISCO SERIE TAMANHO servidor:VERSAO|iso:ARQUIVO|nada
+                                                     apaga o pendrive USB e faz o do Gurim; fechar a entrada = parar
   gurim-recovery-auxiliar remover                    apaga a partição, a entrada da placa e a do GRUB
 
 Linhas "gurim-recovery: texto" contam o andamento ao app. Nada de partição é feito sem o plano refeito aqui
@@ -178,7 +180,7 @@ def kernels_do_sistema():
 
 def impressao():
     """Hash do que importa para o boot: se não mudou, o gatilho do APT não regrava nada."""
-    h = hashlib.sha256(b"recovery-0.3.3")
+    h = hashlib.sha256(b"recovery-0.4.0")
     for c in ("/boot/grub/grub.cfg", "/etc/fstab", "/etc/default/grub", "/usr/lib/shim/shimx64.efi.signed.latest",
               "/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"):
         try:
@@ -208,8 +210,19 @@ def impressao():
     return h.hexdigest()
 
 
+def em_chroot():
+    """Dentro de um sistema em preparo (instalador, troca de versão), não no computador ligado."""
+    try:
+        a, b = os.stat("/"), os.stat("/proc/1/root/.")
+        return (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino)
+    except OSError:
+        return False
+
+
 def atualizar(forcar=False):
     precisa_root()
+    if not forcar and em_chroot():
+        return
     e = D.estado()
     rec = e["recovery"]
     if not rec:
@@ -224,6 +237,8 @@ def atualizar(forcar=False):
         anterior = {}
     if not forcar and anterior.get("impressao") == imp:
         return
+    if e["uefi"] and not e["esp"]:
+        falhar("não achei a partição EFI do sistema; a cópia guardada antes continua valendo")
     conferir_fontes()
     rv = volume(rec)
     avisar("copiando a partição EFI, a tabela de partições e as entradas da placa-mãe")
@@ -334,6 +349,34 @@ def remover():
     avisar("partição de recuperação removida (o espaço ficou livre no disco)")
 
 
+def pendrive(dev, serie, tamanho, oque):
+    precisa_root()
+    import threading
+    sys.path.insert(0, "/usr/lib/gurim-recovery/lib/gurim-update")
+    import gurim_recovery_pendrive as P
+    import gurim_recovery_reparo as R
+    conferir_fontes()
+    parar = threading.Event()
+
+    def ouvir():
+        # leitura direta: pelo sys.stdin o Python aborta ao sair com esta linha de execução ainda esperando
+        try:
+            while os.read(0, 64):
+                pass
+        except OSError:
+            pass
+        parar.set()
+    threading.Thread(target=ouvir, daemon=True).start()
+    relato = R.Relato(lambda t: avisar(t), lambda t, *_: print("@@ETAPA " + t, flush=True),
+                      lambda fr, t="": print(f"@@PARTE {'-' if fr is None else round(fr, 4)} {t or ''}", flush=True))
+    tipo, _, valor = oque.partition(":")
+    try:
+        P.criar(dev, serie, int(tamanho), relato, versao=valor if tipo == "servidor" else None,
+                iso=os.path.realpath(valor) if tipo == "iso" else None, parar=parar)
+    except (R.ErroReparo, F.ErroFat, OSError, subprocess.SubprocessError) as e:
+        falhar(str(e))
+
+
 def principal(a):
     if not a:
         print(__doc__)
@@ -352,6 +395,8 @@ def principal(a):
         entradas()
     elif cmd == "testar":
         testar()
+    elif cmd == "pendrive" and len(a) == 5:
+        pendrive(*a[1:])
     elif cmd == "remover":
         remover()
     else:

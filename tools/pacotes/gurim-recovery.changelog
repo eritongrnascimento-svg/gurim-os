@@ -1,0 +1,15 @@
+gurim-recovery (0.4.0-2) stable; urgency=medium
+
+  * Recuperar pela internet sem pendrive, pela partição de recuperação, com
+    cabo ou Wi-Fi: recuperar a versão estável ou atualizar para a mais
+    recente. Pastas, contas e programas ficam.
+  * Pendrive do Gurim: o app cria um pendrive que conserta, recupera,
+    atualiza e instala o Gurim OS, em computadores com UEFI e BIOS antigo.
+  * Depois de cada reparo, confere se o computador vai iniciar e reinicia
+    sozinho em 20 segundos, com opção de ficar na tela.
+  * Se a energia cair durante a troca do sistema, o Recovery abre e termina
+    sozinho. Se a internet cair, ele espera e continua de onde parou.
+  * Só usa versões com a assinatura e o SHA-256 conferidos.
+  * Telas novas, com etapas, andamento e detalhes técnicos.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 02 Jan 2027 14:30:00 -0300

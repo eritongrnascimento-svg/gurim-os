@@ -1,0 +1,26 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: gurim-recovery-imagem-4
+Source: https://github.com/eritongrnascimento-svg/gurim-os
+
+Files: *
+Copyright: 2026 Gurim OS
+License: GPL-3+
+ This program is free software: you can redistribute it and/or modify it under
+ the terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version.
+ .
+ On Debian systems, the complete text of the GNU General Public License version
+ 3 can be found in /usr/share/common-licenses/GPL-3.
+
+Files: usr/lib/gurim/recovery/*
+Copyright: autores de cada programa
+License: varias
+ A imagem de recuperação junta programas do Ubuntu sem alteração, cada um com
+ a própria licença (GPL, LGPL, MIT, BSD e outras), e o Gurim Recovery.
+ .
+ O código-fonte desses programas está no repositório do Ubuntu:
+ https://packages.ubuntu.com
+ .
+ O gerador da imagem, com a lista de pacotes, está em tools/gerar-recovery.py:
+ https://github.com/eritongrnascimento-svg/gurim-os

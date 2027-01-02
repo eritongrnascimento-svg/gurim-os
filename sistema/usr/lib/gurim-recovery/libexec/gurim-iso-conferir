@@ -1,0 +1,77 @@
+#!/usr/bin/python3 -I
+"""Confere a assinatura e o SHA-256 da ISO escolhida (root; chamado pelo gurim-atualizar-sistema --iso).
+
+  gurim-iso-conferir ARQUIVO.iso [--no-lugar]
+  gurim-iso-conferir --pacotes RAIZ_DA_IMAGEM SQUASHFS VERSAO [PASTA_DA_ISO]     os pacotes de dentro, contra a lista assinada
+Saída:  @@CONFERINDO <0..100>   e, no fim,  @@ISO <arquivo conferido>  e  @@VERSAO <versão>,  ou  @@ERRO <motivo> (saída 1)
+No --pacotes:  @@PACOTES <quantos>  |  @@SEMLISTA <motivo>  |  @@ERRO <motivo>
+--no-lugar: sem a cópia protegida (na sessão do pendrive não há disco para ela).
+"""
+import os
+import shutil
+import sys
+
+_aqui = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(_aqui, "../lib/gurim-update"), "/usr/lib/gurim-update", "/usr/lib/gurim"]
+import gurim_iso as I  # noqa: E402
+import gurim_pacotes as P  # noqa: E402
+
+PASTA = "/var/cache/gurim-iso"
+
+
+def main():
+    iso, no_lugar = os.path.realpath(sys.argv[1]), "--no-lugar" in sys.argv[2:]
+    if os.geteuid() != 0:
+        sys.exit("gurim-iso-conferir: precisa de root")
+    destino = None
+    if not no_lugar:
+        shutil.rmtree(PASTA, ignore_errors=True)        # sobra de uma tentativa interrompida
+        os.mkdir(PASTA, 0o700)
+        destino = os.path.join(PASTA, "conferida.iso")
+    ultimo = -1
+
+    def andamento(f):
+        nonlocal ultimo
+        if int(f * 100) != ultimo:
+            ultimo = int(f * 100)
+            print(f"@@CONFERINDO {ultimo}", flush=True)
+    try:
+        caminho, versao = I.conferir(iso, destino, andamento)
+    except I.NaoConfere as e:
+        shutil.rmtree(PASTA, ignore_errors=True)
+        print(f"@@ERRO {e}", flush=True)
+        sys.exit(1)
+    print(f"@@ISO {caminho}\n@@VERSAO {versao}", flush=True)
+
+
+def pacotes(raiz, squashfs, versao, pasta=None):
+    if not I.VERSAO.fullmatch(versao) or ".." in versao:
+        sys.exit("versão inválida")
+    lista, existe = I.lista_de_pacotes(versao, pasta)
+    if lista is None:
+        print("@@SEMLISTA " + ("não consegui baixar a lista de pacotes agora" if existe else "esta versão não tem lista de pacotes"), flush=True)
+        return
+    ultimo = -1
+
+    def andamento(f):
+        nonlocal ultimo
+        if int(f * 100) != ultimo:
+            ultimo = int(f * 100)
+            print(f"@@CONFERINDO {ultimo}", flush=True)
+    try:
+        dif = P.comparar(lista, P.retrato(raiz, squashfs, andamento))
+    except (P.NaoLida, OSError, ValueError) as e:
+        print(f"@@ERRO não consegui ler os pacotes da ISO ({e}). Nada foi alterado.", flush=True)
+        sys.exit(1)
+    for d in dif[:40]:
+        print("    " + d)
+    if dif:
+        print(f"@@ERRO {len(dif)} pacote(s) da ISO não conferem com a lista assinada ({'; '.join(dif[:3])}). Nada foi alterado.", flush=True)
+        sys.exit(1)
+    print(f"@@PACOTES {len(lista) - 1}", flush=True)
+
+
+if sys.argv[1] == "--pacotes":
+    pacotes(*sys.argv[2:6])
+else:
+    main()

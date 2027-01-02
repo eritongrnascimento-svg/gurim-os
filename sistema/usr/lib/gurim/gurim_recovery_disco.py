@@ -236,9 +236,9 @@ def tamanho_texto(n):
     if n is None:
         return "—"
     for un in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or un == "TB":
+        if n < 1000 or un == "TB":
             return (f"{n:.0f} {un}" if un == "B" else f"{n:.1f} {un}").replace(".", ",")
-        n /= 1024
+        n /= 1000
 
 
 def estado(discos=None, boot=None):

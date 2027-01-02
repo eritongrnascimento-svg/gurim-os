@@ -47,4 +47,6 @@ mountroot() {
     echo "$dev" > "${rootmnt}/etc/gurim-recovery-particao"
     echo "$uuid" > "${rootmnt}/etc/gurim-recovery-uuid"
     run_scripts /scripts/local-bottom
+    # A tela de abertura segura a placa de vídeo: se não sair aqui, a janela do Recovery não abre
+    if command -v plymouth >/dev/null 2>&1; then plymouth quit --retain-splash 2>/dev/null || plymouth quit || true; fi
 }
