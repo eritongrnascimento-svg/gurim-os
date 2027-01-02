@@ -11,7 +11,10 @@ com predefinições; visualizadores fixos ou aleatórios; letras sincronizadas e
 temas nas cores do gaturamo; controle pelo Plasma e pelas teclas de mídia (MPRIS).
 
   gurim-player [arquivos ou pastas ou endereços de rádio...]
+  gurim-player --nova-janela [arquivos...]     abre outro Player, independente do que já está aberto
+  gurim-player --comparar [video-a video-b]    dois vídeos lado a lado, com o FPS real de cada um
 """
+import copy
 import math
 import os
 import random
@@ -41,11 +44,12 @@ gi.require_version("Gst", "1.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gst, Gtk, Pango  # noqa: E402
 import gurim_aparencia as AP  # noqa: E402  (depois das versões do GTK)
+import gurim_player_comparar as comparar  # noqa: E402
 import gurim_player_midia as midia  # noqa: E402
 
 APP_ID = "io.github.gurim.Player"
 NOME = "Gurim Player"
-VERSAO = "1.1.4"
+VERSAO = "1.2.0"
 
 # Temas: (fundo, fundo2, texto, destaque, destaque2). "gaturamo" é o pássaro do Gurim:
 # azul-marinho profundo com o peito amarelo.
@@ -171,7 +175,7 @@ def css_tema(chave, destaque=None):
 .gp button.plano:disabled {{ opacity: 0.35; }}
 .gp .video-titulo {{ font-family: "Inter Display", Inter, sans-serif; font-size: 13pt; font-weight: 700; color: white;
     background-image: linear-gradient(180deg, alpha(black, 0.65), transparent); padding: 14px 20px 28px 20px; }}
-"""
+""" + comparar.CSS
 
 
 def rotulo(texto="", classe="", xalign=0.0, wrap=False, linhas=0, elipse=False):
@@ -218,6 +222,18 @@ def faixa_rotulo(f):
     return f"{artista} — {f.get('titulo', '')}" if artista else f.get("titulo", "")
 
 
+def saida_video():
+    """(widget, sink, usa GL). Pela placa (glsinkbin + gtkglsink) quando dá; senão gtksink."""
+    if os.environ.get("GURIM_PLAYER_SINK") != "gtk":
+        gl = Gst.ElementFactory.make("gtkglsink", None)
+        caixa = Gst.ElementFactory.make("glsinkbin", None)
+        if gl and caixa:
+            caixa.set_property("sink", gl)
+            return gl.get_property("widget"), caixa, True
+    sink = Gst.ElementFactory.make("gtksink", None)
+    return sink.get_property("widget"), sink, False
+
+
 # =========================================================================== som
 class Motor:
     """playbin com equalizador de 10 bandas e espectro (para os visualizadores)."""
@@ -248,17 +264,8 @@ class Motor:
         self.uri = None
 
     def _saida_video(self):
-        """(widget, sink). Pela placa (glsinkbin + gtkglsink) quando dá; senão gtksink."""
-        if os.environ.get("GURIM_PLAYER_SINK") != "gtk":
-            gl = Gst.ElementFactory.make("gtkglsink", None)
-            caixa = Gst.ElementFactory.make("glsinkbin", None)
-            if gl and caixa:
-                caixa.set_property("sink", gl)
-                self.gl = True
-                return gl.get_property("widget"), caixa
-        sink = Gst.ElementFactory.make("gtksink", None)
-        self.gl = False
-        return sink.get_property("widget"), sink
+        widget, sink, self.gl = saida_video()
+        return widget, sink
 
     def trocar_para_sem_gl(self):
         """O GL falhou (driver ou sessão sem suporte): troca a saída e reabre onde estava."""
@@ -285,7 +292,7 @@ class Motor:
         self.tocando = True
 
     def _conferir_video(self):
-        tem = self.play.get_property("n-video") > 0
+        tem = self.uri is not None and self.play.get_property("n-video") > 0
         if tem != self.tem_video:
             self.tem_video = tem
             self.ao_mudar("video", tem)
@@ -628,7 +635,9 @@ class Mpris:
             self.con = con
             for iface in self.interfaces:
                 con.register_object(self.CAMINHO, iface, self._chamada, self._ler, self._gravar)
-        Gio.bus_own_name(Gio.BusType.SESSION, "org.mpris.MediaPlayer2.gurim_player",
+        # cada janela extra tem o próprio nome (regra do MPRIS): as teclas de mídia escolhem entre elas
+        Gio.bus_own_name(Gio.BusType.SESSION, "org.mpris.MediaPlayer2.gurim_player" +
+                         (f".instance{os.getpid()}" if janela.extra else ""),
                          Gio.BusNameOwnerFlags.NONE, None, adquirido, None)
 
     def _metadados(self):
@@ -810,11 +819,15 @@ class Detalhes(Gtk.Dialog):
 
 
 class Player(Gtk.ApplicationWindow):
-    def __init__(self, app):
+    def __init__(self, app, extra=False):
         super().__init__(application=app, title=NOME)
+        self.extra = extra             # janela a mais: não lê nem grava a fila da principal
         self.set_default_size(1120, 740)
         self.set_icon_name("gurim-player")
         self.cfg = sv.ler_config()
+        self.cfg_inicial = copy.deepcopy(self.cfg)
+        self.comparador = None         # a tela Comparar vídeos, enquanto está aberta
+        self._comparar_pronto = None   # a mesma tela, guardada para a próxima vez
         self.bib = sv.Biblioteca()
         self.fila, self.indice, self.ordem = [], -1, []
         self.titulo_atual = self.artista_atual = ""
@@ -891,8 +904,9 @@ class Player(Gtk.ApplicationWindow):
         self.paginas.set_visible_child_name("tocando" if ultima == "video" else ultima)
         self._mostrar_biblioteca()
         self._mostrar_playlists()
-        self._restaurar_fila()
-        em_segundo_plano(lambda: self.bib.escanear(self.cfg["pastas"]), lambda r, e: self._mostrar_biblioteca())
+        if not extra:
+            self._restaurar_fila()
+            em_segundo_plano(lambda: self.bib.escanear(self.cfg["pastas"]), lambda r, e: self._mostrar_biblioteca())
 
     # ------------------------------------------------------------ tema e menu
     def aplicar_tema(self, chave):
@@ -938,6 +952,14 @@ class Player(Gtk.ApplicationWindow):
             r.set_active(chave == self.cfg["tema"])
             r.connect("toggled", lambda b, k=chave: b.get_active() and self.aplicar_tema(k))
             caixa.pack_start(r, False, False, 0)
+        caixa.pack_start(Gtk.Separator(margin_top=6, margin_bottom=6), False, False, 0)
+        item("Nova janela (Ctrl+N)", self.nova_janela)
+        item("Comparar vídeos…", self.comparar_videos)
+        outra = Gtk.CheckButton(label="Abrir arquivos em janela nova")
+        outra.set_tooltip_text("Cada vídeo ou música aberto pelo gerenciador de arquivos ganha a própria janela")
+        outra.set_active(self.cfg.get("janela_nova", False))
+        outra.connect("toggled", lambda b: self._guardar("janela_nova", b.get_active()))
+        caixa.pack_start(outra, False, False, 4)
         cheia = Gtk.CheckButton(label="Vídeo abre em tela cheia")
         cheia.set_active(self.cfg.get("video_tela_cheia", True))
         cheia.connect("toggled", lambda b: self.cfg.__setitem__("video_tela_cheia", b.get_active()))
@@ -1057,6 +1079,11 @@ class Player(Gtk.ApplicationWindow):
         b.get_style_context().add_class("principal")
         b.connect("clicked", lambda *_: self.abrir_video())
         self.video_vazio.pack_start(b, False, False, 0)
+        b = Gtk.Button(label="Comparar dois vídeos…", halign=Gtk.Align.CENTER)
+        b.get_style_context().add_class("chip")
+        b.set_tooltip_text("Dois vídeos lado a lado, com o FPS real de cada um")
+        b.connect("clicked", lambda *_: self.comparar_videos())
+        self.video_vazio.pack_start(b, False, False, 0)
         self.pagina_video.add_overlay(self.video_vazio)
         self.v_titulo = rotulo("", "video-titulo", elipse=True)
         self.v_titulo.set_valign(Gtk.Align.START)
@@ -1064,7 +1091,74 @@ class Player(Gtk.ApplicationWindow):
         self.v_titulo.set_no_show_all(True)
         self.pagina_video.add_overlay(self.v_titulo)
         self.pagina_video.set_overlay_pass_through(self.v_titulo, True)
-        return self.pagina_video
+        self.pilha_video = Gtk.Stack()
+        self.pilha_video.add_named(self.pagina_video, "um")
+        return self.pilha_video
+
+    # ------------------------------------------------------------ comparar vídeos
+    def comparar_videos(self, caminhos=()):
+        """Abre a comparação na aba Vídeo. O vídeo que estava tocando vira o lado A."""
+        caminhos = [os.path.abspath(c) for c in caminhos][:2]
+        f = self.atual()
+        if not caminhos and self.em_video and f and f.get("caminho"):
+            caminhos = [f["caminho"]]
+        if self.em_video:
+            self.motor.parar()
+            self.motor.uri = None
+            self.motor.tem_video = False
+            self._modo_video(False)
+        elif self.motor.tocando:
+            self.motor.pausar()
+        self._atualizar_tocar()
+        if not self.comparador:
+            if not self._comparar_pronto:
+                self._comparar_pronto = comparar.Comparar(self, saida_video, self.fechar_comparacao)
+                self.pilha_video.add_named(self._comparar_pronto, "dois")
+                self._comparar_pronto.show_all()
+            self.comparador = self._comparar_pronto
+        self.pilha_video.set_visible_child_name("dois")
+        self.paginas.set_visible_child_name("video")
+        self._visual_comparar()
+        if caminhos:
+            self.comparador.abrir_em(self.comparador.a, caminhos)
+        self._atualizar_botoes_video()
+
+    def fechar_comparacao(self):
+        c, self.comparador = self.comparador, None
+        if not c:
+            return
+        c.encerrar()
+        if self.cheia:
+            self.unfullscreen()
+        self.pilha_video.set_visible_child_name("um")
+        self._visual_comparar()
+        self._atualizar_botoes_video()
+
+    def _comparando(self):
+        return bool(self.comparador) and self.paginas.get_visible_child_name() == "video"
+
+    def _visual_comparar(self):
+        """Na tela de comparação os controles são os dela; nas outras abas volta a barra de sempre."""
+        ctx = self.get_style_context()
+        if self._comparando():
+            ctx.add_class("modo-video")
+            self.barra.hide()
+            self.comparador.mostrar_barras()
+        else:
+            if not self.em_video:
+                ctx.remove_class("modo-video")
+            self.barra.show()
+
+    def nova_janela(self):
+        try:
+            Gio.Subprocess.new([sys.executable, os.path.realpath(__file__), "--nova-janela"], Gio.SubprocessFlags.NONE)
+        except GLib.Error as ex:
+            self._aviso(f"Não consegui abrir outra janela: {ex.message}")
+
+    def _guardar(self, chave, valor):
+        """Grava na hora uma opção que vale para as próximas aberturas."""
+        self.cfg[chave] = self.cfg_inicial[chave] = valor
+        sv.gravar_config(dict(sv.ler_config(), **{chave: valor}))
 
     def _trocar_saida_video(self, widget):
         velho = self.caixa_video.get_child()
@@ -1080,6 +1174,8 @@ class Player(Gtk.ApplicationWindow):
             ligar = False   # música com capa embutida não vira vídeo
         if ligar == self.em_video:
             return
+        if ligar:
+            self.fechar_comparacao()
         self.em_video = ligar
         self._conferir_espectro()
         ctx = self.get_style_context()
@@ -1116,6 +1212,10 @@ class Player(Gtk.ApplicationWindow):
             (ctx.add_class if no_video else ctx.remove_class)("modo-video")
             self._controles_sobre_video(no_video)
             self._mostrar_controles()
+        elif self.comparador:
+            if not self._comparando():
+                self.comparador.pausar()
+            self._visual_comparar()
 
     def _atualizar_botoes_video(self):
         """Legenda e tela cheia: só funcionam com vídeo; a dica diz o motivo quando estão apagados."""
@@ -1185,7 +1285,7 @@ class Player(Gtk.ApplicationWindow):
         return True
 
     def alternar_tela_cheia(self):
-        if not self.em_video:
+        if not self.em_video and not self._comparando():
             return
         if not self.cheia:
             self.paginas.set_visible_child_name("video")
@@ -1209,6 +1309,9 @@ class Player(Gtk.ApplicationWindow):
 
     def _mostrar_controles(self):
         """Em tela cheia, controles e título somem depois de 2,5 s sem mexer o mouse."""
+        if self._comparando():
+            self.comparador.mostrar_barras()
+            return False
         self.barra.show()
         if self.em_video and self.cheia:
             self.v_titulo.show()
@@ -1448,7 +1551,9 @@ class Player(Gtk.ApplicationWindow):
         self.b_legenda.connect("clicked", lambda *_: self.alternar_legendas())
         self.b_cheia = botao_icone("view-fullscreen-symbolic", "Tela cheia")
         self.b_cheia.connect("clicked", lambda *_: self.alternar_tela_cheia())
-        for w in (self.b_legenda, self.b_aleatorio, b_ant, self.b_tocar, b_prox, self.b_repetir, self.b_cheia):
+        self.b_comparar = botao_icone("view-dual-symbolic", "Comparar com outro vídeo")
+        self.b_comparar.connect("clicked", lambda *_: self.comparar_videos())
+        for w in (self.b_legenda, self.b_aleatorio, b_ant, self.b_tocar, b_prox, self.b_repetir, self.b_cheia, self.b_comparar):
             controles.pack_start(w, False, False, 0)
         centro.pack_start(controles, False, False, 0)
         linha = Gtk.Box(spacing=8)
@@ -1590,6 +1695,8 @@ class Player(Gtk.ApplicationWindow):
         self.lista_fila.show_all()
 
     def alternar(self):
+        if self._comparando():
+            return self.comparador.alternar()
         if not self.atual():
             if self.fila:
                 self.tocar_indice(self.ordem[0] if self.ordem else 0)
@@ -1711,8 +1818,13 @@ class Player(Gtk.ApplicationWindow):
 
     def _tecla(self, _w, ev):
         foco = self.get_focus()
+        if ev.state & Gdk.ModifierType.CONTROL_MASK and ev.keyval in (Gdk.KEY_n, Gdk.KEY_N):
+            self.nova_janela()
+            return True
         if isinstance(foco, Gtk.Entry):
             return False
+        if self._comparando() and self.comparador.tecla(ev):
+            return True
         if ev.keyval == Gdk.KEY_space:
             self.alternar()
             return True
@@ -2378,7 +2490,13 @@ class Player(Gtk.ApplicationWindow):
     def _ao_fechar(self, *_):
         import json
         self.cfg["ultima_aba"] = self.paginas.get_visible_child_name()
-        sv.gravar_config(self.cfg)
+        self.fechar_comparacao()
+        # só o que mudou nesta janela: outra pode ter gravado as escolhas dela enquanto esta estava aberta
+        mudou = {k: v for k, v in self.cfg.items() if k not in self.cfg_inicial or self.cfg_inicial[k] != v}
+        sv.gravar_config(dict(sv.ler_config(), **mudou))
+        if self.extra:
+            self.motor.parar()
+            return False
         try:
             with open(os.path.join(sv.DADOS, "fila.json"), "w", encoding="utf-8") as f:
                 json.dump({"fila": self.fila[:2000], "indice": self.indice}, f, ensure_ascii=False)
@@ -2389,9 +2507,13 @@ class Player(Gtk.ApplicationWindow):
 
 
 class Aplicacao(Gtk.Application):
-    def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+    """`extra`: um Player independente (processo próprio), sem falar com o que já está aberto."""
+
+    def __init__(self, extra=False, comparacao=None):
+        flags = Gio.ApplicationFlags.HANDLES_OPEN
+        super().__init__(application_id=APP_ID, flags=flags | Gio.ApplicationFlags.NON_UNIQUE if extra else flags)
         self.janela = None
+        self.extra, self.comparacao = extra, comparacao
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -2400,7 +2522,9 @@ class Aplicacao(Gtk.Application):
 
     def do_activate(self):
         if not self.janela:
-            self.janela = Player(self)
+            self.janela = Player(self, self.extra)
+            if self.comparacao is not None:
+                self.janela.comparar_videos(self.comparacao)
         self.janela.present()
 
     def do_open(self, arquivos, *_):
@@ -2410,4 +2534,11 @@ class Aplicacao(Gtk.Application):
 
 
 if __name__ == "__main__":
-    sys.exit(Aplicacao().run(sys.argv))
+    argumentos = sys.argv[1:]
+    nova = "--nova-janela" in argumentos
+    comparacao = "--comparar" in argumentos
+    argumentos = [a for a in argumentos if a not in ("--nova-janela", "--comparar")]
+    if argumentos and sv.ler_config().get("janela_nova"):
+        nova = True
+    sys.exit(Aplicacao(nova or comparacao, argumentos if comparacao else None).run(
+        sys.argv[:1] + ([] if comparacao else argumentos)))

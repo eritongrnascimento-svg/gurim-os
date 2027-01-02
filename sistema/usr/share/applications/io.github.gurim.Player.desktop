@@ -13,3 +13,14 @@ Categories=AudioVideo;Audio;Video;Player;
 Keywords=música;vídeo;video;filme;mp4;mkv;musica;rádio;radio;playlist;mp3;flac;letra;equalizador;
 MimeType=audio/mpeg;audio/mp3;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/opus;audio/mp4;audio/x-m4a;audio/aac;audio/x-wav;audio/wav;audio/x-ms-wma;audio/x-ape;audio/x-mpegurl;audio/x-scpls;application/xspf+xml;video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/avi;video/vnd.avi;video/mpeg;video/x-mpeg2;video/mp2t;video/x-flv;video/3gpp;video/3gpp2;video/ogg;video/x-ogm+ogg;video/x-ms-wmv;video/x-ms-asf;video/x-m4v;video/dv;video/x-theora+ogg;application/x-matroska;
 StartupNotify=true
+Actions=nova-janela;comparar;
+
+[Desktop Action nova-janela]
+Name=Nova janela
+Name[en]=New Window
+Exec=gurim-player --nova-janela
+
+[Desktop Action comparar]
+Name=Comparar vídeos
+Name[en]=Compare Videos
+Exec=gurim-player --comparar

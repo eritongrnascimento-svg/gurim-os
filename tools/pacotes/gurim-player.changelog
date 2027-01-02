@@ -1,3 +1,14 @@
+gurim-player (1.2.0) stable; urgency=medium
+
+  * Várias janelas: Nova janela no menu, Ctrl+N e no botão direito do ícone.
+    Opção para cada arquivo abrir na própria janela.
+  * Comparar vídeos: dois vídeos na mesma janela, tocando juntos, lado a lado
+    ou empilhados, com ajuste de atraso, quadro a quadro e escolha do som.
+  * FPS real de cada vídeo: conta só os quadros com imagem nova. Mostra média,
+    1% pior, maior travada e gráfico; o trecho medido pode ser marcado.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 02 Jan 2027 12:30:00 -0300
+
 gurim-player (1.1.4) stable; urgency=medium
 
   * Botão de detalhes da mídia ao lado do volume, na tecla I e no menu da

@@ -89,7 +89,7 @@ def ler_config():
 
 
 def gravar_config(cfg):
-    tmp = CONFIG + ".tmp"
+    tmp = f"{CONFIG}.{os.getpid()}.tmp"      # várias janelas do Player podem gravar ao mesmo tempo
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=1)
     os.replace(tmp, CONFIG)
