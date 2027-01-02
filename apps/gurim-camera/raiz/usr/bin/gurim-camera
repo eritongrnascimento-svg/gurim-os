@@ -32,7 +32,7 @@ import gurim_motor as M  # noqa: E402
 
 APP_ID = "io.github.gurim.Camera"
 NOME = "Gurim Câmera"
-VERSAO = "1.0.9"
+VERSAO = "1.0.10"
 CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
                       "gurim", "camera.json")
 
@@ -90,7 +90,8 @@ CSS = """
 .cam label.cam-toast { color: @m_texto; }
 .cam label.cam-toast.erro { color: @m_perigo; }
 
-.cam .cam-visor {
+/* o Overlay não pinta fundo no GTK3: quem pinta é a caixa de dentro */
+.cam .cam-visor .cam-visor-fundo {
     background-color: #05070f;
     border: 1px solid @m_linha;
     border-top: 2px solid @m_destaque;
@@ -199,9 +200,11 @@ CSS = """
     font-family: "Archivo", "Inter", sans-serif; font-size: 96px; font-weight: 800; color: #ffffff;
     text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
 }
-.cam .cam-vazio-icone { color: @m_fraco; }
+.cam .cam-vazio-icone { color: #aab3c8; }
 .cam .cam-visor label.cam-aviso { color: #e8ecf6; font-size: 15pt; font-weight: 700; }
 .cam .cam-visor label.cam-status { color: #aab3c8; }
+.cam .cam-visor button.cam-acao { border-color: rgba(255,255,255,0.28); }
+.cam .cam-visor button.cam-acao, .cam .cam-visor button.cam-acao label { color: #e8ecf6; }
 .cam .cam-toast-caixa { background-color: rgba(10, 20, 48, 0.9); border-color: rgba(255,255,255,0.14); }
 .cam .cam-toast-caixa label.cam-toast { color: #e8ecf6; }
 .cam label.cam-valor {
@@ -299,7 +302,7 @@ class Janela(Gtk.ApplicationWindow):
 
         self.palco = classe(Gtk.Overlay(), "cam-visor")
         self.palco.set_size_request(520, 300)
-        self.moldura = Gtk.Box()
+        self.moldura = classe(Gtk.Box(), "cam-visor-fundo")
         self.palco.add(self.moldura)
 
         # grade (regra dos terços), por cima da imagem, sem pegar clique
