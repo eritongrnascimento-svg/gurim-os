@@ -57,6 +57,12 @@ if [[ -f $APRESENTACAO && -d /usr/share/sddm/themes/gurim ]]; then
         /usr/share/sddm/themes/gurim/fundo-gurim.jpg
 fi
 
+# Tela de entrada reserva (quando a do Gurim Desktop não abre): só QtQuick, sem nada do Plasma, que pode não estar instalado
+R=/usr/share/sddm/themes/gurim
+[[ -f $R/fundo-gurim.jpg ]] || { echo "ERRO: tela de entrada reserva sem fundo"; exit 1; }
+find "$R" -mindepth 1 -not -name fundo-gurim.jpg -delete
+install -m 644 /tmp/gurim/tools/login-reserva/* "$R/"
+
 for f in /usr/share/plasma/look-and-feel/org.gurim.escuro/contents/defaults \
          /usr/share/plasma/look-and-feel/org.gurim.claro/contents/splash/Splash.qml \
          /usr/share/plasma/desktoptheme/gurim-escuro/metadata.json \

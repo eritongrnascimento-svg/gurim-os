@@ -68,6 +68,13 @@ elif [[ -n ${GURIM_ENSAIO:-} ]]; then
 else
     echo "ERRO: a 0.5.7 precisa do gurim-login 0.1.0~beta2.9 ou mais novo (achei $v)"; exit 1
 fi
+# O instalador deixa só a área de trabalho escolhida: a retirada de qualquer uma não pode levar app do Gurim nem a Ilha.
+for alvo in "plasma-desktop plasma-workspace kwin-wayland kwin-x11 systemsettings kscreen plasma-pa plasma-nm powerdevil" gurim-desktop; do
+    # shellcheck disable=SC2086
+    leva=$(apt-get -s purge --autoremove $alvo < /dev/null | awk '/^Purg/{print $2}' | grep -E '^(gurim-|ilha$|lume-)' | grep -vxE 'gurim-desktop' || true)
+    [[ -z $leva ]] || { echo "ERRO: retirar $alvo levaria: $leva"; exit 1; }
+done
+if grep -rqE 'org\.kde|plasma' /usr/share/sddm/themes/gurim; then echo "ERRO: a tela de entrada reserva depende do Plasma"; exit 1; fi
 # Originais de /etc desta versão: na próxima troca, o Gurim Update sabe o que a pessoa mudou
 python3 -I /usr/lib/gurim/gurim_preservar.py base / /usr/share/gurim/update/originais-desta-versao.gz
 # Sem estas marcas o systemd acha que /usr acabou de ser atualizado e refaz o índice de bibliotecas em toda partida

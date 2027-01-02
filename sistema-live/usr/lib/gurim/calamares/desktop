@@ -1,9 +1,9 @@
 #!/bin/bash
 # Gurim OS / Calamares: aplica a área de trabalho escolhida. Uso: desktop /caminho/do/alvo gde|plasma (fora do chroot)
-#  - Os dois ficam instalados; o escolhido já vem marcado na tela de entrada, que é sempre a do Gurim Desktop.
-#  - gde: o Plasma continua na tela de entrada, como reserva enquanto o GDE é beta.
-#  - plasma: o GDE some da tela de entrada (o Desktop Manager liga de novo).
-# Esconder = cópia do .desktop com Hidden=true em /usr/local/share/wayland-sessions, que o SDDM lê antes de /usr/share.
+#  - Só o escolhido fica instalado (decisão do mantenedor, 01/01/2027); o outro entra depois pelo Desktop Manager.
+#  - A tela de entrada é sempre a do Gurim Desktop.
+#  - Se a retirada falhar, a instalação segue e o outro fica escondido: cópia do .desktop com Hidden=true em
+#    /usr/local/share, que o SDDM lê antes de /usr/share.
 # Nunca mexer no arquivo do pacote. A escolha fica em /etc/gurim/desktop.conf.
 set -eu
 ROOT=${1:?uso: desktop /alvo gde|plasma}; E=${2:?uso: desktop /alvo gde|plasma}
@@ -19,15 +19,46 @@ if [[ $E == plasma ]] && ! existe plasma; then
 fi
 mkdir -p "$O" "$ROOT/etc/gurim" "$ROOT/var/lib/sddm"
 rm -f "$O/gurim-desktop.desktop" "$O/plasma.desktop"
-if [[ $E == gde ]]; then
-    sessao=gurim-desktop
-else
-    sessao=plasma
-    if existe gurim-desktop; then
-        { grep -v -E '^(Hidden|NoDisplay)=' "$ROOT/$S/gurim-desktop.desktop"; echo "Hidden=true"; } > "$O/gurim-desktop.desktop"
-        chmod 644 "$O/gurim-desktop.desktop"
+if [[ $E == gde ]]; then sessao=gurim-desktop; else sessao=plasma; fi
+
+# --- retira a área de trabalho que não foi escolhida
+# Nunca entram aqui: a Ilha, os apps do Gurim e as bibliotecas de que eles dependem.
+PLASMA=(plasma-desktop plasma-workspace plasma-session-wayland plasma-session-x11 plasma-widgets-addons plasma-firewall
+        plasma-nm plasma-pa plasma-disks plasma-browser-integration kwin-wayland kwin-x11 kwin-addons
+        kwin-better-blur-dx-gurim systemsettings kscreen powerdevil bluedevil milou ksystemstats kactivitymanagerd
+        kde-config-sddm kde-config-screenlocker kde-config-flatpak kde-config-gtk-style sddm-theme-breeze
+        xdg-desktop-portal-kde polkit-kde-agent-1 libpam-kwallet5 kdenetwork-filesharing)
+GDE=(gurim-desktop)
+na_raiz() { chroot "$ROOT" env DEBIAN_FRONTEND=noninteractive "$@"; }
+instalado() { na_raiz dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
+retirar() {
+    local p alvo=() leva
+    for p in "$@"; do instalado "$p" && alvo+=("$p"); done
+    ((${#alvo[@]})) || return 0
+    leva=$(na_raiz apt-get -s purge --autoremove "${alvo[@]}" < /dev/null | awk '/^Purg/{print $2}') || return 1
+    # Trava: nenhum app do Gurim pode sair junto.
+    if grep -E '^(gurim-|ilha$|lume-)' <<<"$leva" | grep -vxE 'gurim-desktop' | grep -q .; then
+        echo "ERRO: a retirada levaria apps do Gurim: $(grep -E '^(gurim-|ilha$|lume-)' <<<"$leva" | tr '\n' ' ')"; return 1
     fi
+    na_raiz apt-get purge --autoremove -y -q "${alvo[@]}" < /dev/null
+}
+esconder() {  # só quando a retirada falha
+    local d f
+    for d in wayland-sessions xsessions; do
+        for f in "$ROOT/usr/share/$d"/$1; do
+            [[ -f $f ]] || continue
+            mkdir -p "$ROOT/usr/local/share/$d"
+            { grep -v -E '^(Hidden|NoDisplay)=' "$f"; echo "Hidden=true"; } > "$ROOT/usr/local/share/$d/${f##*/}"
+            chmod 644 "$ROOT/usr/local/share/$d/${f##*/}"
+        done
+    done
+}
+if [[ $E == gde ]]; then
+    retirar "${PLASMA[@]}" || { echo "aviso: o Plasma não saiu; fica escondido"; esconder 'plasma*.desktop'; }
+else
+    retirar "${GDE[@]}" || { echo "aviso: o Gurim Desktop não saiu; fica escondido"; esconder 'gurim-desktop.desktop'; }
 fi
+existe "$sessao" || { echo "ERRO: a área de trabalho escolhida saiu junto"; exit 1; }
 # A tela de entrada é sempre a do Gurim Desktop, com qualquer uma das duas (decisão do mantenedor, 31/12/2026).
 if [[ -x $ROOT/usr/bin/gurim-login ]]; then
     chroot "$ROOT" gurim-login ativar || echo "aviso: a tela de entrada do Gurim não ligou; fica a anterior"

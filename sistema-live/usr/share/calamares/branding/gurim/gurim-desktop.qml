@@ -91,18 +91,18 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent; anchors.margins: 18; spacing: 12
         Text { text: "Escolha a área de trabalho"; color: "white"; font.pixelSize: 28; font.weight: Font.Bold; Layout.fillWidth: true }
-        Text { text: "Os dois ficam instalados. Você começa pelo escolhido e pode trocar depois no Desktop Manager."; color: raiz.suave; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+        Text { text: "Só a escolhida é instalada. A outra pode ser instalada depois, pelo Desktop Manager."; color: raiz.suave; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WordWrap }
         RowLayout {
             Layout.fillWidth: true; Layout.fillHeight: true; spacing: 14
             Cartao {
                 id: gde; valor: "Gurim Desktop"; nome: "Gurim Desktop"; sub: "GDE · Gurim Desktop Environment"; selo: "Nativo · Beta"; cor: "#F6B800"; ilha: true
                 resumo: "A área de trabalho própria do Gurim, que passa a ser o padrão."
-                pontos: ["Ainda é beta: podem aparecer falhas.", "O KDE Plasma continua na tela de entrada, como reserva."]
+                pontos: ["Ainda é beta: podem aparecer falhas.", "Não instala nada do KDE Plasma."]
             }
             Cartao {
                 id: plasma; valor: "KDE Plasma"; nome: "KDE Plasma"; sub: "Alternativa estável"; selo: "Estável · Temporário"; cor: "#4F7BD9"
                 resumo: "A versão estável do Gurim, usada até aqui."
-                pontos: ["Importante: é temporária e em breve será substituída pelo Gurim Desktop."]
+                pontos: ["Não instala o Gurim Desktop.", "Importante: é temporária e em breve será substituída pelo Gurim Desktop."]
             }
         }
     }

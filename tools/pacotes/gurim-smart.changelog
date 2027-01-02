@@ -3,6 +3,7 @@ gurim-smart (1.4.7) stable; urgency=medium
   * Receive files under a random temporary name, so a planted link is never
     followed and two uploads with the same name do not mix.
   * Answer malformed pairing requests instead of dropping the connection.
+  * No longer pull in KDE Plasma components on Gurim Desktop.
 
  -- Gurim OS <contato@gurimos.cloud>  Thu, 31 Dec 2026 22:40:00 -0300
 
