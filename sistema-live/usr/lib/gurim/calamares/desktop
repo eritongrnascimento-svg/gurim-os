@@ -27,10 +27,11 @@ PLASMA=(plasma-desktop plasma-workspace plasma-session-wayland plasma-session-x1
         plasma-nm plasma-pa plasma-disks plasma-browser-integration kwin-wayland kwin-x11 kwin-addons
         kwin-better-blur-dx-gurim systemsettings kscreen powerdevil bluedevil milou ksystemstats kactivitymanagerd
         kde-config-sddm kde-config-screenlocker kde-config-flatpak kde-config-gtk-style sddm-theme-breeze
-        xdg-desktop-portal-kde polkit-kde-agent-1 kdenetwork-filesharing)
+        xdg-desktop-portal-kde polkit-kde-agent-1)
 GDE=(gurim-desktop)
 # Ficam com qualquer escolha. Sem o libpam-kwallet5, a carteira pede senha e os Flatpaks travam, também no Gurim Desktop.
-FICAM=(libpam-kwallet5 libpam-kwallet-common bluez network-manager upower power-profiles-daemon)
+# O kdenetwork-filesharing é quem compartilha pastas na rede: o Gurim Files ainda não faz isso.
+FICAM=(kdenetwork-filesharing libpam-kwallet5 libpam-kwallet-common bluez network-manager upower power-profiles-daemon)
 na_raiz() { chroot "$ROOT" env DEBIAN_FRONTEND=noninteractive "$@"; }
 instalado() { na_raiz dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
 retirar() {
