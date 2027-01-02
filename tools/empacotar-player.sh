@@ -10,6 +10,7 @@ V=$(sed -nE 's/^VERSAO = "([^"]+)"/\1/p' "$S/usr/bin/gurim-player")
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/gurim-player.XXXX"); trap 'rm -rf "$T"' EXIT
 R=$T/gurim-player
 for f in usr/bin/gurim-player:755 usr/lib/gurim/gurim_player_servicos.py:644 usr/lib/gurim/gurim_player_midia.py:644 \
+         usr/lib/gurim/gurim_player_comparar.py:644 usr/lib/gurim/gurim_player_fps.py:644 \
          usr/share/applications/io.github.gurim.Player.desktop:644 \
          usr/share/icons/hicolor/scalable/apps/gurim-player.svg:644; do
     install -Dm"${f##*:}" "$S/${f%:*}" "$R/${f%:*}"
@@ -22,14 +23,14 @@ Section: sound
 Priority: optional
 Architecture: all
 Maintainer: Gurim OS <contato@gurimos.cloud>
-Depends: python3, python3-gi, gir1.2-gtk-3.0, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-gtk3, gstreamer1.0-gl, gstreamer1.0-plugins-good
+Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-gtk3, gstreamer1.0-gl, gstreamer1.0-plugins-good
 Recommends: gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-libav
 Installed-Size: $(du -sk "$R/usr" | cut -f1)
 Homepage: https://gurimos.cloud
 Description: Gurim Player — músicas, vídeos e rádios do Gurim OS
  Player de música e de vídeo do Gurim OS: biblioteca, playlists, rádios, letras sincronizadas,
  equalizador e visualizadores. Vídeo decodificado e desenhado pela placa (NVDEC/VA-API + OpenGL),
- legenda, tela cheia e visual vidro fino.
+ legenda, tela cheia, várias janelas e comparação de dois vídeos com o FPS real de cada um.
 CTL
 cat > "$R/DEBIAN/postinst" <<'PI'
 #!/bin/sh
