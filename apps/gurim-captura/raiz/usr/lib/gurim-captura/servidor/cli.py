@@ -10,9 +10,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
-import webbrowser
 from pathlib import Path
 
 from . import config, imagem, nucleo
@@ -28,6 +25,7 @@ def _parser() -> argparse.ArgumentParser:
     modo.add_argument("-t", "--transientonly", action="store_true", help="janela sob o cursor, sem esperar menu")
     modo.add_argument("-r", "--region", action="store_true", help="captura uma região retangular")
     ap.add_argument("--na-tela", action="store_true", help="abre a tela de seleção")
+    modo.add_argument("--texto", action="store_true", help="marca uma área e copia o texto dela")
     modo.add_argument("-l", "--launchonly", action="store_true", help="só abre")
     ap.add_argument("-R", "--record", choices=("region", "screen", "window", "webcam"), help="grava vídeo")
     ap.add_argument("-b", "--background", action="store_true", help="salva e sai, sem abrir a janela")
@@ -99,6 +97,8 @@ def _perguntar_audio(modo: str = "tela") -> dict[str, bool] | None:
     )
     linhas = [linha.strip() for linha in (proc.stdout or "").splitlines() if linha.strip()]
     escolha = interpretar_escolha(linhas[-1] if linhas else "cancel")
+    if proc.returncode not in (0, 2):  # 2 é cancelar; o resto é a pergunta que não abriu
+        raise RuntimeError("A janela de opções da gravação não abriu.")
     if proc.returncode != 0 or escolha is None:
         return None
     try:
@@ -115,7 +115,12 @@ def _perguntar_audio(modo: str = "tela") -> dict[str, bool] | None:
 def _esperar_gravacao(modo: str, ponteiro: bool, rect, silencioso: bool) -> int:
     from . import gravacao
 
-    escolha = _perguntar_audio(modo)
+    try:
+        escolha = _perguntar_audio(modo)
+    except RuntimeError as erro:
+        _notificar("Gurim Captura", str(erro), silencioso)
+        print(erro, file=sys.stderr)
+        return 1
     if escolha is None:
         return 0
     gravacao.comecar(modo, escolha["ponteiro"], escolha["microfone"], rect, escolha["aplicativos"],
@@ -215,10 +220,21 @@ def separar_extras(partes: list[str]) -> tuple[list[str], dict[str, str]]:
     return resto, extras
 
 
+def _copiar_texto(im) -> int:
+    """Lê a área marcada, copia o texto e mostra o que foi lido."""
+    with tempfile.NamedTemporaryFile(prefix="gurim-texto-", suffix=".png", delete=False) as bruto:
+        caminho = Path(bruto.name)
+    try:
+        im.convert("RGBA").save(caminho, "PNG", compress_level=1)
+        return subprocess.run([sys.executable, "-m", "servidor.texto_ui", str(caminho)], cwd=config.RAIZ).returncode
+    finally:
+        caminho.unlink(missing_ok=True)
+
+
 def _na_tela(args: argparse.Namespace) -> int:
     """A tela de seleção escolhe a função e se a foto é copiada ou salva."""
     proc = subprocess.run(
-        [sys.executable, "-m", "servidor.regiao", "escolha"],
+        [sys.executable, "-m", "servidor.regiao", "escolha", *(["texto"] if args.texto else [])],
         cwd=config.RAIZ,
         capture_output=True,
         text=True,
@@ -258,6 +274,8 @@ def _na_tela(args: argparse.Namespace) -> int:
             im = marcas.aplicar_marcas(im, marcas.ler(), (area[0], area[1]), im.width / area[2])
     # O que foi marcado na tela já está na foto: copiar, salvar e exportar saem direto, como no Spectacle.
     # Editar e Salvar como passam pelo editor.
+    if verbo == "texto":
+        return _copiar_texto(im)
     if verbo in ("copiar", "salvar", "exportar", "compartilhar", "imprimir"):
         return _entregar(im, verbo, args)
     return _concluir_foto(im, "salvar_como" if verbo == "salvar_como" else "salvar", args)
@@ -318,7 +336,7 @@ def executar(argv: list[str] | None = None) -> int:
         ident = nucleo.guardar(im)
         abrir_interface(ident)
         return 0
-    if args.na_tela or (modo_de(args) is None and not args.background and not args.launchonly and not args.record):
+    if args.na_tela or args.texto or (modo_de(args) is None and not args.background and not args.launchonly and not args.record):
         return _na_tela(args)
     if args.record:
         mapa = {"region": "regiao", "screen": "tela", "window": "janela", "webcam": "webcam"}
@@ -386,45 +404,10 @@ def instalar_menu() -> None:
     icone.write_bytes((config.RAIZ / "assets/img/gurim-captura.svg").read_bytes())
 
 
-def porta() -> int:
-    config.carregar_env()
-    return int(config.get("PORTA", "8765"))
-
-
-def no_ar() -> bool:
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{porta()}/api/saude", timeout=0.4) as resp:
-            return resp.status == 200
-    except (urllib.error.URLError, TimeoutError, OSError):
-        return False
-
-
 def abrir_interface(quadro: str | None) -> None:
-    if not no_ar():
-        subprocess.Popen(
-            [sys.executable, str(config.RAIZ / "iniciar_servidor.py")],
-            cwd=config.RAIZ,
-            start_new_session=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        for _ in range(50):
-            if no_ar():
-                break
-            time.sleep(0.1)
-    url = f"http://127.0.0.1:{porta()}/"
-    if quadro:
-        url += f"?quadro={quadro}"
-    # Numa janela do Gurim, como os outros apps (servidor/janela.py). Sem WebKit, o navegador.
-    try:
-        import gi
-
-        gi.require_version("WebKit2", "4.1")
-    except (ImportError, ValueError):
-        webbrowser.open(url)
-        return
+    """Abre a janela do Gurim (servidor/janela.py). Ela mesma liga o servidor, que só atende a ela."""
     subprocess.Popen(
-        [sys.executable, "-m", "servidor.janela", url],
+        [sys.executable, "-m", "servidor.janela", *([quadro] if quadro else [])],
         cwd=config.RAIZ,
         start_new_session=True,
         stdout=subprocess.DEVNULL,

@@ -1,6 +1,59 @@
+gurim-captura (1.3.4) stable; urgency=medium
+
+  * Encerra a gravação ao clicar no indicador da bandeja, inclusive na Ilha.
+
+ -- Gurim OS <contato@gurimos.cloud>  Wed, 30 Dec 2026 13:15:00 +0000
+
+gurim-captura (1.3.3) stable; urgency=medium
+
+  * Permite mover a seleção de captura arrastando pelo interior do retângulo.
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 29 Dec 2026 17:30:21 +0000
+
+gurim-captura (1.3.2) stable; urgency=medium
+
+  * Gravar a tela, uma janela ou uma área volta a funcionar. A gravação
+    podia parar no primeiro quadro ou nem começar.
+  * Se a gravação não puder começar, o aplicativo diz o motivo.
+  * Funciona também no Gurim Desktop, sem depender do Plasma.
+
+ -- Gurim OS <contato@gurimos.cloud>  Mon, 28 Dec 2026 16:50:00 -0300
+
+gurim-captura (1.3.1) stable; urgency=high
+
+  * Segurança: o servidor local só atende a janela que o abriu, com chave
+    própria e porta sorteada. Outras contas do computador e outros programas
+    são recusados.
+  * O servidor termina junto com a janela. Uma gravação em andamento continua
+    até você parar.
+  * A atualização encerra o servidor deixado aberto pelas versões anteriores.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 26 Dec 2026 22:16:16 -0300
+
+gurim-captura (1.3.0) stable; urgency=medium
+
+  * Leitura de texto: os ícones da tela são ignorados, em vez de virarem
+    letras
+    e sinais sem sentido.
+  * Os emojis que fazem parte do texto são reconhecidos e copiados como emoji.
+  * Nova opção Limpar na janela do texto, ligada desde o começo.
+  * As bolinhas de lista saem como bolinha, e palavras coladas são separadas.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 26 Dec 2026 18:00:00 -0300
+
+gurim-captura (1.2.0) stable; urgency=medium
+
+  * Copiar texto logo na abertura: escolha o modo, arraste sobre o texto e ele
+    já fica copiado, numa janela para conferir ou traduzir.
+  * Meta+Shift+T abre direto nesse modo; na tela de seleção, a tecla T.
+  * A ferramenta de escrever na foto passa a se chamar Escrever.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 26 Dec 2026 12:00:00 -0300
+
 gurim-captura (1.1.0) stable; urgency=medium
 
-  * Leitura de texto refeita com o Tesseract do sistema, em português e inglês,
+  * Leitura de texto refeita com o Tesseract do sistema, em português e
+    inglês,
     com idioma automático ou escolhido. A versão anterior dependia de um
     programa que não vinha no pacote.
   * Corretor: troca só as confusões claras do leitor, sublinha as dúvidas e
@@ -15,7 +68,8 @@ gurim-captura (1.0.11) stable; urgency=medium
 
   * Release the source code under the GNU GPL, version 3 or later, at
     https://github.com/eritongrnascimento-svg/gurim-os/tree/main/apps/gurim-captura
-  * Build the bundled Python libraries from the original PyPI files, checked by
+  * Build the bundled Python libraries from the original PyPI files, checked
+    by
     SHA-256, without unused scripts.
 
  -- Gurim OS <contato@gurimos.cloud>  Tue, 22 Dec 2026 15:30:00 -0300

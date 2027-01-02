@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import threading
 
 import gi
@@ -40,9 +41,128 @@ class Foto(Gtk.DrawingArea):
         return False
 
 
+def mostrar_idiomas(pai, ao_fechar) -> None:
+    from .traducao import baixar_idioma, idiomas, remover_idioma
+
+    dialogo = Gtk.Dialog(parent=pai, flags=Gtk.DialogFlags.MODAL)
+    V.vestir_dialogo(dialogo, "Idiomas da tradução")
+    dialogo.set_default_size(700, 440)
+    caixa = dialogo.get_content_area()
+    caixa.set_spacing(8)
+    caixa.set_margin_top(12)
+    caixa.set_margin_bottom(12)
+    caixa.set_margin_start(12)
+    caixa.set_margin_end(12)
+    nota = Gtk.Label(label="Cada idioma fica neste computador. A rede só é usada enquanto Baixar trabalha.")
+    nota.set_halign(Gtk.Align.START)
+    nota.set_line_wrap(True)
+    nota.set_max_width_chars(48)
+    store = Gtk.ListStore(str, str, str, str)
+    cursor = {"linha": 0}
+
+    def recarregar() -> None:
+        store.clear()
+        for indice, item in enumerate(idiomas()):
+            estado_idioma = "Pronto" if item["pronto"] else "Não baixado"
+            store.append([item["codigo"], item["nome"], f"{item['bytes'] / 1_000_000:.0f} MB", estado_idioma])
+            if item["codigo"] == "pt":
+                cursor["linha"] = indice
+
+    recarregar()
+    vista = Gtk.TreeView(model=store)
+    for indice, titulo in enumerate(("Idioma", "Tamanho", "Estado"), start=1):
+        vista.append_column(Gtk.TreeViewColumn(titulo, Gtk.CellRendererText(), text=indice))
+    if len(store):
+        vista.set_cursor(str(cursor["linha"]))
+    rolar = Gtk.ScrolledWindow()
+    rolar.set_vexpand(True)
+    rolar.add(vista)
+    vivo = {"ok": True}
+    baixando = {"ativo": False}
+    fechou = {"ok": False}
+
+    def selecionado():
+        _modelo, it = vista.get_selection().get_selected()
+        if it is None:
+            return None
+        return store[it][0], it
+
+    def baixar(_b) -> None:
+        if baixando["ativo"]:
+            return
+        alvo = selecionado()
+        if alvo is None:
+            nota.set_text("Escolha um idioma na lista.")
+            return
+        codigo, it = alvo
+        baixando["ativo"] = True
+
+        def progresso(_fracao, mensagem: str) -> None:
+            def aplicar(mensagem=mensagem) -> bool:
+                if vivo["ok"]:
+                    store.set_value(it, 3, mensagem)
+                return False
+
+            GLib.idle_add(aplicar)
+
+        def fim(erro: str | None) -> bool:
+            baixando["ativo"] = False
+            if vivo["ok"]:
+                recarregar()
+                nota.set_text(erro or "Idioma pronto. Já pode traduzir sem rede.")
+            return False
+
+        def trabalho() -> None:
+            try:
+                baixar_idioma(codigo, progresso)
+                GLib.idle_add(fim, None)
+            except Exception as exc:
+                GLib.idle_add(fim, str(exc))
+
+        threading.Thread(target=trabalho, daemon=True).start()
+
+    def remover(_b) -> None:
+        if baixando["ativo"]:
+            nota.set_text("Espere o download terminar.")
+            return
+        alvo = selecionado()
+        if alvo is None:
+            return
+        try:
+            remover_idioma(alvo[0])
+            recarregar()
+            nota.set_text("Idioma removido deste computador.")
+        except Exception as exc:
+            nota.set_text(str(exc))
+
+    def ao_destruir(*_a) -> None:
+        vivo["ok"] = False
+        if not fechou["ok"]:
+            fechou["ok"] = True
+            ao_fechar()
+
+    baixar_btn = Gtk.Button(label="Baixar")
+    remover_btn = Gtk.Button(label="Remover")
+    fechar_btn = Gtk.Button(label="Fechar")
+    baixar_btn.connect("clicked", baixar)
+    remover_btn.connect("clicked", remover)
+    fechar_btn.connect("clicked", lambda *_: dialogo.destroy())
+    dialogo.connect("destroy", ao_destruir)
+    comandos = Gtk.Box(spacing=8)
+    comandos.set_halign(Gtk.Align.END)
+    comandos.pack_start(baixar_btn, False, False, 0)
+    comandos.pack_start(remover_btn, False, False, 0)
+    comandos.pack_start(fechar_btn, False, False, 0)
+    caixa.pack_start(nota, False, False, 0)
+    caixa.pack_start(rolar, True, True, 0)
+    caixa.pack_start(comandos, False, False, 0)
+    dialogo.show_all()
+
+
 class JanelaTexto(Gtk.Dialog):
-    def __init__(self, pai, im, abrir_idiomas=None) -> None:
+    def __init__(self, pai, im, abrir_idiomas=None, copiar=False) -> None:
         super().__init__(modal=True)
+        self._copiar_ao_ler = copiar
         if pai is not None:
             self.set_transient_for(pai)
         V.vestir_dialogo(self, "Texto da captura")
@@ -72,12 +192,14 @@ class JanelaTexto(Gtk.Dialog):
             self.idioma.append(c, ocr.nome(c))
         self.idioma.set_active_id("auto")
         self.corrigir = Gtk.CheckButton(label="Corrigir sozinho", active=True)
+        self.limpar = Gtk.CheckButton(label="Limpar", active=True, tooltip_text="Ignora os ícones e reconhece os emojis do texto")
         self.traduzir = Gtk.CheckButton(label="Traduzir para")
         self.para = Gtk.ComboBoxText(no_show_all=True)
         self.b_idiomas = Gtk.Button(label="Idiomas…", no_show_all=True)
         topo.pack_start(V.rotulo("Ler em"), False, False, 0)
         topo.pack_start(self.idioma, False, False, 0)
         topo.pack_start(self.corrigir, False, False, 12)
+        topo.pack_start(self.limpar, False, False, 0)
         topo.pack_end(self.b_idiomas, False, False, 0)
         topo.pack_end(self.para, False, False, 0)
         topo.pack_end(self.traduzir, False, False, 0)
@@ -127,6 +249,7 @@ class JanelaTexto(Gtk.Dialog):
 
         self.idioma.connect("changed", lambda *_: self.reler())
         self.corrigir.connect("toggled", lambda *_: self.reler())
+        self.limpar.connect("toggled", lambda *_: self.reler())
         self.traduzir.connect("toggled", self._mostrar_traducao)
         self._sinal_para = self.para.connect("changed", lambda *_: self._agendar(50))
         self.b_idiomas.connect("clicked", lambda *_: self._abrir_idiomas(self, self._preencher_para))
@@ -182,13 +305,14 @@ class JanelaTexto(Gtk.Dialog):
     # ---------------------------------------------------------------- leitura
     def reler(self) -> None:
         self._vez += 1
-        vez, idioma, corrigir = self._vez, self.idioma.get_active_id(), self.corrigir.get_active()
+        vez, idioma = self._vez, self.idioma.get_active_id()
+        corrigir, limpar = self.corrigir.get_active(), self.limpar.get_active()
         self.nota.set_text("Lendo…")
         ocr.encerrar()
 
         def trabalho() -> None:
             try:
-                r = ocr.ler(self._im, idioma, corrigir)
+                r = ocr.ler(self._im, idioma, corrigir, limpar)
                 GLib.idle_add(self._leu, vez, r, None)
             except Exception as exc:
                 GLib.idle_add(self._leu, vez, None, str(exc))
@@ -216,6 +340,9 @@ class JanelaTexto(Gtk.Dialog):
             self._marcas.append((self.buf.create_mark(None, a, False), self.buf.create_mark(None, b, True), p))
         self._mexendo = False
         self._resumo()
+        if self._copiar_ao_ler and r.palavras:
+            resumo = self.nota.get_text()
+            self._copiar(self.buf, self.nota, f"Texto copiado · {resumo}")
         self._agendar(50)
         return False
 
@@ -229,6 +356,9 @@ class JanelaTexto(Gtk.Dialog):
         partes = [ocr.nome(r.idioma), f"certeza {r.confianca}%"]
         partes.append(f"{t} corrigida" + "s" * (t != 1) if t else "nada corrigido")
         partes.append(f"{d} para conferir" if d else "nada para conferir")
+        e = sum(p.figura and p.texto != "•" for p in r.palavras)
+        if e:
+            partes.append(f"{e} emoji" + "s" * (e != 1))
         self.nota.set_text(" · ".join(partes))
 
     # ---------------------------------------------------------------- palavras marcadas
@@ -403,3 +533,21 @@ class JanelaTexto(Gtk.Dialog):
             self.buf_tr.set_text(saida)
             self.nota_tr.set_text(erro or "Tradução automática: confira antes de usar.")
         return False
+
+
+def main() -> int:
+    """`python -m servidor.texto_ui FOTO`: lê, copia e mostra o texto de uma captura."""
+    from PIL import Image
+
+    with Image.open(sys.argv[1]) as foto:
+        im = foto.convert("RGBA")
+    janela = JanelaTexto(None, im, mostrar_idiomas, copiar=True)
+    janela.set_icon_name("gurim-captura")
+    janela.connect("destroy", Gtk.main_quit)
+    janela.present()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

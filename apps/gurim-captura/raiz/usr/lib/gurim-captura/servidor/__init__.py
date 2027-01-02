@@ -1,2 +1,2 @@
 """Gurim Captura — servidor do site (FastAPI + SQLite)."""
-VERSAO = "1.1.0"
+VERSAO = "1.3.4"

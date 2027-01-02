@@ -1,4 +1,4 @@
-# Gurim Captura 1.1.0
+# Gurim Captura 1.3.1
 
 Captura de tela do Gurim OS. Tira foto, grava vídeo em MP4, anota a imagem, lê o texto da foto e traduz esse texto no próprio computador.
 
@@ -41,7 +41,7 @@ O ambiente Python que vai dentro do pacote é compilado para a 3.14, por isso o 
 
 Pelo menu, pelo comando `gurim-captura`, ou pela tecla Print Screen. Os três abrem a faixa de seleção no topo da tela. Não abrem o navegador.
 
-A página em `http://127.0.0.1:8765/` só aparece com `-l` ou `-E` em alguns fluxos antigos. O caminho normal da foto é a faixa, o editor e, no fim, salvar, copiar ou exportar.
+A janela com a página do programa só aparece com `-l` ou `-E` em alguns fluxos antigos. Ela liga um servidor próprio, numa porta sorteada, que só atende a ela e termina junto com ela. O caminho normal da foto é a faixa, o editor e, no fim, salvar, copiar ou exportar.
 
 ## Tirar uma foto
 
@@ -80,7 +80,7 @@ Segurar Shift enquanto arrasta ou redimensiona abre uma lupa de 4 vezes. A lupa 
 
 ## Editor de anotações
 
-A janela **Anotar captura** abre maximizada. As ferramentas são Seta, Retângulo, Círculo, Destaque, Borrar, Texto e Ler seleção. A cor inicial é o vermelho `rgb(226, 59, 59)`. A espessura vai de 2 a 28 e começa em 4.
+A janela **Anotar captura** abre maximizada. As ferramentas são Seta, Retângulo, Círculo, Destaque, Borrar, Escrever e Ler seleção. A cor inicial é o vermelho `rgb(226, 59, 59)`. A espessura vai de 2 a 28 e começa em 4.
 
 **Borrar** cobre a área com blocos de 14 px, para esconder senha, rosto ou outro dado. **Destaque** marca o texto sem tapar o desenho por baixo. **Desfazer** volta um passo (`Ctrl+Z`).
 
@@ -92,11 +92,17 @@ O texto aparece no quadro **Texto da captura**, com a certeza média da leitura.
 
 Cancelar, Esc ou fechar a janela imprime `cancel` e não regrava o PNG. Copiar, Salvar e Exportar gravam o PNG anotado e seguem a ação. `Ctrl+Shift+S` abre **Salvar como** e deixa a janela aberta. `Ctrl+N` descarta esta captura e volta para a faixa, para tirar outra.
 
+## Copiar texto da tela
+
+Na faixa, clique em **Copiar texto** (ou aperte `T`) e arraste sobre o texto. Ao soltar o mouse, o texto é lido, vai para a área de transferência e aparece numa janela para conferir ou traduzir. `Meta+Shift+T` abre direto nesse modo. Com uma área já marcada, **Copiar texto** lê essa área na hora.
+
 ## Ler texto
 
 O leitor é o Tesseract do sistema. Os pacotes de português e inglês vêm como dependência; outro idioma entra com o pacote `tesseract-ocr-…` dele e aparece na lista **Ler em**. Em **Automático**, o programa lê com os idiomas instalados, reconhece qual é e lê de novo só com ele. Nada é enviado para fora.
 
 A janela mostra a foto ao lado do texto. O texto pode ser editado.
+
+**Limpar** vem ligado. O leitor só conhece letras, então um ícone de pasta virava `P3` e um emoji virava `&`. Com a opção ligada, cada figura da linha é comparada com os emojis da fonte Noto Color Emoji, que é a do sistema: a que combina entra no texto como emoji, as outras são ícones e saem. Na dúvida, a palavra fica. Emojis com desenho de outra marca (WhatsApp na web, iPhone) podem não ser reconhecidos e, nesse caso, ficam de fora. Na primeira leitura o programa prepara os modelos e demora uns segundos a mais.
 
 **Corrigir sozinho** usa os dicionários do Hunspell. Só troca uma palavra quando o leitor confundiu letras parecidas (`0` e `o`, `rn` e `m`) e existe uma única palavra certa possível. A troca fica sublinhada em verde e pode voltar. O resto fica sublinhado em amarelo, com sugestões ao clicar. Letra muito pequena ainda pode sair com erro: confira.
 
@@ -143,6 +149,7 @@ O Meta é a tecla Super.
 | Ação | Atalho |
 | --- | --- |
 | Abrir a faixa | Print Screen, ou Meta+Shift+S |
+| Copiar texto da tela | Meta+Shift+T |
 | Monitor atual | Meta+Print Screen |
 | Toda a área de trabalho | Shift+Print Screen |
 | Janela ativa | Meta+Ctrl+Print Screen |
@@ -183,6 +190,7 @@ Na seleção retangular, além de Enter e do clique duplo: Esc cancela, setas mo
 ```text
 gurim-captura              abre a faixa
 gurim-captura --na-tela    abre a faixa
+gurim-captura --texto      marcar uma área e copiar o texto
 gurim-captura -m           monitor atual
 gurim-captura -f           todas as telas
 gurim-captura -a           janela ativa

@@ -7,7 +7,6 @@ from __future__ import annotations
 import math
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -246,7 +245,7 @@ def mostrar(caminho: Path, acao_inicial: str) -> int:
 
     for nome, rotulo in (
         ("seta", "Seta"), ("linha", "Linha"), ("retangulo", "Caixa"), ("circulo", "Elipse"), ("caneta", "Caneta"),
-        ("marca", "Marca-texto"), ("realce", "Realce"), ("borrar", "Borrar"), ("texto", "Texto"),
+        ("marca", "Marca-texto"), ("realce", "Realce"), ("borrar", "Borrar"), ("texto", "Escrever"),
         ("numero", "Números"), ("ler", "Ler seleção"),
     ):
         botao = Gtk.RadioButton.new_from_widget(grupo)
@@ -631,125 +630,8 @@ def mostrar(caminho: Path, acao_inicial: str) -> int:
     raiz.pack_start(acoes, False, False, 0)
     VISUAL.adicionar(janela, raiz)
 
-    def mostrar_idiomas(pai, ao_fechar) -> None:
-        from .traducao import baixar_idioma, idiomas, remover_idioma
-
-        dialogo = Gtk.Dialog(parent=pai, flags=Gtk.DialogFlags.MODAL)
-        VISUAL.vestir_dialogo(dialogo, "Idiomas da tradução")
-        dialogo.set_default_size(700, 440)
-        caixa = dialogo.get_content_area()
-        caixa.set_spacing(8)
-        caixa.set_margin_top(12)
-        caixa.set_margin_bottom(12)
-        caixa.set_margin_start(12)
-        caixa.set_margin_end(12)
-        nota = Gtk.Label(label="Cada idioma fica neste computador. A rede só é usada enquanto Baixar trabalha.")
-        nota.set_halign(Gtk.Align.START)
-        nota.set_line_wrap(True)
-        nota.set_max_width_chars(48)
-        store = Gtk.ListStore(str, str, str, str)
-        cursor = {"linha": 0}
-
-        def recarregar() -> None:
-            store.clear()
-            for indice, item in enumerate(idiomas()):
-                estado_idioma = "Pronto" if item["pronto"] else "Não baixado"
-                store.append([item["codigo"], item["nome"], f"{item['bytes'] / 1_000_000:.0f} MB", estado_idioma])
-                if item["codigo"] == "pt":
-                    cursor["linha"] = indice
-
-        recarregar()
-        vista = Gtk.TreeView(model=store)
-        for indice, titulo in enumerate(("Idioma", "Tamanho", "Estado"), start=1):
-            vista.append_column(Gtk.TreeViewColumn(titulo, Gtk.CellRendererText(), text=indice))
-        if len(store):
-            vista.set_cursor(str(cursor["linha"]))
-        rolar = Gtk.ScrolledWindow()
-        rolar.set_vexpand(True)
-        rolar.add(vista)
-        vivo = {"ok": True}
-        baixando = {"ativo": False}
-        fechou = {"ok": False}
-
-        def selecionado():
-            _modelo, it = vista.get_selection().get_selected()
-            if it is None:
-                return None
-            return store[it][0], it
-
-        def baixar(_b) -> None:
-            if baixando["ativo"]:
-                return
-            alvo = selecionado()
-            if alvo is None:
-                nota.set_text("Escolha um idioma na lista.")
-                return
-            codigo, it = alvo
-            baixando["ativo"] = True
-
-            def progresso(_fracao, mensagem: str) -> None:
-                def aplicar(mensagem=mensagem) -> bool:
-                    if vivo["ok"]:
-                        store.set_value(it, 3, mensagem)
-                    return False
-
-                GLib.idle_add(aplicar)
-
-            def fim(erro: str | None) -> bool:
-                baixando["ativo"] = False
-                if vivo["ok"]:
-                    recarregar()
-                    nota.set_text(erro or "Idioma pronto. Já pode traduzir sem rede.")
-                return False
-
-            def trabalho() -> None:
-                try:
-                    baixar_idioma(codigo, progresso)
-                    GLib.idle_add(fim, None)
-                except Exception as exc:
-                    GLib.idle_add(fim, str(exc))
-
-            threading.Thread(target=trabalho, daemon=True).start()
-
-        def remover(_b) -> None:
-            if baixando["ativo"]:
-                nota.set_text("Espere o download terminar.")
-                return
-            alvo = selecionado()
-            if alvo is None:
-                return
-            try:
-                remover_idioma(alvo[0])
-                recarregar()
-                nota.set_text("Idioma removido deste computador.")
-            except Exception as exc:
-                nota.set_text(str(exc))
-
-        def ao_destruir(*_a) -> None:
-            vivo["ok"] = False
-            if not fechou["ok"]:
-                fechou["ok"] = True
-                ao_fechar()
-
-        baixar_btn = Gtk.Button(label="Baixar")
-        remover_btn = Gtk.Button(label="Remover")
-        fechar_btn = Gtk.Button(label="Fechar")
-        baixar_btn.connect("clicked", baixar)
-        remover_btn.connect("clicked", remover)
-        fechar_btn.connect("clicked", lambda *_: dialogo.destroy())
-        dialogo.connect("destroy", ao_destruir)
-        comandos = Gtk.Box(spacing=8)
-        comandos.set_halign(Gtk.Align.END)
-        comandos.pack_start(baixar_btn, False, False, 0)
-        comandos.pack_start(remover_btn, False, False, 0)
-        comandos.pack_start(fechar_btn, False, False, 0)
-        caixa.pack_start(nota, False, False, 0)
-        caixa.pack_start(rolar, True, True, 0)
-        caixa.pack_start(comandos, False, False, 0)
-        dialogo.show_all()
-
     def ler_texto(_b=None, foto=None) -> None:
-        from .texto_ui import JanelaTexto
+        from .texto_ui import JanelaTexto, mostrar_idiomas
 
         aviso.set_text(DICA)
         JanelaTexto(janela, foto if foto is not None else estado["base"].copy(), mostrar_idiomas)

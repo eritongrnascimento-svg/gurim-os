@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from PIL import Image, ImageOps, ImageStat
 
-from . import ortografia
+from . import figuras, ortografia
 
 NOMES = {
     "por": "Português", "eng": "Inglês", "spa": "Espanhol", "fra": "Francês", "deu": "Alemão", "ita": "Italiano",
@@ -37,6 +37,11 @@ _COMUNS = {
 }
 _COMUNS = {k: frozenset(v.split()) for k, v in _COMUNS.items()}
 _LETRAS = re.compile(r"[^\W\d_]+")
+BORDA = 20
+RELEITURAS = 24         # cada uma custa uns 0,15 s; uma tela cheia de botões não pode demorar
+_LISTA = ("-", "–", "—", "•", "*", ">", "+", "#", "$", "{", "}", "[", "(", "/", "//", "\"", "“", "R$")      # começam linha de verdade
+_PONTUACAO = ",.;:!?"
+FIGURA = 1000.0         # no lugar da confiança: emoji achado na imagem
 _trava = threading.Lock()
 _proc: subprocess.Popen | None = None
 
@@ -48,6 +53,7 @@ class Palavra:
     inicio: int = 0
     lido: str = ""          # o que estava na foto, quando o corretor trocou
     duvida: bool = False
+    figura: bool = False    # emoji achado na imagem, não lido
     sugestoes: list[str] = field(default_factory=list)
 
 
@@ -100,10 +106,14 @@ def preparar(im: Image.Image) -> Image.Image:
     if ImageStat.Stat(cinza).median[0] < 128:
         cinza = ImageOps.invert(cinza)
     cinza = ImageOps.autocontrast(cinza, cutoff=1)
-    escala = min(3.0, (24_000_000 / max(1, cinza.width * cinza.height)) ** 0.5)
+    escala = _escala(cinza)
     if escala > 1.1:
         cinza = cinza.resize((int(cinza.width * escala), int(cinza.height * escala)), Image.Resampling.LANCZOS)
-    return ImageOps.expand(cinza, 20, fill=255)
+    return ImageOps.expand(cinza, BORDA, fill=255)
+
+
+def _escala(im: Image.Image) -> float:
+    return min(3.0, (24_000_000 / max(1, im.width * im.height)) ** 0.5)
 
 
 def _rodar(png: bytes, idioma: str, psm: int) -> str:
@@ -127,14 +137,20 @@ def _rodar(png: bytes, idioma: str, psm: int) -> str:
     return saida.decode("utf-8", "replace")
 
 
-def montar(tsv: str) -> tuple[str, list[Palavra]]:
-    """Refaz as linhas e anota onde cada palavra começa. Linha em branco só onde a foto tem um vão."""
+def separar(tsv: str) -> dict[tuple, list]:
+    """As palavras de cada linha: {(bloco, parágrafo, linha): [(texto, confiança, topo, base, esquerda, direita)]}."""
     linhas: dict[tuple, list] = {}
     for r in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
         t = (r.get("text") or "").strip()
         if r.get("level") == "5" and t:
+            topo, esquerda = int(r["top"]), int(r["left"])
             linhas.setdefault((r["block_num"], r["par_num"], r["line_num"]), []).append(
-                (t, float(r["conf"]), int(r["top"]), int(r["top"]) + int(r["height"])))
+                (t, float(r["conf"]), topo, topo + int(r["height"]), esquerda, esquerda + int(r["width"])))
+    return linhas
+
+
+def montar(linhas: dict[tuple, list]) -> tuple[str, list[Palavra]]:
+    """Refaz as linhas e anota onde cada palavra começa. Linha em branco só onde a foto tem um vão."""
     if not linhas:
         return "", []
     caixas = [(k[0], min(p[2] for p in v), max(p[3] for p in v)) for k, v in linhas.items()]
@@ -145,14 +161,18 @@ def montar(tsv: str) -> tuple[str, list[Palavra]]:
             vao = caixas[n][1] - caixas[n - 1][2]
             coluna_nova = vao < -altura and caixas[n][0] != caixas[n - 1][0]
             texto += "\n\n" if vao > altura * 1.1 or coluna_nova else "\n"
-        for m, (t, conf, *_x) in enumerate(itens):
-            texto += " " if m else ""
-            palavras.append(Palavra(t, conf, len(texto)))
+        for m, (t, conf, *lugar) in enumerate(itens):
+            figura = conf == FIGURA
+            colado = m and figura and itens[m - 1][1] == FIGURA and lugar[2] - itens[m - 1][5] < altura * 0.35
+            colado = colado or m and itens[m - 1][1] == FIGURA and all(c in _PONTUACAO for c in t)
+            texto += " " if m and not colado else ""
+            palavras.append(Palavra(t, 100 if figura else conf, len(texto), figura=figura))
             texto += t
     return texto, palavras
 
 
 def media(palavras: list[Palavra]) -> int | None:
+    palavras = [p for p in palavras if not p.figura]
     peso = sum(len(p.texto) for p in palavras)
     return round(sum(p.confianca * len(p.texto) for p in palavras) / peso) if peso else None
 
@@ -173,30 +193,226 @@ def detectar(texto: str, candidatos: list[str]) -> str:
     return melhor if notas[melhor] > 0.15 else ""
 
 
-def ler(im: Image.Image, idioma: str = "auto", corrigir: bool = True) -> Leitura:
+def _png(im: Image.Image) -> bytes:
+    saida = io.BytesIO()
+    preparar(im).save(saida, "PNG", compress_level=1)
+    return saida.getvalue()
+
+
+def _na_foto(linhas: dict[tuple, list], escala: float) -> list[list[tuple]]:
+    """As caixas do leitor, que vê a foto ampliada, de volta aos pontos da captura."""
+    f = lambda v: round((v - BORDA) / escala)  # noqa: E731
+    return [[(t, c, (f(e), f(a), f(d), f(b))) for t, c, a, b, e, d in li] for li in linhas.values()]
+
+
+def _refazer(im: Image.Image, linhas: dict[tuple, list], achadas: list, escala: float, idioma: str,
+             certa) -> dict[tuple, list]:
+    """Tira das linhas o que era figura. A palavra que saiu misturada com uma é lida de novo, sozinha, sem ela.
+
+    O resto do texto fica exatamente como foi lido: apagar uma figura não pode mudar a leitura do que está longe.
+    """
+    v = lambda x: x * escala + BORDA  # noqa: E731
+    f = lambda x: round((x - BORDA) / escala)  # noqa: E731
+    saida, restam = {}, RELEITURAS
+    for k, li in linhas.items():
+        nova = []
+        for p in li:
+            _t, _c, topo, base, x0, x1 = p
+            livre = [(x0, x1)]
+            for a in achadas:
+                a0, y0, a1, y1 = (v(c) for c in a.caixa)
+                if min(y1, base) - max(y0, topo) < 0.3 * min(y1 - y0, base - topo):
+                    continue
+                livre = [q for s0, s1 in livre for q in ((s0, min(s1, a0)), (max(s0, a1), s1)) if q[1] - q[0] > 4] \
+                    if any(min(a1, s1) - max(a0, s0) > 4 for s0, s1 in livre) else livre
+            if livre == [(x0, x1)]:
+                # um ícone colado pode ter levado o começo da palavra seguinte ("Gurim" lido "curim")
+                perto = [v(a.caixa[2]) for a in achadas if not a.emoji and v(a.caixa[1]) < base and v(a.caixa[3]) > topo
+                         and 0 < x0 - v(a.caixa[2]) < 1.3 * (base - topo)]
+                if perto and _t.isalpha() and len(_t) > 2 and not certa(_t):
+                    livre = [(max(perto) + 2, x1)]
+                else:
+                    nova.append(p)
+                    continue
+                inteira = True
+            else:
+                inteira = figuras.palavra(_t, certa)
+            antes = len(nova)
+            for s0, s1 in livre:
+                if s1 - s0 < 0.25 * (base - topo):
+                    continue
+                corte = im.crop((max(0, f(s0) - 1), max(0, f(topo) - 3), min(im.width, f(s1) + 2), min(im.height, f(base) + 3)))
+                if figuras.vazia(corte) or restam <= 0:
+                    continue
+                restam -= 1
+                for lida in separar(_rodar(_png(corte), idioma, 7)).values():
+                    e = _escala(corte) if _escala(corte) > 1.1 else 1.0
+                    nova += [(t, c, topo, base, round(s0 + (a - BORDA) / e * escala), round(s0 + (b - BORDA) / e * escala))
+                             for t, c, _y0, _y1, a, b in lida if c >= 40]
+            novas = nova[antes:]
+            if inteira and (sum(len(q[0]) for q in novas) < len(_t) * 0.8 or min(q[1] for q in novas) < _c - 5):
+                nova[antes:] = [p]       # a nova leitura piorou: fica a palavra como estava
+            elif not novas and _t[-1] in _PONTUACAO and len(_t) > 1 and livre and livre[-1][1] == x1 and x1 - livre[-1][0] > 4:
+                nova.append((_t[-1], 80, topo, base, round(livre[-1][0]), x1))
+        if nova:
+            saida[k] = nova
+    return saida
+
+
+def _limpar(linhas: dict[tuple, list], achadas: list, escala: float, certa) -> dict[tuple, list]:
+    """Tira os pedaços sem sentido que sobraram e põe cada emoji no lugar dele."""
+    limpas = {}
+    curta = lambda t: sum(c.isalnum() for c in t) <= 2 and not t.strip("()[].,:;%").isdigit()  # noqa: E731
+    cheias = [li for li in linhas.values() if any(sum(c.isalnum() for c in p[0]) > 2 and p[1] >= 60 for p in li)]
+    for k, li in linhas.items():
+        fica = []
+        if cheias and li not in cheias and all(curta(p[0]) for p in li):
+            # letras soltas ao lado de uma linha de texto: era a coluna de ícones
+            topo, base = min(p[2] for p in li), max(p[3] for p in li)
+            if any(min(base, max(p[3] for p in c)) - max(topo, min(p[2] for p in c)) > 0 for c in cheias) and \
+                    not all(len(p[0]) > 1 and p[1] >= 88 and certa(p[0]) for p in li):
+                continue
+        altura = sorted(p[3] - p[2] for p in li)[len(li) // 2]
+        vaos = sorted(b[4] - a[5] for a, b in zip(li[1:], li[2:]))
+        normal = vaos[(len(vaos) - 1) // 2] if vaos else 0
+        longe = max(1.3 * altura, 1.8 * normal)
+        if len(li) == 2 and curta(li[0][0]) and li[0][0] not in _LISTA and \
+                sum(c.isalpha() for c in li[1][0]) > 2 and li[1][4] - li[0][5] > 0.65 * altura and \
+                (li[0][1] < 90 or not li[0][0].isalnum()):
+            li = li[1:]
+        if len(li) > 2 and curta(li[0][0]) and li[1][4] - li[0][5] > max(0.65 * altura, 1.5 * normal) and \
+                not (len(li[0][0]) > 1 and li[0][1] >= 90) and li[0][0] not in _LISTA:
+            li = li[1:]
+        for n, p in enumerate(li):
+            t, conf = p[0], p[1]
+            antes = p[4] - li[n - 1][5] if n else 0
+            depois = li[n + 1][4] - p[5] if n < len(li) - 1 else 0
+            if len(li) == 1:
+                antes = 9 * altura
+            # só sai o que está na ponta ou longe das outras palavras e não faz sentido sozinho
+            if max(antes, depois) > longe and sum(c.isalnum() for c in t) <= 3 and \
+                    not figuras.plausivel(t, conf, certa):
+                continue
+            fica.append(p)
+        if fica:
+            limpas[k] = fica
+    v = lambda x: x * escala + BORDA  # noqa: E731
+    # o contorno que sobra de uma figura apagada vira um traço
+    for k in list(limpas):
+        limpas[k] = [p for p in limpas[k] if p[0] not in ("|", "¦", "'", "`", "´") or not any(
+            v(a.caixa[1]) < p[3] and v(a.caixa[3]) > p[2] and v(a.caixa[0]) - 12 < p[5] and p[4] < v(a.caixa[2]) + 12
+            for a in achadas)]
+        if not limpas[k]:
+            del limpas[k]
+    novas: list[list[tuple]] = []
+    for a in sorted((a for a in achadas if a.emoji), key=lambda a: a.caixa[0]):
+        x0, y0, x1, y1 = (v(c) for c in a.caixa)
+        item = (a.emoji, FIGURA, int(y0), int(y1), int(x0), int(x1))
+        meio = (y0 + y1) / 2
+        def perto(li, meio=meio, x0=x0, x1=x1):
+            topo, base = min(p[2] for p in li), max(p[3] for p in li)
+            vao = max(min(p[4] for p in li) - x1, x0 - max(p[5] for p in li), 0)
+            return vao if topo <= meio <= base and vao < 4 * (base - topo) else None
+        casam = [(perto(li), n) for n, li in enumerate([*limpas.values(), *novas]) if perto(li) is not None]
+        if casam:
+            n = min(casam)[1]
+            li = [*limpas.values(), *novas][n]
+            dona = list(limpas)[n] if n < len(limpas) else None
+            li.append(item)
+            # o leitor partiu a linha em duas por causa do emoji: junta de novo
+            for k, outra in list(limpas.items()):
+                if outra is li or dona is None:
+                    continue
+                vao = max(min(p[4] for p in outra) - x1, x0 - max(p[5] for p in outra), 0)
+                if min(p[2] for p in outra) <= meio <= max(p[3] for p in outra) and vao < 1.2 * (y1 - y0):
+                    li += outra
+                    chaves = list(limpas)
+                    primeira, segunda = sorted((dona, k), key=chaves.index)
+                    limpas[primeira] = li
+                    del limpas[segunda]
+                    dona = primeira
+            li.sort(key=lambda p: p[4])
+        else:
+            novas.append([item])
+    if not novas:
+        return limpas
+    juntas = list(limpas.items()) + [(("figura", "0", str(n)), li) for n, li in enumerate(novas)]
+    for chave, li in juntas[len(limpas):]:       # a linha só de emojis entra pela altura
+        topo = li[0][2]
+        antes = [i for i, (k, x) in enumerate(juntas) if k[0] != "figura" and x[0][2] < topo]
+        onde = max(antes) + 1 if antes else 0
+        ja = list(limpas.items())
+        ja.insert(min(onde, len(ja)), (chave, li))
+        limpas = dict(ja)
+        juntas = ja + [x for x in juntas if x[0][0] == "figura" and x[0] not in limpas]
+    return limpas
+
+
+def _espacos(im: Image.Image, linhas: dict[tuple, list], escala: float, certa) -> dict[tuple, list]:
+    """O leitor às vezes cola duas palavras ("Ameio presente"). Separa quando a foto mostra o espaço."""
+    f = lambda v: round((v - BORDA) / escala)  # noqa: E731
+    saida = {}
+    for k, li in linhas.items():
+        nova = []
+        for p in li:
+            t, conf, topo, base, x0, x1 = p
+            n = None
+            if 2 <= len(t) <= 24 and t.isalpha():
+                n = figuras.vao_da_palavra(im, (f(x0), f(topo), f(x1), f(base)), len(t),
+                                           0.3 if certa(t) else 0.2)
+                n = next((m for m in (n, n - 1, n + 1) if 0 < m < len(t) and all(
+                    certa(x) and (len(x) > 1 or x.lower() in "aeoéà") for x in (t[:m], t[m:]))), None) if n else None
+            if n:
+                meio = x0 + round((x1 - x0) * n / len(t))
+                nova += [(t[:n], conf, topo, base, x0, meio), (t[n:], conf, topo, base, meio, x1)]
+            else:
+                nova.append(p)
+        saida[k] = nova
+    return saida
+
+
+def _certa(idiomas_lidos: list[str]):
+    """A palavra existe em algum dos idiomas instalados?"""
+    dics = [d for d in map(ortografia.dicionario, idiomas_lidos) if d]
+    return lambda t: any(d.certa(t) for d in dics)
+
+
+def ler(im: Image.Image, idioma: str = "auto", corrigir: bool = True, limpar: bool = True) -> Leitura:
     temos = idiomas()
     if not temos:
         raise RuntimeError("O leitor de texto não está instalado. Instale o pacote tesseract-ocr.")
     if idioma != "auto" and idioma not in temos:
         raise RuntimeError(f"A leitura em {nome(idioma)} não está instalada.")
-    pronta = preparar(im)
-    saida = io.BytesIO()
-    pronta.save(saida, "PNG", compress_level=1)
-    png = saida.getvalue()
+    if im.mode in ("RGBA", "LA", "P"):
+        im = im.convert("RGBA")
+        im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
+    im = im.convert("RGB")
     psm = 7 if im.width > im.height * 12 else 3
-    if idioma == "auto":
-        texto, palavras = montar(_rodar(png, "+".join(temos[:6]), psm))
-        usado = detectar(texto, temos) or temos[0]
-        if len(temos) > 1 and palavras:
-            # com um idioma só o leitor erra menos; fica o que saiu com mais certeza
-            t2, p2 = montar(_rodar(png, usado, psm))
-            if (media(p2) or 0) >= (media(palavras) or 0):
-                texto, palavras = t2, p2
-    else:
-        usado = idioma
-        texto, palavras = montar(_rodar(png, idioma, psm))
-    if not palavras and psm == 3:
-        texto, palavras = montar(_rodar(png, usado, 6))
+    todos = "+".join(temos[:6]) if idioma == "auto" else idioma
+    linhas = separar(_rodar(_png(im), todos, psm))
+    if not linhas and psm == 3:
+        linhas = separar(_rodar(_png(im), todos, 6))
+    texto, palavras = montar(linhas)
+    usado = idioma if idioma != "auto" else detectar(texto, temos) or temos[0]
+    if idioma == "auto" and len(temos) > 1 and linhas:
+        # com um idioma só o leitor erra menos; fica o que saiu com mais certeza
+        outras = separar(_rodar(_png(im), usado, psm))
+        if (media(montar(outras)[1]) or 0) >= (media(palavras) or 0):
+            linhas = outras
+    achadas: list = []
+    certa = _certa(temos)
+    escala = _escala(im) if _escala(im) > 1.1 else 1.0
+    if limpar:
+        achadas, sem_figuras = figuras.procurar(im, _na_foto(linhas, escala), certa)
+        if achadas:
+            linhas = _refazer(sem_figuras, linhas, achadas, escala, usado, certa)
+            im = sem_figuras
+    if usado == "eng":      # "I can't" lido "| can't"
+        linhas = {k: [("I", *p[1:]) if p[0] == "|" and len(li) > 1 else p for p in li] for k, li in linhas.items()}
+    linhas = _espacos(im, linhas, escala, certa)
+    if limpar:
+        linhas = _limpar(linhas, achadas, escala, certa)
+    texto, palavras = montar(linhas)
     confianca = media(palavras)
     texto = ortografia.revisar(texto, palavras, usado, corrigir)
     return Leitura(texto, usado, confianca, palavras)
