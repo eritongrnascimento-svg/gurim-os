@@ -12,9 +12,18 @@ virtio_pci
 virtio_scsi
 mmc_block
 sdhci_pci
+sdhci_acpi
+vmd
+ata_piix
+ata_generic
+hv_storvsc
+vmw_pvscsi
+mptspi
+megaraid_sas
 # teclado
 usbhid
 hid_generic
+i2c_hid_acpi
 # sistemas de arquivos da recuperação
 vfat
 nls_cp437

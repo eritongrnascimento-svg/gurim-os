@@ -29,6 +29,7 @@ python3 python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-vte-2.91
 xserver-xorg-core xserver-xorg-input-libinput xinit x11-xkb-utils x11-xserver-utils xkb-data
 fonts-inter fonts-jetbrains-mono adwaita-icon-theme hicolor-icon-theme libgdk-pixbuf2.0-bin
 librsvg2-common shared-mime-info locales tzdata
+systemd-timesyncd dpkg-repack file debconf perl-base
 """.split()
 # Opcionais: entram se estiverem instalados no sistema de origem
 OPCIONAIS = "grub-efi-amd64-signed firmware-sof-signed".split()
@@ -270,10 +271,29 @@ def dependencias_rede(base, destino):
             shutil.copy2(os.path.join(base, n), alvo)
 
 
+def alternativas(raiz):
+    """awk, pager...: os links de /etc/alternatives não pertencem a pacote nenhum; sem eles não há o comando."""
+    for nome in sorted(os.listdir("/etc/alternatives")):
+        elo = os.path.join("/etc/alternatives", nome)
+        if not os.path.islink(elo) or not os.path.exists(raiz + os.path.realpath(elo)):
+            continue
+        for pasta in ("/usr/bin", "/usr/sbin"):
+            c = os.path.join(pasta, nome)
+            if os.path.islink(c) and os.readlink(c) == elo:
+                copiar(elo, raiz)
+                copiar(c, raiz)
+
+
 def configurar(raiz, versao_app):
     configurar_rede(raiz)
+    alternativas(raiz)
+    for p in ("etc/apt/apt.conf.d", "etc/apt/preferences.d", "var/lib/apt/lists/partial", "var/cache/apt/archives/partial",
+              "var/lib/dpkg/info", "var/lib/dpkg/updates"):
+        os.makedirs(os.path.join(raiz, p), exist_ok=True)
+    escrever(raiz, "var/lib/dpkg/status", "")
     escrever(raiz, "etc/passwd", "root:x:0:0:root:/root:/bin/bash\nmessagebus:x:100:101::/nonexistent:/usr/sbin/nologin\n"
              "systemd-network:x:998:998::/:/usr/sbin/nologin\nsystemd-timesync:x:997:997::/:/usr/sbin/nologin\n"
+             "_apt:x:42:65534::/nonexistent:/usr/sbin/nologin\n"
              "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n")
     escrever(raiz, "etc/group", "root:x:0:\ntty:x:5:\ndisk:x:6:\nvideo:x:44:\naudio:x:29:\ninput:x:105:\n"
              "render:x:106:\nkvm:x:107:\nmessagebus:x:101:\nsystemd-journal:x:999:\nsystemd-network:x:998:\n"
@@ -311,6 +331,7 @@ After=systemd-user-sessions.service systemd-udev-settle.service dbus.service
 Conflicts=getty@tty1.service
 
 [Service]
+ExecStartPre=-/usr/bin/pkill -x plymouthd
 ExecStart=/usr/bin/xinit /usr/lib/gurim/recovery-sessao -- /usr/lib/xorg/Xorg :0 vt1 -nolisten tcp -keeptty -novtswitch
 TTYPath=/dev/tty1
 StandardInput=tty
@@ -324,7 +345,7 @@ WantedBy=gurim-recovery.target
     escrever(raiz, "etc/systemd/system/gurim-recovery.target", """[Unit]
 Description=Gurim Recovery
 Requires=basic.target
-Wants=gurim-recovery-sessao.service NetworkManager.service getty@tty2.service
+Wants=gurim-recovery-sessao.service NetworkManager.service getty@tty2.service systemd-timesyncd.service
 After=basic.target
 AllowIsolate=yes
 """)
@@ -334,7 +355,7 @@ AllowIsolate=yes
             os.unlink(c)
         os.symlink(alvo, c)
     # serviços que não fazem sentido aqui
-    for s in ("systemd-timesyncd", "apt-daily", "apt-daily-upgrade", "motd-news", "e2scrub_reap", "fstrim",
+    for s in ("apt-daily", "apt-daily-upgrade", "motd-news", "e2scrub_reap", "fstrim",
               "systemd-firstboot", "ssh", "cups", "ModemManager", "lvm2-monitor", "mdmonitor", "smartmontools",
               "mdadm-shutdown", "systemd-pcrphase", "systemd-pcrphase-sysinit", "systemd-tpm2-setup",
               "systemd-tpm2-setup-early", "systemd-boot-update", "systemd-hwdb-update"):
@@ -380,12 +401,13 @@ def app_gurim(raiz, projeto):
             "usr/share/icons/hicolor/scalable/apps/gurim-recovery.svg", "usr/share/icons/hicolor/scalable/apps/gurim-logo.svg",
             # serviço de recuperação (servidor OTA): cliente, chave pública e endereço
             "usr/lib/gurim/gurim_ota.py", "usr/share/gurim/ota/chave-ota.gpg", "etc/gurim/ota.conf"]
-    # Mesmo motor do Update, inclusive o auxiliar da transação EFI offline.
-    motor = ["usr/sbin/gurim-atualizar-sistema", "usr/libexec/gurim-ota-baixar",
-             "usr/lib/gurim/gurim-ota-efi", "usr/bin/gurim-update",
-             "usr/libexec/gurim-update-auto", "usr/libexec/gurim-update-inicializacao",
-             "usr/lib/systemd/system/gurim-update-auto.service", "usr/lib/systemd/system/gurim-update-auto.timer"]
-    arqs += motor
+    # O motor da troca de versão é uma cópia do próprio Recovery: mexer no Gurim Update não afeta a recuperação.
+    motor = []
+    for pasta, _d, nomes in os.walk(os.path.join(fonte, "usr/lib/gurim-recovery")):
+        motor += [os.path.relpath(os.path.join(pasta, n), fonte) for n in nomes if not n.endswith(".pyc")]
+    if "usr/lib/gurim-recovery/sbin/gurim-atualizar-sistema" not in motor:
+        raise FileNotFoundError("usr/lib/gurim-recovery/sbin/gurim-atualizar-sistema")
+    arqs += sorted(motor)
     pasta_lib = os.path.join(fonte, "usr/lib/gurim")
     arqs += [os.path.join("usr/lib/gurim", a) for a in sorted(os.listdir(pasta_lib)) if a.startswith("gurim_recovery_")]
     for rel in arqs:
@@ -394,7 +416,7 @@ def app_gurim(raiz, projeto):
             d = os.path.join(raiz, rel)
             os.makedirs(os.path.dirname(d), exist_ok=True)
             shutil.copy2(o, d)
-            if rel.startswith(("usr/bin/", "usr/sbin/", "usr/libexec/")):
+            if rel.startswith(("usr/bin/", "usr/lib/gurim-recovery/sbin/", "usr/lib/gurim-recovery/libexec/")):
                 os.chmod(d, 0o755)
         else:
             if rel in motor or rel.endswith(("gurim_ota.py", "chave-ota.gpg", "ota.conf")):

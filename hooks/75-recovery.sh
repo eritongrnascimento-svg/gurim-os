@@ -5,7 +5,7 @@
 export DEBIAN_FRONTEND=noninteractive
 APT=(apt-get -y -q --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
-chmod 755 /usr/bin/gurim-recovery /usr/libexec/gurim-recovery-auxiliar /usr/lib/gurim/recovery-depois-do-dpkg
+chmod 755 /usr/bin/gurim-recovery /usr/libexec/gurim-recovery-auxiliar /usr/lib/gurim/recovery-depois-do-dpkg /usr/lib/gurim-recovery/{sbin,libexec}/*
 chmod 644 /usr/lib/gurim/gurim_recovery_*.py /usr/share/polkit-1/actions/io.github.gurim.recovery.policy \
           /usr/share/applications/io.github.gurim.Recovery.desktop /etc/apt/apt.conf.d/99gurim-recovery
 
